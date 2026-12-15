@@ -1,0 +1,448 @@
+package com.example.viewmodel
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.DemoCatalog
+import com.example.data.LibraryRepository
+import com.example.data.LyricsService
+import com.example.data.YouTubeMusicService
+import com.example.model.AudioQuality
+import com.example.model.LyricsState
+import com.example.model.MoodCategory
+import com.example.model.SearchHistoryEntry
+import com.example.model.SleepTimerMode
+import com.example.model.Track
+import com.example.model.TrackSource
+import com.example.model.UiState
+import com.example.model.UserPlaylist
+import com.example.model.UserSettings
+import com.example.model.sanitizeFirestoreId
+import com.example.player.AuraPlayerController
+import com.example.player.PlayerState
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class HomeFeedState(
+    val selectedMood: MoodCategory = MoodCategory.ALL,
+    val quickPicks: List<Track> = DemoCatalog.tracks.take(4),
+    val trendingTracks: List<Track> = DemoCatalog.tracks,
+    val isLoading: Boolean = false,
+    val activeInstance: String? = null,
+    val isFallbackMode: Boolean = false
+)
+
+data class SearchUiState(
+    val query: String = "",
+    val results: List<Track> = emptyList(),
+    val isSearching: Boolean = false,
+    val hasSearched: Boolean = false,
+    val activeInstance: String? = null
+)
+
+class AuraMusicViewModel(
+    private val appContext: Context,
+    private val libraryRepo: LibraryRepository,
+    private val youtubeService: YouTubeMusicService = YouTubeMusicService(),
+    private val lyricsService: LyricsService = LyricsService()
+) : ViewModel() {
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+    private var toastJob: Job? = null
+
+    private val _lyricsState = MutableStateFlow<LyricsState>(LyricsState.Idle)
+    val lyricsState: StateFlow<LyricsState> = _lyricsState.asStateFlow()
+    private var lyricsJob: Job? = null
+
+    private val _localTracks = MutableStateFlow<List<Track>>(emptyList())
+    val localTracks: StateFlow<List<Track>> = _localTracks.asStateFlow()
+
+    val playerController = AuraPlayerController(
+        appContext = appContext,
+        youtubeService = youtubeService,
+        scope = viewModelScope,
+        onToast = ::showToast,
+        onTrackChanged = ::loadLyricsForTrack
+    )
+
+    val playerState: StateFlow<PlayerState> = playerController.state
+
+    // --- Cloud-Synced Firestore Flows with Two-Tier Error Unwrapping ---
+
+    val userSettingsState: StateFlow<UiState<UserSettings>> = libraryRepo.observeUserSettings()
+        .map<UserSettings, UiState<UserSettings>> { settings ->
+            youtubeService.customInstanceUrl = settings.customInstanceUrl
+            playerController.audioQuality = settings.preferredQuality
+            UiState.Success(settings)
+        }
+        .catch { error ->
+            val fsError = unwrapFirestoreErrorOrRethrow(error)
+            emit(UiState.Error(fsError.message ?: "Unable to sync user settings"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val likedSongsState: StateFlow<UiState<List<Track>>> = libraryRepo.observeLikedSongs()
+        .map<List<Track>, UiState<List<Track>>> { UiState.Success(it) }
+        .catch { error ->
+            val fsError = unwrapFirestoreErrorOrRethrow(error)
+            emit(UiState.Error(fsError.message ?: "Unable to sync liked songs"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val playlistsState: StateFlow<UiState<List<UserPlaylist>>> = libraryRepo.observePlaylists()
+        .map<List<UserPlaylist>, UiState<List<UserPlaylist>>> { UiState.Success(it) }
+        .catch { error ->
+            val fsError = unwrapFirestoreErrorOrRethrow(error)
+            emit(UiState.Error(fsError.message ?: "Unable to sync playlists"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val searchHistoryState: StateFlow<UiState<List<SearchHistoryEntry>>> = libraryRepo.observeSearchHistory()
+        .map<List<SearchHistoryEntry>, UiState<List<SearchHistoryEntry>>> { UiState.Success(it) }
+        .catch { error ->
+            val fsError = unwrapFirestoreErrorOrRethrow(error)
+            emit(UiState.Error(fsError.message ?: "Unable to sync search history"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    // --- Home & Search Discovery State ---
+
+    private val _homeState = MutableStateFlow(HomeFeedState())
+    val homeState: StateFlow<HomeFeedState> = _homeState.asStateFlow()
+
+    private val _searchState = MutableStateFlow(SearchUiState())
+    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+
+    private var homeJob: Job? = null
+    private var searchJob: Job? = null
+
+    init {
+        loadHomeFeed(MoodCategory.ALL)
+    }
+
+    fun showToast(message: String) {
+        toastJob?.cancel()
+        _toastMessage.value = message
+        toastJob = viewModelScope.launch {
+            delay(3400L)
+            _toastMessage.value = null
+        }
+    }
+
+    fun dismissToast() {
+        toastJob?.cancel()
+        _toastMessage.value = null
+    }
+
+    // --- Home Discovery ---
+
+    fun selectMood(mood: MoodCategory) {
+        if (_homeState.value.selectedMood == mood && !_homeState.value.isLoading) return
+        loadHomeFeed(mood)
+    }
+
+    fun refreshHomeFeed() {
+        loadHomeFeed(_homeState.value.selectedMood)
+    }
+
+    private fun loadHomeFeed(mood: MoodCategory) {
+        homeJob?.cancel()
+        _homeState.update { it.copy(selectedMood = mood, isLoading = true) }
+        homeJob = viewModelScope.launch {
+            val result = youtubeService.fetchHomeFeed(mood)
+            val allTracks = result.tracks
+            val quickPicks = allTracks.take(4)
+            val trending = if (allTracks.size > 4) allTracks.drop(4) + allTracks.take(4) else allTracks
+            _homeState.update {
+                it.copy(
+                    selectedMood = mood,
+                    quickPicks = quickPicks,
+                    trendingTracks = trending,
+                    isLoading = false,
+                    activeInstance = result.activeInstance,
+                    isFallbackMode = result.usedFallback
+                )
+            }
+            if (result.usedFallback && !result.notice.isNullOrBlank()) {
+                showToast(result.notice)
+            }
+        }
+    }
+
+    // --- Search ---
+
+    fun updateSearchQuery(query: String) {
+        _searchState.update { it.copy(query = query) }
+        if (query.isBlank()) {
+            _searchState.update { it.copy(results = emptyList(), hasSearched = false, isSearching = false) }
+        }
+    }
+
+    fun submitSearch(queryOverride: String? = null) {
+        val q = (queryOverride ?: _searchState.value.query).trim()
+        if (q.isEmpty()) return
+        _searchState.update { it.copy(query = q, isSearching = true, hasSearched = true) }
+        viewModelScope.launch {
+            libraryRepo.recordSearchQuery(q)
+        }
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            val result = youtubeService.searchMusic(q)
+            _searchState.update {
+                it.copy(
+                    results = result.tracks,
+                    isSearching = false,
+                    hasSearched = true,
+                    activeInstance = result.activeInstance
+                )
+            }
+            if (result.usedFallback && !result.notice.isNullOrBlank()) {
+                showToast(result.notice)
+            }
+        }
+    }
+
+    fun deleteSearchHistoryEntry(entryId: String) {
+        viewModelScope.launch {
+            libraryRepo.deleteSearchHistoryItem(entryId).onFailure {
+                showToast("Could not remove search history item")
+            }
+        }
+    }
+
+    // --- Lyrics ---
+
+    private fun loadLyricsForTrack(track: Track) {
+        lyricsJob?.cancel()
+        _lyricsState.value = LyricsState.Loading
+        lyricsJob = viewModelScope.launch {
+            _lyricsState.value = lyricsService.fetchLyrics(track)
+        }
+    }
+
+    fun retryLyrics() {
+        playerState.value.currentTrack?.let(::loadLyricsForTrack)
+    }
+
+    // --- Playback Actions ---
+
+    fun playTrack(track: Track, queueContext: List<Track>? = null) {
+        playerController.playTrack(track, queueContext)
+    }
+
+    fun addToQueue(track: Track) {
+        playerController.addToQueue(track)
+    }
+
+    fun togglePlayPause() = playerController.togglePlayPause()
+    fun skipNext() = playerController.skipNext()
+    fun skipPrevious() = playerController.skipPrevious()
+    fun seekTo(ms: Long) = playerController.seekTo(ms)
+    fun toggleShuffle() = playerController.toggleShuffle()
+    fun cycleRepeatMode() = playerController.cycleRepeatMode()
+    fun setPlaybackSpeed(speed: Float) = playerController.setPlaybackSpeed(speed)
+    fun setSleepTimer(mode: SleepTimerMode) = playerController.setSleepTimer(mode)
+    fun jumpToQueueIndex(index: Int) = playerController.jumpToQueueIndex(index)
+    fun moveQueueItem(from: Int, to: Int) = playerController.moveQueueItem(from, to)
+    fun removeFromQueue(index: Int) = playerController.removeFromQueue(index)
+    fun clearUpcomingQueue() = playerController.clearUpcomingQueue()
+
+    // --- Cloud Library Mutations ---
+
+    fun isTrackLiked(trackId: String): Boolean {
+        val current = (likedSongsState.value as? UiState.Success)?.data ?: return false
+        return current.any { it.id == trackId }
+    }
+
+    fun toggleLike(track: Track) {
+        val currentlyLiked = isTrackLiked(track.id)
+        viewModelScope.launch {
+            libraryRepo.toggleLikedSong(track, currentlyLiked)
+                .onSuccess { nowLiked ->
+                    showToast(if (nowLiked) "Added to Liked Songs" else "Removed from Liked Songs")
+                }
+                .onFailure {
+                    showToast("Failed to sync like — check connection")
+                }
+        }
+    }
+
+    fun createPlaylist(name: String, description: String = "", initialTrack: Track? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) {
+            showToast("Enter a playlist name")
+            return
+        }
+        viewModelScope.launch {
+            libraryRepo.createPlaylist(clean, description, initialTrack)
+                .onSuccess {
+                    showToast(
+                        if (initialTrack != null) "Created \"$clean\" with track"
+                        else "Created playlist \"$clean\""
+                    )
+                }
+                .onFailure {
+                    showToast("Could not create playlist")
+                }
+        }
+    }
+
+    fun toggleTrackInPlaylist(playlist: UserPlaylist, track: Track) {
+        val exists = playlist.tracks.any { it.id == track.id }
+        val updated = if (exists) {
+            playlist.tracks.filterNot { it.id == track.id }
+        } else {
+            if (playlist.tracks.size >= 100) {
+                showToast("Playlist reached the 100-track cloud sync limit")
+                return
+            }
+            playlist.tracks + track
+        }
+        viewModelScope.launch {
+            libraryRepo.updatePlaylistTracks(playlist, updated)
+                .onSuccess {
+                    showToast(
+                        if (exists) "Removed from ${playlist.name}"
+                        else "Added to ${playlist.name}"
+                    )
+                }
+                .onFailure {
+                    showToast("Could not update playlist")
+                }
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            libraryRepo.renamePlaylist(playlistId, clean)
+                .onSuccess { showToast("Playlist renamed") }
+                .onFailure { showToast("Could not rename playlist") }
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            libraryRepo.deletePlaylist(playlistId)
+                .onSuccess { showToast("Playlist deleted") }
+                .onFailure { showToast("Could not delete playlist") }
+        }
+    }
+
+    fun saveServerSettings(customInstanceUrl: String, preferredQuality: AudioQuality) {
+        val cleanUrl = customInstanceUrl.trim().trimEnd('/')
+        if (cleanUrl.isNotEmpty() && !cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+            showToast("Instance URL must start with https:// or http://")
+            return
+        }
+        youtubeService.customInstanceUrl = cleanUrl
+        playerController.audioQuality = preferredQuality
+        viewModelScope.launch {
+            libraryRepo.saveUserSettings(cleanUrl, preferredQuality)
+                .onSuccess {
+                    showToast("Settings saved & synced")
+                    refreshHomeFeed()
+                }
+                .onFailure {
+                    showToast("Settings applied locally (cloud sync failed)")
+                }
+        }
+    }
+
+    // --- Local Device Audio Picker (Zero-Permission SAF OpenDocument) ---
+
+    fun importAndPlayLocalAudio(uri: Uri) {
+        viewModelScope.launch {
+            val track = withContext(Dispatchers.IO) {
+                extractLocalAudioTrack(uri)
+            }
+            _localTracks.update { existing ->
+                (listOf(track) + existing.filterNot { it.id == track.id }).take(30)
+            }
+            val queue = _localTracks.value
+            playerController.playTrack(track, queue)
+            showToast("Playing local file: ${track.title}")
+        }
+    }
+
+    private fun extractLocalAudioTrack(uri: Uri): Track {
+        var title: String? = null
+        var artist: String? = null
+        var durationSec = 0
+
+        try {
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(appContext, uri)
+            title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            durationSec = (durMs / 1000L).toInt().coerceAtLeast(0)
+            retriever.release()
+        } catch (_: Exception) {
+            // Fall back to display name from ContentResolver
+        }
+
+        if (title.isNullOrBlank()) {
+            try {
+                appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0) {
+                            title = cursor.getString(nameIdx)?.substringBeforeLast(".")
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val finalTitle = title?.trim().orEmpty().ifBlank { "Local Audio Track" }
+        val finalArtist = artist?.trim().orEmpty().ifBlank { "On This Device" }
+        val id = sanitizeFirestoreId("local_${uri.toString().hashCode().toUInt()}")
+
+        return Track(
+            id = id,
+            title = finalTitle,
+            artist = finalArtist,
+            thumbnailUrl = "",
+            durationSec = durationSec,
+            sourceType = TrackSource.LOCAL,
+            streamUrl = uri.toString()
+        )
+    }
+
+    fun prepareForSignOut() {
+        playerController.stopPlayback()
+    }
+
+    override fun onCleared() {
+        playerController.release()
+        super.onCleared()
+    }
+
+    private fun unwrapFirestoreErrorOrRethrow(error: Throwable): Throwable {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        return firestoreError ?: error
+    }
+}

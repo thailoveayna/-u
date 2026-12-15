@@ -1,0 +1,6 @@
+{
+  "name": "AuraMusic",
+  "description": "Glassmorphic ad-free YouTube Music client with dynamic album ambient lighting, Piped/Invidious streaming, synced LRCLIB lyrics, Media3 background playback, and cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

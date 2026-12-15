@@ -1,0 +1,155 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Synced user profile and custom Piped/Invidious server preferences for AuraMusic.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google Sign-In."
+        },
+        "customInstanceUrl": {
+          "type": "string",
+          "description": "Optional custom Piped or Invidious API base URL."
+        },
+        "preferredQuality": {
+          "type": "string",
+          "enum": ["HIGH", "MEDIUM", "DATA_SAVER"],
+          "description": "Preferred audio bitrate tier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when profile was last updated."
+        }
+      },
+      "required": ["userId", "displayName", "customInstanceUrl", "preferredQuality", "createdAt", "updatedAt"]
+    },
+    "LikedSong": {
+      "title": "LikedSong",
+      "description": "A track liked by the user and synced across devices.",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "description": "Original track identifier (YouTube videoId, demo track id, or local hash)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Primary artist or channel name."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Artwork URL or bundled demo artwork key."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Track duration in seconds."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["PIPED", "DEMO", "LOCAL"],
+          "description": "Origin source type of the track."
+        },
+        "streamUrl": {
+          "type": "string",
+          "description": "Optional direct audio URL or local URI string."
+        },
+        "likedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when track was liked."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when metadata was last updated."
+        }
+      },
+      "required": ["trackId", "title", "artist", "thumbnailUrl", "durationSec", "sourceType", "streamUrl", "likedAt", "updatedAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "A user-created playlist containing a bounded list of up to 100 track objects.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Playlist name."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional short playlist description."
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "Cover artwork URL derived from tracks or empty."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Bounded list (max 100) of embedded track maps."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when playlist was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when playlist was last updated."
+        }
+      },
+      "required": ["name", "description", "coverUrl", "tracks", "createdAt", "updatedAt"]
+    },
+    "SearchHistoryEntry": {
+      "title": "SearchHistoryEntry",
+      "description": "A synced search query performed by the user.",
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Search query text."
+        },
+        "searchedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when query was searched."
+        }
+      },
+      "required": ["query", "searchedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-user settings profile including custom Piped/Invidious instance URL."
+    },
+    "/users/{userId}/likedSongs/{songId}": {
+      "schema": { "$ref": "#/entities/LikedSong" },
+      "description": "User's cloud-synced liked songs."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "User's custom cloud-synced playlists."
+    },
+    "/users/{userId}/searchHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/SearchHistoryEntry" },
+      "description": "User's cloud-synced search history entries."
+    }
+  }
+}
