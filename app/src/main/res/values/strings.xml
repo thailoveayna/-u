@@ -1,4 +1,5 @@
 <resources>
+    <string name="default_web_client_id">dummy_client_id</string>
     <string name="app_name">AuraMusic</string>
     <string name="tagline">Ad-free frosted glass music streaming</string>
     <string name="sign_in_with_google">Sign in with Google</string>
