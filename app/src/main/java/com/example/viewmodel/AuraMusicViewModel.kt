@@ -6,9 +6,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppPreferences
 import com.example.data.DemoCatalog
 import com.example.data.LibraryRepository
 import com.example.data.LyricsService
+import com.example.data.VisualEffectsPrefs
 import com.example.data.YouTubeMusicService
 import com.example.model.AudioQuality
 import com.example.model.LyricsState
@@ -21,6 +23,10 @@ import com.example.model.UiState
 import com.example.model.UserPlaylist
 import com.example.model.UserSettings
 import com.example.model.sanitizeFirestoreId
+import com.example.player.AudioOutputDevice
+import com.example.player.AudioOutputMonitor
+import com.example.player.AudioSpectrumBus
+import com.example.player.AudioSpectrumFrame
 import com.example.player.AuraPlayerController
 import com.example.player.PlayerState
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -74,6 +80,9 @@ class AuraMusicViewModel(
     private val _localTracks = MutableStateFlow<List<Track>>(emptyList())
     val localTracks: StateFlow<List<Track>> = _localTracks.asStateFlow()
 
+    private val appPreferences = AppPreferences(appContext)
+    private val audioOutputMonitor = AudioOutputMonitor(appContext)
+
     val playerController = AuraPlayerController(
         appContext = appContext,
         youtubeService = youtubeService,
@@ -83,6 +92,22 @@ class AuraMusicViewModel(
     )
 
     val playerState: StateFlow<PlayerState> = playerController.state
+    val audioSpectrum: StateFlow<AudioSpectrumFrame> = AudioSpectrumBus.spectrum
+    val audioOutputDevice: StateFlow<AudioOutputDevice> = audioOutputMonitor.activeDevice
+    val visualEffects: StateFlow<VisualEffectsPrefs> = appPreferences.visualEffects
+
+    fun setSnowfallEnabled(enabled: Boolean) {
+        appPreferences.setSnowfallEnabled(enabled)
+    }
+
+    fun setLiquidGlassEnabled(enabled: Boolean) {
+        appPreferences.setLiquidGlassEnabled(enabled)
+    }
+
+    fun openAudioOutputSwitcher(uiContext: Context) {
+        audioOutputMonitor.refresh()
+        audioOutputMonitor.openOutputSwitcher(uiContext)
+    }
 
     // --- Cloud-Synced Firestore Flows with Two-Tier Error Unwrapping ---
 
@@ -434,6 +459,7 @@ class AuraMusicViewModel(
     }
 
     override fun onCleared() {
+        audioOutputMonitor.release()
         playerController.release()
         super.onCleared()
     }

@@ -31,13 +31,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +52,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOutUser
+import com.example.data.AppPreferences
 import com.example.data.CloudLibraryRepository
 import com.example.data.LocalGuestLibraryRepository
 import com.example.model.Track
@@ -59,10 +60,12 @@ import com.example.model.UiState
 import com.example.model.UserSettings
 import com.example.ui.components.AddToPlaylistModal
 import com.example.ui.components.AmbientGlowBackground
+import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.FrostedToastOverlay
 import com.example.ui.components.GlassNavigationRail
+import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.MainNavTab
 import com.example.ui.components.PlaybackSpeedModal
 import com.example.ui.components.ServerSettingsModal
@@ -93,29 +96,38 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AuraMusicRoot() {
+    val context = LocalContext.current
+    val appPrefs = remember(context) { AppPreferences(context.applicationContext) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var isGuestMode by rememberSaveable { mutableStateOf(false) }
+    var hasCompletedFirstLaunch by remember {
+        mutableStateOf(appPrefs.hasCompletedFirstLaunch || Firebase.auth.currentUser != null)
+    }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
-            if (auth.currentUser != null) {
-                isGuestMode = false
+            if (auth.currentUser != null && !appPrefs.hasCompletedFirstLaunch) {
+                appPrefs.hasCompletedFirstLaunch = true
+                hasCompletedFirstLaunch = true
             }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    if (currentUser == null && !isGuestMode) {
+    // Show sign-in prompt ONLY on the very first launch of the app.
+    // Subsequent launches go straight into AuraMusic; users can sign in or out inside Settings.
+    if (!hasCompletedFirstLaunch && currentUser == null) {
         AuraMusicTheme {
             AuthScreen(
                 onAuthSuccess = {
-                    isGuestMode = false
+                    appPrefs.hasCompletedFirstLaunch = true
+                    hasCompletedFirstLaunch = true
                     currentUser = Firebase.auth.currentUser
                 },
                 onContinueAsGuest = {
-                    isGuestMode = true
+                    appPrefs.hasCompletedFirstLaunch = true
+                    hasCompletedFirstLaunch = true
                 }
             )
         }
@@ -128,7 +140,11 @@ fun AuraMusicRoot() {
                 sessionKey = sessionKey,
                 isGuest = isGuest,
                 userEmail = email,
-                onExitGuestToSignIn = { isGuestMode = false }
+                onGoogleSignedIn = {
+                    appPrefs.hasCompletedFirstLaunch = true
+                    hasCompletedFirstLaunch = true
+                    currentUser = Firebase.auth.currentUser
+                }
             )
         }
     }
@@ -139,7 +155,7 @@ private fun AuraMusicAppShell(
     sessionKey: String,
     isGuest: Boolean,
     userEmail: String?,
-    onExitGuestToSignIn: () -> Unit
+    onGoogleSignedIn: () -> Unit
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -164,6 +180,9 @@ private fun AuraMusicAppShell(
     )
 
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val audioSpectrum by viewModel.audioSpectrum.collectAsStateWithLifecycle()
+    val audioOutputDevice by viewModel.audioOutputDevice.collectAsStateWithLifecycle()
+    val visualEffects by viewModel.visualEffects.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
@@ -223,20 +242,26 @@ private fun AuraMusicAppShell(
 
     val accentColor = playerState.ambientPalette.primary
 
-    AuraMusicTheme(accentColor = accentColor) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isExpandedScreen = maxWidth >= 840.dp
-            val hasActiveTrack = playerState.currentTrack != null
-            val bottomContentPadding = if (isExpandedScreen) {
-                if (hasActiveTrack) 124.dp else 32.dp
-            } else {
-                if (hasActiveTrack) 186.dp else 108.dp
-            }
+    CompositionLocalProvider(LocalLiquidGlassEnabled provides visualEffects.liquidGlassEnabled) {
+        AuraMusicTheme(accentColor = accentColor) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isExpandedScreen = maxWidth >= 840.dp
+                val hasActiveTrack = playerState.currentTrack != null
+                val bottomContentPadding = if (isExpandedScreen) {
+                    if (hasActiveTrack) 124.dp else 32.dp
+                } else {
+                    if (hasActiveTrack) 186.dp else 108.dp
+                }
 
-            AmbientGlowBackground(
-                palette = playerState.ambientPalette,
-                intensity = 1.0f
-            )
+                AmbientGlowBackground(
+                    palette = playerState.ambientPalette,
+                    intensity = 1.0f
+                )
+
+                ChristmasSnowfallOverlay(
+                    visible = visualEffects.snowfallEnabled && !nowPlayingExpanded,
+                    modifier = Modifier.fillMaxSize()
+                )
 
             val shellDepthScale by animateFloatAsState(
                 targetValue = if (nowPlayingExpanded && hasActiveTrack) 0.94f else 1.0f,
@@ -401,6 +426,9 @@ private fun AuraMusicAppShell(
                 NowPlayingScreen(
                     playerState = playerState,
                     lyricsState = lyricsState,
+                    audioSpectrum = audioSpectrum,
+                    audioOutputDevice = audioOutputDevice,
+                    snowfallEnabled = visualEffects.snowfallEnabled,
                     isLiked = playerState.currentTrack?.id in likedTrackIds,
                     onCollapse = { nowPlayingExpanded = false },
                     onTogglePlayPause = viewModel::togglePlayPause,
@@ -410,6 +438,7 @@ private fun AuraMusicAppShell(
                     onToggleShuffle = viewModel::toggleShuffle,
                     onCycleRepeat = viewModel::cycleRepeatMode,
                     onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
+                    onOpenAudioOutput = { viewModel.openAudioOutputSwitcher(context) },
                     onOpenAddToPlaylist = { trackForPlaylistModal = playerState.currentTrack },
                     onOpenSleepTimer = { showSleepTimerModal = true },
                     onOpenPlaybackSpeed = { showSpeedModal = true },
@@ -471,23 +500,26 @@ private fun AuraMusicAppShell(
                     isGuest = isGuest,
                     userEmail = userEmail,
                     settings = userSettings,
+                    visualEffects = visualEffects,
                     activeInstance = homeState.activeInstance,
                     accentColor = accentColor,
+                    onToggleSnowfall = viewModel::setSnowfallEnabled,
+                    onToggleLiquidGlass = viewModel::setLiquidGlassEnabled,
                     onSave = viewModel::saveServerSettings,
+                    onGoogleSignInSuccess = {
+                        viewModel.prepareForSignOut()
+                        onGoogleSignedIn()
+                    },
                     onSignOut = {
-                        if (isGuest) {
-                            viewModel.prepareForSignOut()
-                            onExitGuestToSignIn()
-                        } else {
-                            signOutUser(
-                                credentialManager = credentialManager,
-                                scope = scope,
-                                onBeforeFirebaseSignOut = { viewModel.prepareForSignOut() }
-                            )
-                        }
+                        signOutUser(
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            onBeforeFirebaseSignOut = { viewModel.prepareForSignOut() }
+                        )
                     },
                     onDismiss = { showSettingsModal = false }
                 )
+            }
             }
         }
     }

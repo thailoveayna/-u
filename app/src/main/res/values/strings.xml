@@ -1,13 +1,9 @@
 <resources>
-    <string name="google_app_id">1:123456789012:android:1234567890abcdef</string>
-    <string name="google_api_key">AIzaSyDummyApiKeyForTesting123456789</string>
-    <string name="project_id">auramusic-dummy</string>
-    <string name="default_web_client_id">dummy_client_id</string>
     <string name="app_name">AuraMusic</string>
-    <string name="tagline">Ad-free frosted glass music streaming</string>
+    <string name="tagline">Ad-free liquid glass music streaming</string>
     <string name="sign_in_with_google">Sign in with Google</string>
     <string name="continue_as_guest">Continue as Guest</string>
-    <string name="guest_mode_hint">Guest data stays on this device • Sign in anytime for cloud sync</string>
+    <string name="guest_mode_hint">Guest data stays on this device • Sign in anytime in Settings</string>
     <string name="signing_in">Signing in…</string>
     <string name="sign_out">Sign Out</string>
     <string name="nav_home">Home</string>
@@ -15,7 +11,7 @@
     <string name="nav_library">Library</string>
     <string name="quick_picks">Quick Picks</string>
     <string name="trending_now">Trending Now</string>
-    <string name="search_placeholder">Search songs, artists, albums…</string>
+    <string name="search_placeholder">Search YouTube &amp; SoundCloud…</string>
     <string name="recent_searches">Recent Searches</string>
     <string name="liked_songs">Liked Songs</string>
     <string name="your_playlists">Your Playlists</string>
@@ -28,7 +24,7 @@
     <string name="tab_lyrics">Lyrics</string>
     <string name="sleep_timer">Sleep Timer</string>
     <string name="playback_speed">Playback Speed</string>
-    <string name="server_settings">Account &amp; Servers</string>
+    <string name="server_settings">Account &amp; Effects</string>
     <string name="custom_instance_label">Custom Piped / Invidious URL</string>
     <string name="custom_instance_hint">https://pipedapi.kavin.rocks</string>
     <string name="save_settings">Save &amp; Sync</string>
@@ -38,4 +34,9 @@
     <string name="empty_queue">Your queue is empty.</string>
     <string name="empty_liked">Tap the heart on any song to save it across devices.</string>
     <string name="empty_playlists">Create your first playlist to organize tracks.</string>
+    <string name="snowfall_toggle_title">Christmas Snowfall</string>
+    <string name="snowfall_toggle_subtitle">Gentle festive snow drifting over glass</string>
+    <string name="liquid_glass_toggle_title">Liquid Glass Refraction</string>
+    <string name="liquid_glass_toggle_subtitle">GPU optical distortion &amp; prism lens edges</string>
+    <string name="audio_output_label">Audio Output</string>
 </resources>

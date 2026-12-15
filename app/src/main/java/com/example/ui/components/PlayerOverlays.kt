@@ -38,8 +38,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
@@ -61,6 +64,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -78,15 +83,19 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import com.example.R
+import com.example.auth.onGoogleSignInClicked
+import com.example.data.VisualEffectsPrefs
 import com.example.data.YouTubeMusicService
 import com.example.model.AudioQuality
 import com.example.model.SleepTimerMode
@@ -228,7 +237,8 @@ fun FloatingMiniPlayer(
             .testTag("floating_mini_player"),
         shape = RoundedCornerShape(22.dp),
         containerColor = GlassFillDark,
-        borderColor = animatedBorder
+        borderColor = animatedBorder,
+        applyLiquidRefraction = true
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -365,6 +375,7 @@ fun FloatingBottomNavBar(
             shape = RoundedCornerShape(30.dp),
             containerColor = GlassFillDark,
             borderColor = GlassBorderBright,
+            applyLiquidRefraction = true,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Row(
@@ -708,14 +719,24 @@ fun ServerSettingsModal(
     isGuest: Boolean,
     userEmail: String?,
     settings: UserSettings,
+    visualEffects: VisualEffectsPrefs,
     activeInstance: String?,
     accentColor: Color,
+    onToggleSnowfall: (Boolean) -> Unit,
+    onToggleLiquidGlass: (Boolean) -> Unit,
     onSave: (String, AudioQuality) -> Unit,
+    onGoogleSignInSuccess: () -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
     var instanceUrl by remember(settings.customInstanceUrl) { mutableStateOf(settings.customInstanceUrl) }
     var selectedQuality by remember(settings.preferredQuality) { mutableStateOf(settings.preferredQuality) }
+    var isSigningIn by remember { mutableStateOf(false) }
+    var signInError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -742,7 +763,7 @@ fun ServerSettingsModal(
                         )
                         if (isGuest) {
                             Text(
-                                text = "Likes, playlists & history are stored locally",
+                                text = "Likes, playlists & history are stored locally. Sign in anytime below for Cloud Sync.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = InkSecondary
                             )
@@ -755,10 +776,91 @@ fun ServerSettingsModal(
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Active server: ${activeInstance ?: "Built-in Demo Fallback"}",
+                            text = "Catalog: ${activeInstance ?: "YouTube + SoundCloud"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = AuraCyan
                         )
+                    }
+                }
+
+                // Visual Effects Toggles: Christmas Snowfall & Liquid Glass Refraction
+                Text("Visual Effects", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                GlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = GlassFillLight,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AcUnit,
+                                contentDescription = null,
+                                tint = AuraCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.snowfall_toggle_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkPrimary
+                                )
+                                Text(
+                                    text = stringResource(R.string.snowfall_toggle_subtitle),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary
+                                )
+                            }
+                            Switch(
+                                checked = visualEffects.snowfallEnabled,
+                                onCheckedChange = onToggleSnowfall,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = accentColor
+                                ),
+                                modifier = Modifier.testTag("snowfall_toggle_switch")
+                            )
+                        }
+
+                        HorizontalDivider(color = GlassBorderSubtle)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.liquid_glass_toggle_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkPrimary
+                                )
+                                Text(
+                                    text = stringResource(R.string.liquid_glass_toggle_subtitle),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary
+                                )
+                            }
+                            Switch(
+                                checked = visualEffects.liquidGlassEnabled,
+                                onCheckedChange = onToggleLiquidGlass,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = accentColor
+                                ),
+                                modifier = Modifier.testTag("liquid_glass_toggle_switch")
+                            )
+                        }
                     }
                 }
 
@@ -827,28 +929,69 @@ fun ServerSettingsModal(
 
                 HorizontalDivider(color = GlassBorderSubtle)
 
+                if (!signInError.isNullOrBlank()) {
+                    Text(
+                        text = signInError.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AuraRose
+                    )
+                }
+
                 OutlinedButton(
+                    enabled = !isSigningIn,
                     onClick = {
-                        onDismiss()
-                        onSignOut()
+                        if (isGuest) {
+                            signInError = null
+                            isSigningIn = true
+                            onGoogleSignInClicked(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onAuthSuccess = {
+                                    isSigningIn = false
+                                    onGoogleSignInSuccess()
+                                    onDismiss()
+                                },
+                                onAuthError = { err ->
+                                    isSigningIn = false
+                                    signInError = err
+                                },
+                                onAuthCancelled = {
+                                    isSigningIn = false
+                                },
+                                scope = scope
+                            )
+                        } else {
+                            onDismiss()
+                            onSignOut()
+                        }
                     },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("sign_out_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = null,
-                        tint = if (isGuest) AuraCyan else AuraRose,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isGuest) stringResource(R.string.sign_in_with_google)
-                        else stringResource(R.string.sign_out),
-                        color = if (isGuest) AuraCyan else AuraRose
-                    )
+                    if (isSigningIn) {
+                        CircularProgressIndicator(
+                            color = AuraCyan,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Signing in...", color = AuraCyan)
+                    } else {
+                        Icon(
+                            imageVector = if (isGuest) Icons.AutoMirrored.Filled.Login else Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = null,
+                            tint = if (isGuest) AuraCyan else AuraRose,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isGuest) stringResource(R.string.sign_in_with_google)
+                            else stringResource(R.string.sign_out),
+                            color = if (isGuest) AuraCyan else AuraRose
+                        )
+                    }
                 }
             }
         },

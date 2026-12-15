@@ -4,8 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -15,10 +20,12 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,11 +51,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
@@ -60,15 +70,16 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -85,11 +96,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -99,19 +116,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
 import com.example.R
 import com.example.model.LyricsLine
 import com.example.model.LyricsState
 import com.example.model.RepeatMode
 import com.example.model.SleepTimerMode
 import com.example.model.Track
-import com.example.model.TrackSource
 import com.example.model.formatDurationMs
+import com.example.player.AudioOutputDevice
+import com.example.player.AudioOutputType
+import com.example.player.AudioSpectrumFrame
 import com.example.player.PlayerState
 import com.example.ui.components.AmbientGlowBackground
+import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.GlassSurface
+import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.TrackArtwork
+import com.example.ui.components.TrackSourceBadge
+import com.example.ui.components.liquidArtworkDistortion
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
@@ -133,6 +158,9 @@ enum class PlayerTab(val label: String) {
 fun NowPlayingScreen(
     playerState: PlayerState,
     lyricsState: LyricsState,
+    audioSpectrum: AudioSpectrumFrame,
+    audioOutputDevice: AudioOutputDevice,
+    snowfallEnabled: Boolean,
     isLiked: Boolean,
     onCollapse: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -142,6 +170,7 @@ fun NowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onOpenAudioOutput: () -> Unit,
     onOpenAddToPlaylist: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenPlaybackSpeed: () -> Unit,
@@ -219,6 +248,12 @@ fun NowPlayingScreen(
         AmbientGlowBackground(
             palette = playerState.ambientPalette,
             intensity = 1.35f
+        )
+
+        ChristmasSnowfallOverlay(
+            visible = snowfallEnabled,
+            flakeCount = 46,
+            modifier = Modifier.fillMaxSize()
         )
 
         Column(
@@ -388,6 +423,8 @@ fun NowPlayingScreen(
                         PlayerTab.PLAYER -> MainPlayerTabContent(
                             track = track,
                             playerState = playerState,
+                            audioSpectrum = audioSpectrum,
+                            audioOutputDevice = audioOutputDevice,
                             isLiked = isLiked,
                             accent = accent,
                             onTogglePlayPause = onTogglePlayPause,
@@ -397,6 +434,7 @@ fun NowPlayingScreen(
                             onToggleShuffle = onToggleShuffle,
                             onCycleRepeat = onCycleRepeat,
                             onToggleLike = onToggleLike,
+                            onOpenAudioOutput = onOpenAudioOutput,
                             onOpenSleepTimer = onOpenSleepTimer,
                             onOpenPlaybackSpeed = onOpenPlaybackSpeed,
                             onJumpToLyrics = { activeTab = PlayerTab.LYRICS },
@@ -432,6 +470,8 @@ fun NowPlayingScreen(
 private fun MainPlayerTabContent(
     track: Track,
     playerState: PlayerState,
+    audioSpectrum: AudioSpectrumFrame,
+    audioOutputDevice: AudioOutputDevice,
     isLiked: Boolean,
     accent: Color,
     onTogglePlayPause: () -> Unit,
@@ -441,6 +481,7 @@ private fun MainPlayerTabContent(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onOpenAudioOutput: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenPlaybackSpeed: () -> Unit,
     onJumpToLyrics: () -> Unit,
@@ -452,9 +493,21 @@ private fun MainPlayerTabContent(
     val artworkDragX = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val liquidEnabled = LocalLiquidGlassEnabled.current
 
     val durationMs = playerState.durationMs.coerceAtLeast(1L)
     val displayedPosMs = if (isDraggingSlider) sliderDragMs.toLong() else playerState.positionMs.coerceIn(0L, durationMs)
+
+    val liveBass by animateFloatAsState(
+        targetValue = if (playerState.isPlaying) audioSpectrum.bass else 0f,
+        animationSpec = tween(durationMillis = 75),
+        label = "live_bass"
+    )
+    val liveLevel by animateFloatAsState(
+        targetValue = if (playerState.isPlaying) audioSpectrum.level else 0f,
+        animationSpec = tween(durationMillis = 75),
+        label = "live_level"
+    )
 
     // Apple Music / SimpMusic style breathing scale: expands when playing, settles softly when paused
     val playingArtworkScale by animateFloatAsState(
@@ -473,11 +526,11 @@ private fun MainPlayerTabContent(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Large Glowing Artwork with Live Finger-Tracking Swipe-to-Skip + Tilt Physics
+        // Large Glowing Artwork with Liquid Glass Optical Refraction + Live Swipe-to-Skip Physics
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .widthIn(max = 330.dp)
+                .fillMaxWidth(0.80f)
+                .widthIn(max = 315.dp)
                 .aspectRatio(1f)
                 .pointerInput(track.id) {
                     detectHorizontalDragGestures(
@@ -529,21 +582,21 @@ private fun MainPlayerTabContent(
             contentAlignment = Alignment.Center
         ) {
             val dragFraction = (abs(artworkDragX.value) / 360f).coerceIn(0f, 1f)
-            // Soft luminous halo behind artwork
+            // Soft luminous audio-reactive halo behind artwork
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val haloScale = playingArtworkScale * (1.06f - dragFraction * 0.08f)
+                        val haloScale = playingArtworkScale * (1.06f + liveBass * 0.09f - dragFraction * 0.08f)
                         scaleX = haloScale
                         scaleY = haloScale
-                        alpha = if (playerState.isPlaying) 1f else 0.72f
+                        alpha = if (playerState.isPlaying) (0.85f + liveLevel * 0.15f) else 0.68f
                     }
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
-                                accent.copy(alpha = 0.50f),
-                                playerState.ambientPalette.secondary.copy(alpha = 0.22f),
+                                accent.copy(alpha = 0.54f),
+                                playerState.ambientPalette.secondary.copy(alpha = 0.24f),
                                 Color.Transparent
                             )
                         ),
@@ -562,16 +615,13 @@ private fun MainPlayerTabContent(
                 contentKey = { it.id },
                 label = "artwork_track_switch"
             ) { animatedTrack ->
-                TrackArtwork(
-                    track = animatedTrack,
-                    size = 300.dp,
-                    cornerRadius = 28.dp,
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             translationX = artworkDragX.value
                             rotationZ = (artworkDragX.value / 34f).coerceIn(-11f, 11f)
-                            val dynamicScale = playingArtworkScale * (1f - dragFraction * 0.08f)
+                            val dynamicScale = playingArtworkScale * (1f + liveBass * 0.022f - dragFraction * 0.08f)
                             scaleX = dynamicScale
                             scaleY = dynamicScale
                             alpha = 1f - (dragFraction * 0.35f)
@@ -582,22 +632,67 @@ private fun MainPlayerTabContent(
                             ambientColor = accent,
                             spotColor = accent
                         )
-                )
+                        .clip(RoundedCornerShape(28.dp))
+                ) {
+                    TrackArtwork(
+                        track = animatedTrack,
+                        size = 300.dp,
+                        cornerRadius = 28.dp,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .liquidArtworkDistortion(
+                                enabled = true,
+                                audioBass = liveBass,
+                                dragFraction = artworkDragX.value / 360f
+                            )
+                    )
+
+                    // Curved Liquid Glass lens gloss & prism rim sheen (visible on all Android versions)
+                    if (liquidEnabled) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.24f + liveBass * 0.08f),
+                                        Color.White.copy(alpha = 0.05f),
+                                        Color.Transparent,
+                                        AuraCyan.copy(alpha = 0.14f)
+                                    ),
+                                    start = Offset(0f, 0f),
+                                    end = Offset(size.width, size.height)
+                                )
+                            )
+                            drawRoundRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.55f),
+                                        AuraCyan.copy(alpha = 0.36f),
+                                        Color.Transparent,
+                                        AuraRose.copy(alpha = 0.34f)
+                                    )
+                                ),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(28.dp.toPx()),
+                                style = Stroke(width = 1.6.dp.toPx())
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // Frosted Glass Control Panel
+        // Liquid Glass Control Panel
         GlassSurface(
             shape = RoundedCornerShape(28.dp),
             containerColor = GlassFillDark,
             borderColor = GlassBorderBright,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+            applyLiquidRefraction = true,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Title, Artist & Like Button
+                // Title, Artist, Source Badge & Like Button
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -621,20 +716,7 @@ private fun MainPlayerTabContent(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            val sourceBadge = when (track.sourceType) {
-                                TrackSource.PIPED -> "YouTube Audio"
-                                TrackSource.DEMO -> "Aura Demo"
-                                TrackSource.LOCAL -> "Local File"
-                            }
-                            Text(
-                                text = sourceBadge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AuraCyan,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(AuraCyan.copy(alpha = 0.14f))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
+                            TrackSourceBadge(sourceType = track.sourceType, compact = false)
                         }
                     }
                     val heartScale by animateFloatAsState(
@@ -665,25 +747,24 @@ private fun MainPlayerTabContent(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // Interactive Seek Bar
-                Slider(
-                    value = displayedPosMs.toFloat(),
-                    onValueChange = {
+                // Interactive Audio-Reactive Resonant Waveform Seek Bar
+                ResonantWaveSeekBar(
+                    positionMs = displayedPosMs,
+                    durationMs = durationMs,
+                    isPlaying = playerState.isPlaying,
+                    audioSpectrum = audioSpectrum,
+                    accentColor = accent,
+                    secondaryColor = playerState.ambientPalette.secondary,
+                    onScrub = { targetMs ->
                         isDraggingSlider = true
-                        sliderDragMs = it
+                        sliderDragMs = targetMs.toFloat()
                     },
-                    onValueChangeFinished = {
-                        onSeekTo(sliderDragMs.toLong())
+                    onScrubFinished = { targetMs ->
+                        onSeekTo(targetMs)
                         isDraggingSlider = false
                     },
-                    valueRange = 0f..durationMs.toFloat(),
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = accent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.18f)
-                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("now_playing_seek_bar")
@@ -705,9 +786,9 @@ private fun MainPlayerTabContent(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                // Transport Controls Row: Shuffle, Prev, Play/Pause, Next, Repeat
+                // Transport Controls Row: Shuffle, Prev, Resonant Play/Pause, Next, Repeat
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -744,46 +825,101 @@ private fun MainPlayerTabContent(
                         )
                     }
 
+                    // Play/Pause Button with Audio-Reactive Resonant Halo Ring
                     Box(
-                        modifier = Modifier
-                            .size(68.dp)
-                            .shadow(16.dp, CircleShape, ambientColor = accent, spotColor = accent)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(accent, playerState.ambientPalette.secondary)
-                                )
-                            )
-                            .border(1.5.dp, GlassBorderBright, CircleShape)
-                            .tactilePressScale(
-                                pressedScale = 0.88f,
-                                enableHaptic = true,
-                                onClick = onTogglePlayPause
-                            )
-                            .testTag("now_playing_play_pause_button"),
+                        modifier = Modifier.size(88.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (playerState.isBuffering) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        } else {
-                            AnimatedContent(
-                                targetState = playerState.isPlaying,
-                                transitionSpec = {
-                                    (scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)) + fadeIn(tween(140))) togetherWith
-                                        (scaleOut(tween(120)) + fadeOut(tween(120)))
-                                },
-                                label = "play_pause_icon_morph"
-                            ) { playing ->
-                                Icon(
-                                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playing) "Pause" else "Play",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(36.dp)
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val center = Offset(size.width / 2f, size.height / 2f)
+                            val baseRadius = 34.dp.toPx()
+                            val energy = (liveBass * 0.65f + liveLevel * 0.35f).coerceIn(0f, 1f)
+                            if (playerState.isPlaying || energy > 0.02f) {
+                                // Outer glowing resonant ripple ring
+                                val outerRadius = baseRadius + 4.dp.toPx() + energy * 10.dp.toPx()
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            accent.copy(alpha = 0.22f + energy * 0.28f),
+                                            playerState.ambientPalette.secondary.copy(alpha = 0.14f + energy * 0.18f),
+                                            Color.Transparent
+                                        ),
+                                        center = center,
+                                        radius = outerRadius + 6.dp.toPx()
+                                    ),
+                                    radius = outerRadius + 6.dp.toPx(),
+                                    center = center
                                 )
+                                drawCircle(
+                                    brush = Brush.sweepGradient(
+                                        colors = listOf(
+                                            accent.copy(alpha = 0.38f + energy * 0.50f),
+                                            AuraCyan.copy(alpha = 0.45f + energy * 0.45f),
+                                            playerState.ambientPalette.secondary.copy(alpha = 0.40f + energy * 0.45f),
+                                            accent.copy(alpha = 0.38f + energy * 0.50f)
+                                        ),
+                                        center = center
+                                    ),
+                                    radius = outerRadius,
+                                    center = center,
+                                    style = Stroke(width = (1.6f + energy * 2.4f).dp.toPx())
+                                )
+                                // Inner secondary resonance wave ring
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.16f + energy * 0.28f),
+                                    radius = baseRadius + 2.dp.toPx() + energy * 5.dp.toPx(),
+                                    center = center,
+                                    style = Stroke(width = 1.2.dp.toPx())
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .graphicsLayer {
+                                    val pulse = 1f + liveBass * 0.055f
+                                    scaleX = pulse
+                                    scaleY = pulse
+                                }
+                                .shadow(18.dp, CircleShape, ambientColor = accent, spotColor = accent)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(accent, playerState.ambientPalette.secondary)
+                                    )
+                                )
+                                .border(1.5.dp, GlassBorderBright, CircleShape)
+                                .tactilePressScale(
+                                    pressedScale = 0.88f,
+                                    enableHaptic = true,
+                                    onClick = onTogglePlayPause
+                                )
+                                .testTag("now_playing_play_pause_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (playerState.isBuffering) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            } else {
+                                AnimatedContent(
+                                    targetState = playerState.isPlaying,
+                                    transitionSpec = {
+                                        (scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)) + fadeIn(tween(140))) togetherWith
+                                            (scaleOut(tween(120)) + fadeOut(tween(120)))
+                                    },
+                                    label = "play_pause_icon_morph"
+                                ) { playing ->
+                                    Icon(
+                                        imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = if (playing) "Pause" else "Play",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -820,7 +956,7 @@ private fun MainPlayerTabContent(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Utility Chips Row: Sleep Timer, Speed, Lyrics, Up Next
                 Row(
@@ -863,7 +999,270 @@ private fun MainPlayerTabContent(
                         onClick = onJumpToQueue
                     )
                 }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Real-Time Active Audio Output Device Pill (Bluetooth / Headphones / USB / Speaker)
+                AudioOutputDevicePill(
+                    device = audioOutputDevice,
+                    accent = accent,
+                    onClick = onOpenAudioOutput,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("audio_output_device_pill")
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun ResonantWaveSeekBar(
+    positionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    audioSpectrum: AudioSpectrumFrame,
+    accentColor: Color,
+    secondaryColor: Color,
+    onScrub: (Long) -> Unit,
+    onScrubFinished: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fraction = (positionMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+    var barWidthPx by remember { mutableFloatStateOf(1f) }
+    var lastDraggedMs by remember { mutableFloatStateOf(positionMs.toFloat()) }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "resonant_wave_phase")
+    val wavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = AnimRepeatMode.Restart
+        ),
+        label = "wave_phase"
+    )
+
+    val waveActivity by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0f,
+        animationSpec = tween(durationMillis = 280),
+        label = "wave_activity"
+    )
+    val smoothEnergy by animateFloatAsState(
+        targetValue = if (isPlaying) (audioSpectrum.level * 0.55f + audioSpectrum.bass * 0.45f).coerceIn(0.14f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 80),
+        label = "wave_energy"
+    )
+
+    fun xToMs(x: Float): Long {
+        val ratio = (x / barWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        return (ratio * durationMs).toLong()
+    }
+
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(durationMs) {
+                detectTapGestures { offset ->
+                    val target = xToMs(offset.x)
+                    onScrub(target)
+                    onScrubFinished(target)
+                }
+            }
+            .pointerInput(durationMs) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val target = xToMs(offset.x)
+                        lastDraggedMs = target.toFloat()
+                        onScrub(target)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val target = xToMs(change.position.x)
+                        lastDraggedMs = target.toFloat()
+                        onScrub(target)
+                    },
+                    onDragEnd = {
+                        onScrubFinished(lastDraggedMs.toLong())
+                    },
+                    onDragCancel = {
+                        onScrubFinished(lastDraggedMs.toLong())
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cy = size.height / 2f
+            val pad = 8.dp.toPx()
+            val usableWidth = (size.width - pad * 2f).coerceAtLeast(1f)
+            val startX = pad
+            val endX = size.width - pad
+            val thumbX = startX + usableWidth * fraction
+
+            // Inactive frosted track
+            drawLine(
+                color = Color.White.copy(alpha = 0.20f),
+                start = Offset(thumbX, cy),
+                end = Offset(endX, cy),
+                strokeWidth = 3.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+
+            // Active resonant undulating waveform along played progress
+            val activeWidth = (thumbX - startX).coerceAtLeast(0f)
+            if (activeWidth > 1f) {
+                val path = Path()
+                val steps = (activeWidth / 4f).toInt().coerceIn(24, 140)
+                val maxAmp = (2.2.dp.toPx() + smoothEnergy * 8.2.dp.toPx()) * waveActivity
+                val bands = audioSpectrum.bands
+
+                for (i in 0..steps) {
+                    val t = i.toFloat() / steps.toFloat()
+                    val x = startX + activeWidth * t
+                    // Taper smoothly at start & thumb ends
+                    val envelope = sin(t * PI).toFloat().coerceIn(0f, 1f)
+                    val bandIdx = ((t * (bands.size - 1)).toInt()).coerceIn(0, bands.lastIndex)
+                    val bandBoost = 0.55f + (bands[bandIdx] * 0.75f)
+                    val primaryWave = sin(x * 0.055f - wavePhase * 2.0f)
+                    val harmonicWave = 0.42f * sin(x * 0.115f + wavePhase * 2.8f)
+                    val y = cy + (primaryWave + harmonicWave) * maxAmp * envelope * bandBoost
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+
+                // Soft luminous under-glow
+                drawPath(
+                    path = path,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = 0.35f),
+                            secondaryColor.copy(alpha = 0.40f),
+                            AuraCyan.copy(alpha = 0.35f)
+                        ),
+                        startX = startX,
+                        endX = thumbX.coerceAtLeast(startX + 1f)
+                    ),
+                    style = Stroke(
+                        width = (6.5f + smoothEnergy * 3.0f).dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+
+                // Crisp liquid-light core wave
+                drawPath(
+                    path = path,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(accentColor, secondaryColor, Color.White),
+                        startX = startX,
+                        endX = thumbX.coerceAtLeast(startX + 1f)
+                    ),
+                    style = Stroke(
+                        width = 3.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
+
+            // Glowing liquid orb thumb
+            val haloRadius = (10.5f + smoothEnergy * 5.0f).dp.toPx()
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.52f),
+                        accentColor.copy(alpha = 0.32f),
+                        Color.Transparent
+                    ),
+                    center = Offset(thumbX, cy),
+                    radius = haloRadius
+                ),
+                radius = haloRadius,
+                center = Offset(thumbX, cy)
+            )
+            drawCircle(
+                color = Color.White,
+                radius = 6.2.dp.toPx(),
+                center = Offset(thumbX, cy)
+            )
+            drawCircle(
+                color = accentColor.copy(alpha = 0.75f),
+                radius = 6.2.dp.toPx(),
+                center = Offset(thumbX, cy),
+                style = Stroke(width = 1.4.dp.toPx())
+            )
+        }
+    }
+}
+
+@Composable
+private fun AudioOutputDevicePill(
+    device: AudioOutputDevice,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val icon = when (device.type) {
+        AudioOutputType.BLUETOOTH -> Icons.Default.BluetoothAudio
+        AudioOutputType.WIRED_HEADSET -> Icons.Default.Headphones
+        AudioOutputType.USB_AUDIO -> Icons.Default.Usb
+        AudioOutputType.EXTERNAL_OTHER -> Icons.Default.Speaker
+        AudioOutputType.SPEAKER -> Icons.Default.VolumeUp
+    }
+    val isExternal = device.type != AudioOutputType.SPEAKER
+
+    GlassSurface(
+        shape = RoundedCornerShape(18.dp),
+        containerColor = if (isExternal) accent.copy(alpha = 0.20f) else GlassFillLight,
+        borderColor = if (isExternal) accent.copy(alpha = 0.60f) else GlassBorderSubtle,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        modifier = modifier.tactilePressScale(
+            pressedScale = 0.96f,
+            enableHaptic = true,
+            onClick = onClick
+        )
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (isExternal) accent.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = stringResource(R.string.audio_output_label),
+                    tint = if (isExternal) Color.White else AuraCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.audio_output_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = InkMuted
+                )
+                Text(
+                    text = device.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = InkPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Switch audio output",
+                tint = InkSecondary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

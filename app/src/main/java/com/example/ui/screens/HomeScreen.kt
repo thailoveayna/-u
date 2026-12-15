@@ -52,6 +52,7 @@ import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.TrackArtwork
+import com.example.ui.components.TrackSourceBadge
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraEmerald
 import com.example.ui.theme.GlassBorderBright
@@ -93,6 +94,7 @@ fun HomeScreen(
                 shape = RoundedCornerShape(24.dp),
                 containerColor = GlassFillLight,
                 borderColor = GlassBorderSubtle,
+                applyLiquidRefraction = true,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Row(
@@ -327,13 +329,20 @@ private fun QuickPickGlassTile(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = track.artist,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = InkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TrackSourceBadge(sourceType = track.sourceType, compact = true)
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = InkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -358,6 +367,13 @@ private fun TrendingGlassCard(
         Column {
             Box {
                 TrackArtwork(track = track, size = 144.dp, cornerRadius = 16.dp)
+                TrackSourceBadge(
+                    sourceType = track.sourceType,
+                    compact = true,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                )
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)

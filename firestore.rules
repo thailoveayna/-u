@@ -62,7 +62,7 @@ service cloud.firestore {
              data.durationSec >= 0 &&
              data.durationSec <= 86400 &&
              data.sourceType is string &&
-             data.sourceType in ['PIPED', 'DEMO', 'LOCAL'] &&
+             data.sourceType in ['PIPED', 'SOUNDCLOUD', 'DEMO', 'LOCAL'] &&
              data.streamUrl is string &&
              data.streamUrl.size() <= 2000 &&
              data.likedAt is timestamp &&

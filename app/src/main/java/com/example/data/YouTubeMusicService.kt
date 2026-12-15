@@ -7,6 +7,8 @@ import com.example.model.MoodCategory
 import com.example.model.Track
 import com.example.model.TrackSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -47,7 +49,8 @@ class YouTubeMusicService(
     companion object {
         private const val TAG = "YouTubeMusicService"
         private const val USER_AGENT = "AuraMusic/1.0 (Android; Ad-Free Client)"
-        private const val ENGINE_NEWPIPE = "NewPipeExtractor (Direct)"
+        private const val ENGINE_NEWPIPE = "YouTube + SoundCloud (Direct)"
+        private const val ENGINE_SOUNDCLOUD = "SoundCloud (Direct)"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         val DEFAULT_PIPED_INSTANCES = listOf(
@@ -141,61 +144,65 @@ class YouTubeMusicService(
     suspend fun fetchHomeFeed(mood: MoodCategory): DiscoveryResult = withContext(Dispatchers.IO) {
         val custom = customInstanceUrl.trim().trimEnd('/')
         val hasCustomInstance = custom.startsWith("http://") || custom.startsWith("https://")
+        val query = if (mood == MoodCategory.ALL) "trending music official audio" else mood.searchQuery
+        val scQuery = if (mood == MoodCategory.ALL) "trending electronic pop remix" else mood.searchQuery
 
-        // 1. Primary: Direct on-device NewPipeExtractor search (fast, no blocked proxy needed)
-        if (!hasCustomInstance) {
-            val newPipeQuery = if (mood == MoodCategory.ALL) {
-                "trending music official audio"
-            } else {
-                mood.searchQuery
+        // 1. Primary: Run YouTube + SoundCloud discovery IN PARALLEL and interleave results
+        val (ytTracks, scTracks, activeLabel) = coroutineScope {
+            val soundCloudDeferred = async {
+                runCatching { searchSoundCloudWithNewPipe(scQuery) }
+                    .onFailure { Log.w(TAG, "SoundCloud home feed failed (${mood.label}): ${it.message}") }
+                    .getOrDefault(emptyList())
             }
-            val directTracks = runCatching { searchWithNewPipe(newPipeQuery) }
-                .onFailure { Log.w(TAG, "NewPipe home feed failed (${mood.label}): ${it.message}") }
-                .getOrDefault(emptyList())
-            if (directTracks.isNotEmpty()) {
-                lastHealthyInstance = ENGINE_NEWPIPE
-                return@withContext DiscoveryResult(
-                    tracks = directTracks.map { it.copy(moodTag = mood) },
-                    activeInstance = ENGINE_NEWPIPE,
-                    usedFallback = false
-                )
-            }
-        }
-
-        // 2. Secondary: Custom / Public Piped & Invidious instances
-        val instances = buildInstanceChain()
-        for (base in instances) {
-            try {
-                val tracks = if (mood == MoodCategory.ALL) {
-                    if (isLikelyInvidious(base)) {
-                        fetchInvidiousTrending(base)
-                    } else {
-                        fetchPipedTrending(base).ifEmpty {
-                            fetchPipedSearch(base, mood.searchQuery)
+            val youtubeDeferred = async {
+                if (!hasCustomInstance) {
+                    val direct = runCatching { searchWithNewPipe(query) }
+                        .onFailure { Log.w(TAG, "NewPipe YT home feed failed (${mood.label}): ${it.message}") }
+                        .getOrDefault(emptyList())
+                    if (direct.isNotEmpty()) {
+                        return@async direct to "YouTube"
+                    }
+                }
+                val instances = buildInstanceChain()
+                for (base in instances) {
+                    try {
+                        val tracks = if (mood == MoodCategory.ALL) {
+                            if (isLikelyInvidious(base)) fetchInvidiousTrending(base)
+                            else fetchPipedTrending(base).ifEmpty { fetchPipedSearch(base, mood.searchQuery) }
+                        } else {
+                            if (isLikelyInvidious(base)) fetchInvidiousSearch(base, mood.searchQuery)
+                            else fetchPipedSearch(base, mood.searchQuery)
                         }
-                    }
-                } else {
-                    if (isLikelyInvidious(base)) {
-                        fetchInvidiousSearch(base, mood.searchQuery)
-                    } else {
-                        fetchPipedSearch(base, mood.searchQuery)
+                        if (tracks.isNotEmpty()) return@async tracks to base
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Instance $base failed for home feed (${mood.label}): ${e.message}")
                     }
                 }
-
-                if (tracks.isNotEmpty()) {
-                    lastHealthyInstance = base
-                    return@withContext DiscoveryResult(
-                        tracks = tracks.map { it.copy(moodTag = mood) },
-                        activeInstance = base,
-                        usedFallback = false
-                    )
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Instance $base failed for home feed (${mood.label}): ${e.message}")
+                emptyList<Track>() to null
             }
+
+            val (yt, ytSource) = youtubeDeferred.await()
+            val sc = soundCloudDeferred.await()
+            val label = when {
+                yt.isNotEmpty() && sc.isNotEmpty() -> ENGINE_NEWPIPE
+                yt.isNotEmpty() -> ytSource ?: "YouTube (Direct)"
+                sc.isNotEmpty() -> ENGINE_SOUNDCLOUD
+                else -> null
+            }
+            Triple(yt, sc, label)
         }
 
-        // 3. Final fallback: Built-in AuraMusic catalog
+        val combined = interleaveTracks(ytTracks, scTracks)
+        if (combined.isNotEmpty()) {
+            lastHealthyInstance = activeLabel
+            return@withContext DiscoveryResult(
+                tracks = combined.map { it.copy(moodTag = mood) },
+                activeInstance = activeLabel,
+                usedFallback = false
+            )
+        }
+
+        // Final fallback: Built-in AuraMusic catalog
         val demoFiltered = if (mood == MoodCategory.ALL) {
             DemoCatalog.tracks
         } else {
@@ -207,7 +214,7 @@ class YouTubeMusicService(
             tracks = demoFiltered,
             activeInstance = null,
             usedFallback = true,
-            notice = "YouTube offline — playing built-in AuraMusic catalog"
+            notice = "YouTube & SoundCloud offline — playing built-in AuraMusic catalog"
         )
     }
 
@@ -220,44 +227,60 @@ class YouTubeMusicService(
         val custom = customInstanceUrl.trim().trimEnd('/')
         val hasCustomInstance = custom.startsWith("http://") || custom.startsWith("https://")
 
-        // 1. Primary: Direct NewPipeExtractor YouTube Music search
-        if (!hasCustomInstance) {
-            val directTracks = runCatching { searchWithNewPipe(trimmed) }
-                .onFailure { Log.w(TAG, "NewPipe search failed for '$trimmed': ${it.message}") }
-                .getOrDefault(emptyList())
-            if (directTracks.isNotEmpty()) {
-                lastHealthyInstance = ENGINE_NEWPIPE
-                return@withContext DiscoveryResult(
-                    tracks = directTracks,
-                    activeInstance = ENGINE_NEWPIPE,
-                    usedFallback = false
-                )
+        // Run YouTube and SoundCloud searches IN PARALLEL and blend with source badges
+        val (ytTracks, scTracks, activeLabel) = coroutineScope {
+            val scDeferred = async {
+                runCatching { searchSoundCloudWithNewPipe(trimmed) }
+                    .onFailure { Log.w(TAG, "SoundCloud search failed for '$trimmed': ${it.message}") }
+                    .getOrDefault(emptyList())
             }
+            val ytDeferred = async {
+                if (!hasCustomInstance) {
+                    val direct = runCatching { searchWithNewPipe(trimmed) }
+                        .onFailure { Log.w(TAG, "NewPipe YT search failed for '$trimmed': ${it.message}") }
+                        .getOrDefault(emptyList())
+                    if (direct.isNotEmpty()) {
+                        return@async direct to "YouTube"
+                    }
+                }
+                val instances = buildInstanceChain()
+                for (base in instances) {
+                    try {
+                        val tracks = if (isLikelyInvidious(base)) {
+                            fetchInvidiousSearch(base, trimmed)
+                        } else {
+                            fetchPipedSearch(base, trimmed)
+                        }
+                        if (tracks.isNotEmpty()) return@async tracks to base
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Instance $base failed for search '$trimmed': ${e.message}")
+                    }
+                }
+                emptyList<Track>() to null
+            }
+
+            val (yt, ytSource) = ytDeferred.await()
+            val sc = scDeferred.await()
+            val label = when {
+                yt.isNotEmpty() && sc.isNotEmpty() -> ENGINE_NEWPIPE
+                yt.isNotEmpty() -> ytSource ?: "YouTube (Direct)"
+                sc.isNotEmpty() -> ENGINE_SOUNDCLOUD
+                else -> null
+            }
+            Triple(yt, sc, label)
         }
 
-        // 2. Secondary: Piped & Invidious instances
-        val instances = buildInstanceChain()
-        for (base in instances) {
-            try {
-                val tracks = if (isLikelyInvidious(base)) {
-                    fetchInvidiousSearch(base, trimmed)
-                } else {
-                    fetchPipedSearch(base, trimmed)
-                }
-                if (tracks.isNotEmpty()) {
-                    lastHealthyInstance = base
-                    return@withContext DiscoveryResult(
-                        tracks = tracks,
-                        activeInstance = base,
-                        usedFallback = false
-                    )
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Instance $base failed for search '$trimmed': ${e.message}")
-            }
+        val combined = interleaveTracks(ytTracks, scTracks)
+        if (combined.isNotEmpty()) {
+            lastHealthyInstance = activeLabel
+            return@withContext DiscoveryResult(
+                tracks = combined,
+                activeInstance = activeLabel,
+                usedFallback = false
+            )
         }
 
-        // 3. Final fallback: Demo catalog
+        // Final fallback: Demo catalog
         val localMatches = DemoCatalog.tracks.filter {
             it.title.contains(trimmed, ignoreCase = true) ||
                 it.artist.contains(trimmed, ignoreCase = true) ||
@@ -268,8 +291,79 @@ class YouTubeMusicService(
             tracks = localMatches,
             activeInstance = null,
             usedFallback = true,
-            notice = "YouTube unreachable — showing built-in demo tracks"
+            notice = "YouTube & SoundCloud unreachable — showing built-in demo tracks"
         )
+    }
+
+    private fun interleaveTracks(primary: List<Track>, secondary: List<Track>): List<Track> {
+        if (primary.isEmpty()) return secondary
+        if (secondary.isEmpty()) return primary
+        val merged = mutableListOf<Track>()
+        var i = 0
+        var j = 0
+        while (i < primary.size || j < secondary.size) {
+            // Mix 2 YouTube + 1 SoundCloud rhythm so both catalogs shine naturally
+            if (i < primary.size) merged.add(primary[i++])
+            if (i < primary.size) merged.add(primary[i++])
+            if (j < secondary.size) merged.add(secondary[j++])
+        }
+        return merged.distinctBy { it.id }
+    }
+
+    suspend fun extractSoundCloudStream(
+        trackUrl: String,
+        quality: AudioQuality = AudioQuality.HIGH
+    ): StreamExtractionResult = withContext(Dispatchers.IO) {
+        try {
+            NewPipeDownloaderImpl.ensureInitialized()
+            val streamInfo = StreamInfo.getInfo(ServiceList.SoundCloud, trackUrl)
+            val audioStreams = streamInfo.audioStreams.filter { stream ->
+                val contentUrl = stream.content
+                !contentUrl.isNullOrBlank() &&
+                    (contentUrl.startsWith("http://") || contentUrl.startsWith("https://"))
+            }
+            if (audioStreams.isEmpty()) {
+                return@withContext StreamExtractionResult(
+                    streamUrl = null,
+                    instanceUsed = null,
+                    errorMessage = "No SoundCloud audio streams available"
+                )
+            }
+
+            val progressive = audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+            val hls = audioStreams.filter { it.deliveryMethod == DeliveryMethod.HLS }
+            val others = audioStreams.filter {
+                it.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP &&
+                    it.deliveryMethod != DeliveryMethod.HLS
+            }
+
+            fun ordered(pool: List<AudioStream>): List<String> {
+                val sortedDesc = pool.sortedByDescending { it.averageBitrate }
+                return when (quality) {
+                    AudioQuality.HIGH -> sortedDesc
+                    AudioQuality.MEDIUM -> sortedDesc.sortedBy { kotlin.math.abs(it.averageBitrate - 128) }
+                    AudioQuality.DATA_SAVER -> sortedDesc.reversed()
+                }.mapNotNull { it.content }
+            }
+
+            val candidates = (ordered(progressive) + ordered(hls) + ordered(others)).distinct()
+            if (candidates.isNotEmpty()) {
+                lastHealthyInstance = ENGINE_SOUNDCLOUD
+                return@withContext StreamExtractionResult(
+                    streamUrl = candidates.first(),
+                    instanceUsed = ENGINE_SOUNDCLOUD,
+                    fallbackUrls = candidates.drop(1)
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "SoundCloud extraction failed for $trackUrl: ${e.message}")
+            return@withContext StreamExtractionResult(
+                streamUrl = null,
+                instanceUsed = null,
+                errorMessage = e.message
+            )
+        }
+        StreamExtractionResult(null, null, "No playable SoundCloud audio stream found")
     }
 
     suspend fun extractAudioStream(
@@ -409,6 +503,50 @@ class YouTubeMusicService(
                 if (items.isNotEmpty()) return items
             } catch (e: Exception) {
                 Log.w(TAG, "NewPipe search filter=$filters failed: ${e.message}")
+            }
+        }
+        return emptyList()
+    }
+
+    private fun searchSoundCloudWithNewPipe(query: String): List<Track> {
+        NewPipeDownloaderImpl.ensureInitialized()
+        val scService = ServiceList.SoundCloud
+        val filterSets = listOf(listOf("tracks"), emptyList())
+
+        for (filters in filterSets) {
+            try {
+                val queryHandler = scService.searchQHFactory.fromQuery(query, filters, "")
+                val searchInfo = SearchInfo.getInfo(scService, queryHandler)
+                val items = searchInfo.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .mapNotNull { item ->
+                        val trackUrl = item.url?.trim().orEmpty()
+                        val title = item.name?.trim().orEmpty()
+                        if (trackUrl.isBlank() || title.isBlank()) return@mapNotNull null
+                        val artist = (item.uploaderName ?: "SoundCloud Artist").trim().ifBlank { "SoundCloud Artist" }
+                        val thumb = item.thumbnails
+                            .maxByOrNull { it.width }
+                            ?.url
+                            ?.takeIf { it.startsWith("http") }
+                            .orEmpty()
+                        val duration = item.duration.toInt().coerceAtLeast(0)
+                        val stableId = "sc_${trackUrl.hashCode().toUInt()}"
+                        Track(
+                            id = stableId,
+                            title = title,
+                            artist = artist,
+                            thumbnailUrl = thumb,
+                            durationSec = duration,
+                            sourceType = TrackSource.SOUNDCLOUD,
+                            streamUrl = trackUrl
+                        )
+                    }
+                    .distinctBy { it.id }
+                    .take(14)
+
+                if (items.isNotEmpty()) return items
+            } catch (e: Exception) {
+                Log.w(TAG, "SoundCloud search filter=$filters failed: ${e.message}")
             }
         }
         return emptyList()

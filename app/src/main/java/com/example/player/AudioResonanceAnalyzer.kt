@@ -1,0 +1,179 @@
+package com.example.player
+
+import android.os.SystemClock
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Real-time audio spectrum energy frame computed directly from ExoPlayer's decoded PCM audio
+ * stream — requires zero microphone or RECORD_AUDIO permissions.
+ */
+data class AudioSpectrumFrame(
+    val level: Float = 0f,
+    val bass: Float = 0f,
+    val mid: Float = 0f,
+    val high: Float = 0f,
+    val bands: List<Float> = DEFAULT_BANDS
+) {
+    companion object {
+        val DEFAULT_BANDS: List<Float> = List(8) { 0f }
+        val SILENT = AudioSpectrumFrame()
+    }
+}
+
+/**
+ * In-process reactive bus streaming real-time audio energy from AuraPlaybackService to the UI.
+ */
+object AudioSpectrumBus {
+    private val _spectrum = MutableStateFlow(AudioSpectrumFrame.SILENT)
+    val spectrum: StateFlow<AudioSpectrumFrame> = _spectrum.asStateFlow()
+
+    fun update(frame: AudioSpectrumFrame) {
+        _spectrum.value = frame
+    }
+
+    fun reset() {
+        _spectrum.value = AudioSpectrumFrame.SILENT
+    }
+}
+
+/**
+ * Pass-through ExoPlayer AudioProcessor that analyzes 16-bit PCM audio frames in real time
+ * to drive resonant seek-bar waveforms, pulsing play halos, and liquid-glass artwork ripples.
+ */
+@UnstableApi
+class ResonanceAudioProcessor : BaseAudioProcessor() {
+
+    private var lastEmitTimeMs = 0L
+    private var lpLow = 0f
+    private var lpMid = 0f
+    private var smoothLevel = 0f
+    private var smoothBass = 0f
+    private var smoothMid = 0f
+    private var smoothHigh = 0f
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        return if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) {
+            inputAudioFormat
+        } else {
+            AudioProcessor.AudioFormat.NOT_SET
+        }
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEmitTimeMs >= 28L) {
+            lastEmitTimeMs = now
+            analyzePcm16(inputBuffer)
+        }
+
+        val outputBuffer = replaceOutputBuffer(remaining)
+        outputBuffer.put(inputBuffer)
+        outputBuffer.flip()
+    }
+
+    private fun analyzePcm16(buffer: ByteBuffer) {
+        val startPos = buffer.position()
+        val endPos = buffer.limit()
+        val totalBytes = endPos - startPos
+        val totalSamples = totalBytes / 2
+        if (totalSamples <= 0) return
+
+        val stepSamples = (totalSamples / 128).coerceAtLeast(1)
+        var sumSq = 0.0
+        var bassSum = 0.0
+        var midSum = 0.0
+        var highSum = 0.0
+        var prevSample = 0f
+        var count = 0
+
+        var sampleIndex = 0
+        while (sampleIndex < totalSamples) {
+            val byteOffset = startPos + sampleIndex * 2
+            if (byteOffset + 1 >= endPos) break
+            val sample = buffer.getShort(byteOffset).toFloat() / 32768f
+
+            // Lightweight multi-band decomposition via cascaded 1-pole filters
+            lpLow += 0.14f * (sample - lpLow)
+            lpMid += 0.42f * (sample - lpMid)
+            val bassPart = lpLow
+            val midPart = lpMid - lpLow
+            val highPart = sample - prevSample
+            prevSample = sample
+
+            sumSq += (sample * sample).toDouble()
+            bassSum += abs(bassPart).toDouble()
+            midSum += abs(midPart).toDouble()
+            highSum += abs(highPart).toDouble()
+            count++
+
+            sampleIndex += stepSamples
+        }
+
+        if (count == 0) return
+
+        val rms = sqrt(sumSq / count).toFloat()
+        val rawLevel = min(1f, rms * 2.9f)
+        val rawBass = min(1f, (bassSum / count).toFloat() * 4.2f)
+        val rawMid = min(1f, (midSum / count).toFloat() * 4.8f)
+        val rawHigh = min(1f, (highSum / count).toFloat() * 3.8f)
+
+        // Smooth attack / gentle release for fluid 60fps wave physics
+        smoothLevel = smoothFilter(smoothLevel, rawLevel)
+        smoothBass = smoothFilter(smoothBass, rawBass)
+        smoothMid = smoothFilter(smoothMid, rawMid)
+        smoothHigh = smoothFilter(smoothHigh, rawHigh)
+
+        val bands = listOf(
+            smoothBass,
+            (smoothBass * 0.78f + smoothMid * 0.22f).coerceIn(0f, 1f),
+            (smoothBass * 0.45f + smoothMid * 0.55f).coerceIn(0f, 1f),
+            smoothMid,
+            (smoothMid * 0.75f + smoothHigh * 0.25f).coerceIn(0f, 1f),
+            (smoothMid * 0.40f + smoothHigh * 0.60f).coerceIn(0f, 1f),
+            smoothHigh,
+            (smoothHigh * 0.65f + smoothLevel * 0.35f).coerceIn(0f, 1f)
+        )
+
+        AudioSpectrumBus.update(
+            AudioSpectrumFrame(
+                level = smoothLevel,
+                bass = smoothBass,
+                mid = smoothMid,
+                high = smoothHigh,
+                bands = bands
+            )
+        )
+    }
+
+    private fun smoothFilter(current: Float, target: Float): Float {
+        val coeff = if (target > current) 0.48f else 0.22f
+        return (current + (target - current) * coeff).coerceIn(0f, 1f)
+    }
+
+    override fun onFlush() {
+        lpLow = 0f
+        lpMid = 0f
+        smoothLevel = 0f
+        smoothBass = 0f
+        smoothMid = 0f
+        smoothHigh = 0f
+        AudioSpectrumBus.reset()
+    }
+
+    override fun onReset() {
+        onFlush()
+    }
+}

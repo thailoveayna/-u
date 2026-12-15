@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 
 enum class TrackSource {
     PIPED,
+    SOUNDCLOUD,
     DEMO,
     LOCAL;
 

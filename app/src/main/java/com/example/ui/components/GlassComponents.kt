@@ -206,8 +206,8 @@ fun AmbientGlowBackground(
 }
 
 /**
- * Reusable Frosted Glass container with layered translucent fills, top-edge specular gradient sheen,
- * and crisp 1.dp glass rim border.
+ * Reusable Liquid Glass container with layered translucent fills, top-edge specular gradient sheen,
+ * prismatic glass rim border, and optional GPU AGSL optical edge refraction (Android 13+).
  */
 @Composable
 fun GlassSurface(
@@ -216,30 +216,85 @@ fun GlassSurface(
     containerColor: Color = GlassFillLight,
     borderColor: Color = GlassBorderSubtle,
     highlightTop: Boolean = true,
+    applyLiquidRefraction: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable () -> Unit
 ) {
+    val liquidEnabled = LocalLiquidGlassEnabled.current
     val brush = if (highlightTop) {
         Brush.verticalGradient(
             colors = listOf(
-                GlassSpecularTop.copy(alpha = (containerColor.alpha * 1.45f).coerceIn(0.10f, 0.28f)),
+                GlassSpecularTop.copy(
+                    alpha = (containerColor.alpha * if (liquidEnabled) 1.75f else 1.45f).coerceIn(0.11f, 0.34f)
+                ),
                 containerColor,
-                containerColor.copy(alpha = (containerColor.alpha * 0.78f).coerceAtLeast(0.06f))
+                containerColor.copy(alpha = (containerColor.alpha * 0.76f).coerceAtLeast(0.06f))
             )
         )
     } else {
         Brush.verticalGradient(listOf(containerColor, containerColor))
     }
 
+    val borderStroke = if (liquidEnabled) {
+        BorderStroke(
+            width = 1.dp,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.42f),
+                    AuraCyan.copy(alpha = 0.32f),
+                    borderColor,
+                    AuraRose.copy(alpha = 0.24f)
+                )
+            )
+        )
+    } else {
+        BorderStroke(1.dp, borderColor)
+    }
+
     Box(
         modifier = modifier
+            .then(
+                if (applyLiquidRefraction) {
+                    Modifier.liquidGlassRefraction(enabled = true, strength = 0.85f)
+                } else {
+                    Modifier
+                }
+            )
             .clip(shape)
             .background(brush)
-            .border(BorderStroke(1.dp, borderColor), shape)
+            .border(borderStroke, shape)
             .padding(contentPadding)
     ) {
         content()
     }
+}
+
+/**
+ * Compact source badge distinguishing parallel YouTube, SoundCloud, Aura Demo, and Local tracks.
+ */
+@Composable
+fun TrackSourceBadge(
+    sourceType: TrackSource,
+    modifier: Modifier = Modifier,
+    compact: Boolean = true
+) {
+    val (label, tint) = when (sourceType) {
+        TrackSource.SOUNDCLOUD -> (if (compact) "SC" else "SoundCloud") to Color(0xFFFF6B2B)
+        TrackSource.PIPED -> (if (compact) "YT" else "YouTube Audio") to AuraCyan
+        TrackSource.DEMO -> (if (compact) "Aura" else "Aura Demo") to AuraViolet
+        TrackSource.LOCAL -> (if (compact) "Local" else "Local File") to Color(0xFF10B981)
+    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = tint,
+        fontWeight = FontWeight.SemiBold,
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(tint.copy(alpha = 0.16f))
+            .border(0.75.dp, tint.copy(alpha = 0.42f), RoundedCornerShape(50))
+            .padding(horizontal = if (compact) 6.dp else 9.dp, vertical = if (compact) 1.dp else 2.dp)
+    )
 }
 
 @Composable
@@ -438,7 +493,11 @@ fun GlassTrackRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TrackSourceBadge(sourceType = track.sourceType, compact = true)
                     Text(
                         text = track.artist,
                         style = MaterialTheme.typography.bodySmall,
@@ -449,7 +508,7 @@ fun GlassTrackRow(
                     )
                     if (track.durationSec > 0) {
                         Text(
-                            text = " • ${formatDuration(track.durationSec)}",
+                            text = "• ${formatDuration(track.durationSec)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = InkMuted
                         )

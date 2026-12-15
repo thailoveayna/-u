@@ -90,6 +90,9 @@ class AuraPlayerController(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
+            if (!isPlaying) {
+                AudioSpectrumBus.reset()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -102,6 +105,7 @@ class AuraPlayerController(
                 }
             }
             if (playbackState == Player.STATE_ENDED) {
+                AudioSpectrumBus.reset()
                 handleTrackEnded()
             }
         }
@@ -109,14 +113,14 @@ class AuraPlayerController(
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "ExoPlayer error: ${error.message}", error)
             val active = _state.value.currentTrack
-            if (active != null && active.sourceType == TrackSource.PIPED) {
+            if (active != null && (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)) {
                 val nextUrl = remainingCandidateUrls.removeFirstOrNull()
                 if (!nextUrl.isNullOrBlank()) {
                     Log.w(TAG, "Retrying alternate extracted audio format for ${active.id}")
                     loadAndPlayTrack(active, overrideUri = Uri.parse(nextUrl))
                     return
                 }
-                if (backupEngineAttemptedTrackId != active.id) {
+                if (active.sourceType == TrackSource.PIPED && backupEngineAttemptedTrackId != active.id) {
                     backupEngineAttemptedTrackId = active.id
                     Log.w(TAG, "Trying backup extraction engine for ${active.id}")
                     loadAndPlayTrack(active, useBackupExtractor = true)
@@ -129,6 +133,7 @@ class AuraPlayerController(
                     return
                 }
             }
+            AudioSpectrumBus.reset()
             _state.update { it.copy(isPlaying = false, isBuffering = false, lastError = error.localizedMessage) }
             onToast("Playback interrupted — switching or retrying may help")
         }
@@ -313,6 +318,19 @@ class AuraPlayerController(
                     else -> when (track.sourceType) {
                         TrackSource.LOCAL -> Uri.parse(track.streamUrl)
                         TrackSource.DEMO -> DemoCatalog.ensurePlayableDemoUri(appContext, track)
+                        TrackSource.SOUNDCLOUD -> {
+                            val result = youtubeService.extractSoundCloudStream(track.streamUrl, audioQuality)
+                            if (!result.streamUrl.isNullOrBlank()) {
+                                remainingCandidateUrls.clear()
+                                remainingCandidateUrls.addAll(result.fallbackUrls)
+                                Uri.parse(result.streamUrl)
+                            } else {
+                                fallbackAttemptedTrackId = track.id
+                                onToast("SoundCloud stream unavailable — playing AuraMusic ambient fallback")
+                                val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                                DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                            }
+                        }
                         TrackSource.PIPED -> {
                             if (track.streamUrl.startsWith("http")) {
                                 Uri.parse(track.streamUrl)
