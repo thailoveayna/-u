@@ -1,6 +1,17 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -60,6 +71,7 @@ import com.example.model.UserPlaylist
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.TrackArtwork
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
 import com.example.ui.theme.AuraViolet
@@ -95,51 +107,84 @@ fun LibraryScreen(
     var renameTarget by remember { mutableStateOf<UserPlaylist?>(null) }
 
     val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
+    val detailRouteKey: String = when {
+        selectedPlaylist != null -> "playlist_${selectedPlaylist.id}"
+        showLikedDetail -> "liked"
+        else -> "root"
+    }
 
-    if (selectedPlaylist != null) {
-        BackHandler { selectedPlaylistId = null }
-        PlaylistDetailView(
-            title = selectedPlaylist.name,
-            subtitle = "${selectedPlaylist.tracks.size} synced tracks",
-            tracks = selectedPlaylist.tracks,
-            currentTrackId = currentTrackId,
-            likedTrackIds = likedTrackIds,
-            accentColor = accentColor,
-            bottomContentPadding = bottomContentPadding,
-            onBack = { selectedPlaylistId = null },
-            onPlayTrack = onPlayTrack,
-            onToggleLike = onToggleLike,
-            onAddToQueue = onAddToQueue,
-            onAddToPlaylist = onAddToPlaylist,
-            onRename = { renameTarget = selectedPlaylist },
-            onDelete = {
-                onDeletePlaylist(selectedPlaylist.id)
-                selectedPlaylistId = null
-            },
-            onRemoveTrack = { track -> onRemoveFromPlaylist(selectedPlaylist, track) }
-        )
-    } else if (showLikedDetail) {
-        BackHandler { showLikedDetail = false }
-        PlaylistDetailView(
-            title = stringResource(R.string.liked_songs),
-            subtitle = "${likedSongs.size} cloud-synced favorites",
-            tracks = likedSongs,
-            currentTrackId = currentTrackId,
-            likedTrackIds = likedTrackIds,
-            accentColor = AuraRose,
-            bottomContentPadding = bottomContentPadding,
-            onBack = { showLikedDetail = false },
-            onPlayTrack = onPlayTrack,
-            onToggleLike = onToggleLike,
-            onAddToQueue = onAddToQueue,
-            onAddToPlaylist = onAddToPlaylist
-        )
-    } else {
-        LazyColumn(
-            modifier = modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
+    if (detailRouteKey != "root") {
+        BackHandler {
+            selectedPlaylistId = null
+            showLikedDetail = false
+        }
+    }
+
+    AnimatedContent(
+        targetState = detailRouteKey,
+        transitionSpec = {
+            val pushingDetail = initialState == "root" && targetState != "root"
+            if (pushingDetail) {
+                (slideInHorizontally(
+                    animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+                ) { it / 3 } + fadeIn(tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220))) togetherWith
+                    (slideOutHorizontally(tween(200)) { -it / 5 } + fadeOut(tween(170)) + scaleOut(targetScale = 0.96f, animationSpec = tween(170)))
+            } else {
+                (slideInHorizontally(
+                    animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+                ) { -it / 5 } + fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(220))) togetherWith
+                    (slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(170)) + scaleOut(targetScale = 0.97f, animationSpec = tween(170)))
+            }
+        },
+        modifier = modifier.fillMaxSize(),
+        label = "library_navigation_transition"
+    ) { route ->
+        val activePlaylist = if (route.startsWith("playlist_")) {
+            playlists.firstOrNull { "playlist_${it.id}" == route }
+        } else null
+
+        if (activePlaylist != null) {
+            PlaylistDetailView(
+                title = activePlaylist.name,
+                subtitle = "${activePlaylist.tracks.size} synced tracks",
+                tracks = activePlaylist.tracks,
+                currentTrackId = currentTrackId,
+                likedTrackIds = likedTrackIds,
+                accentColor = accentColor,
+                bottomContentPadding = bottomContentPadding,
+                onBack = { selectedPlaylistId = null },
+                onPlayTrack = onPlayTrack,
+                onToggleLike = onToggleLike,
+                onAddToQueue = onAddToQueue,
+                onAddToPlaylist = onAddToPlaylist,
+                onRename = { renameTarget = activePlaylist },
+                onDelete = {
+                    onDeletePlaylist(activePlaylist.id)
+                    selectedPlaylistId = null
+                },
+                onRemoveTrack = { track -> onRemoveFromPlaylist(activePlaylist, track) }
+            )
+        } else if (route == "liked") {
+            PlaylistDetailView(
+                title = stringResource(R.string.liked_songs),
+                subtitle = "${likedSongs.size} saved favorites",
+                tracks = likedSongs,
+                currentTrackId = currentTrackId,
+                likedTrackIds = likedTrackIds,
+                accentColor = AuraRose,
+                bottomContentPadding = bottomContentPadding,
+                onBack = { showLikedDetail = false },
+                onPlayTrack = onPlayTrack,
+                onToggleLike = onToggleLike,
+                onAddToQueue = onAddToQueue,
+                onAddToPlaylist = onAddToPlaylist
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -170,7 +215,7 @@ fun LibraryScreen(
                 GlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showLikedDetail = true }
+                        .tactilePressScale(pressedScale = 0.97f, enableHaptic = true) { showLikedDetail = true }
                         .testTag("liked_songs_card"),
                     shape = RoundedCornerShape(24.dp),
                     containerColor = AuraRose.copy(alpha = 0.18f),
@@ -229,7 +274,7 @@ fun LibraryScreen(
                 GlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onImportLocalAudio)
+                        .tactilePressScale(pressedScale = 0.97f, enableHaptic = true, onClick = onImportLocalAudio)
                         .testTag("library_import_local_audio"),
                     shape = RoundedCornerShape(22.dp),
                     containerColor = AuraCyan.copy(alpha = 0.14f),
@@ -330,7 +375,7 @@ fun LibraryScreen(
                     GlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedPlaylistId = playlist.id }
+                            .tactilePressScale(pressedScale = 0.97f, enableHaptic = true) { selectedPlaylistId = playlist.id }
                             .testTag("playlist_card_${playlist.id}"),
                         shape = RoundedCornerShape(20.dp),
                         containerColor = GlassFillLight,
@@ -388,6 +433,7 @@ fun LibraryScreen(
                 }
             }
         }
+    }
     }
 
     if (showCreateDialog) {

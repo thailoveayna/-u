@@ -1,9 +1,20 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,8 +75,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,7 +87,10 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +98,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import com.example.R
 import com.example.model.LyricsLine
 import com.example.model.LyricsState
@@ -94,6 +112,7 @@ import com.example.player.PlayerState
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.TrackArtwork
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
 import com.example.ui.theme.GlassBorderBright
@@ -137,23 +156,61 @@ fun NowPlayingScreen(
     val track = playerState.currentTrack ?: return
     val accent = playerState.ambientPalette.primary
     var activeTab by remember { mutableStateOf(PlayerTab.PLAYER) }
-    var verticalDragAccum by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val dismissOffsetY = remember { Animatable(0f) }
+
+    val dragProgress = (dismissOffsetY.value / 720f).coerceIn(0f, 1f)
+    val sheetCornerRadius = (dragProgress * 36f).dp
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = dismissOffsetY.value
+                val scale = 1f - (dragProgress * 0.08f)
+                scaleX = scale
+                scaleY = scale
+                alpha = 1f - (dragProgress * 0.28f)
+            }
+            .clip(RoundedCornerShape(topStart = sheetCornerRadius, topEnd = sheetCornerRadius))
             .pointerInput(activeTab) {
                 if (activeTab == PlayerTab.PLAYER) {
                     detectVerticalDragGestures(
                         onDragEnd = {
-                            if (verticalDragAccum > 130f) {
-                                onCollapse()
+                            scope.launch {
+                                if (dismissOffsetY.value > 180f) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    dismissOffsetY.animateTo(
+                                        targetValue = 900f,
+                                        animationSpec = tween(durationMillis = 190)
+                                    )
+                                    onCollapse()
+                                    dismissOffsetY.snapTo(0f)
+                                } else {
+                                    dismissOffsetY.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioLowBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                }
                             }
-                            verticalDragAccum = 0f
                         },
-                        onDragCancel = { verticalDragAccum = 0f },
+                        onDragCancel = {
+                            scope.launch {
+                                dismissOffsetY.animateTo(
+                                    0f,
+                                    spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
+                                )
+                            }
+                        },
                         onVerticalDrag = { _, dragAmount ->
-                            if (dragAmount > 0) verticalDragAccum += dragAmount
+                            scope.launch {
+                                val next = (dismissOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                dismissOffsetY.snapTo(next)
+                            }
                         }
                     )
                 }
@@ -169,9 +226,52 @@ fun NowPlayingScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 8.dp),
+                .padding(horizontal = 18.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Subtle swipe-down handle pill (works on all tabs)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                scope.launch {
+                                    if (dismissOffsetY.value > 160f) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        dismissOffsetY.animateTo(900f, tween(190))
+                                        onCollapse()
+                                        dismissOffsetY.snapTo(0f)
+                                    } else {
+                                        dismissOffsetY.animateTo(
+                                            0f,
+                                            spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium)
+                                        )
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch { dismissOffsetY.animateTo(0f, spring()) }
+                            },
+                            onVerticalDrag = { _, dragAmount ->
+                                scope.launch {
+                                    dismissOffsetY.snapTo((dismissOffsetY.value + dragAmount).coerceAtLeast(0f))
+                                }
+                            }
+                        )
+                    }
+                    .padding(top = 2.dp, bottom = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.28f))
+                )
+            }
+
             // Top Bar: Collapse + Segmented Glass Tabs
             Row(
                 modifier = Modifier
@@ -180,7 +280,10 @@ fun NowPlayingScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = onCollapse,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCollapse()
+                    },
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("collapse_now_playing_button")
@@ -205,14 +308,26 @@ fun NowPlayingScreen(
                     Row(modifier = Modifier.fillMaxWidth()) {
                         PlayerTab.entries.forEach { tab ->
                             val selected = activeTab == tab
+                            val tabBg by animateColorAsState(
+                                targetValue = if (selected) accent.copy(alpha = 0.48f) else Color.Transparent,
+                                animationSpec = tween(220),
+                                label = "player_tab_bg"
+                            )
+                            val tabText by animateColorAsState(
+                                targetValue = if (selected) Color.White else InkSecondary,
+                                animationSpec = tween(220),
+                                label = "player_tab_text"
+                            )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(50))
-                                    .background(
-                                        if (selected) accent.copy(alpha = 0.45f) else Color.Transparent
+                                    .background(tabBg)
+                                    .tactilePressScale(
+                                        pressedScale = 0.94f,
+                                        enableHaptic = true,
+                                        onClick = { activeTab = tab }
                                     )
-                                    .clickable { activeTab = tab }
                                     .padding(vertical = 9.dp)
                                     .testTag("player_tab_${tab.name.lowercase()}"),
                                 contentAlignment = Alignment.Center
@@ -220,7 +335,7 @@ fun NowPlayingScreen(
                                 Text(
                                     text = tab.label,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) Color.White else InkSecondary,
+                                    color = tabText,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 )
                             }
@@ -244,7 +359,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Box(
                 modifier = Modifier
@@ -252,43 +367,61 @@ fun NowPlayingScreen(
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
             ) {
-                when (activeTab) {
-                    PlayerTab.PLAYER -> MainPlayerTabContent(
-                        track = track,
-                        playerState = playerState,
-                        isLiked = isLiked,
-                        accent = accent,
-                        onTogglePlayPause = onTogglePlayPause,
-                        onSkipNext = onSkipNext,
-                        onSkipPrevious = onSkipPrevious,
-                        onSeekTo = onSeekTo,
-                        onToggleShuffle = onToggleShuffle,
-                        onCycleRepeat = onCycleRepeat,
-                        onToggleLike = onToggleLike,
-                        onOpenSleepTimer = onOpenSleepTimer,
-                        onOpenPlaybackSpeed = onOpenPlaybackSpeed,
-                        onJumpToLyrics = { activeTab = PlayerTab.LYRICS },
-                        onJumpToQueue = { activeTab = PlayerTab.UP_NEXT }
-                    )
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = {
+                        val goingRight = targetState.ordinal > initialState.ordinal
+                        val enterOffset: (Int) -> Int = { if (goingRight) it / 4 else -it / 4 }
+                        val exitOffset: (Int) -> Int = { if (goingRight) -it / 4 else it / 4 }
+                        (slideInHorizontally(
+                            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
+                            initialOffsetX = enterOffset
+                        ) + fadeIn(tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220))) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(200),
+                                targetOffsetX = exitOffset
+                            ) + fadeOut(tween(170)) + scaleOut(targetScale = 0.97f, animationSpec = tween(170)))
+                    },
+                    label = "now_playing_tab_transition"
+                ) { tab ->
+                    when (tab) {
+                        PlayerTab.PLAYER -> MainPlayerTabContent(
+                            track = track,
+                            playerState = playerState,
+                            isLiked = isLiked,
+                            accent = accent,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSkipNext = onSkipNext,
+                            onSkipPrevious = onSkipPrevious,
+                            onSeekTo = onSeekTo,
+                            onToggleShuffle = onToggleShuffle,
+                            onCycleRepeat = onCycleRepeat,
+                            onToggleLike = onToggleLike,
+                            onOpenSleepTimer = onOpenSleepTimer,
+                            onOpenPlaybackSpeed = onOpenPlaybackSpeed,
+                            onJumpToLyrics = { activeTab = PlayerTab.LYRICS },
+                            onJumpToQueue = { activeTab = PlayerTab.UP_NEXT }
+                        )
 
-                    PlayerTab.UP_NEXT -> QueueTabContent(
-                        queue = playerState.queue,
-                        currentIndex = playerState.currentIndex,
-                        accent = accent,
-                        onJumpTo = onJumpToQueueIndex,
-                        onMoveItem = onMoveQueueItem,
-                        onRemoveItem = onRemoveQueueItem,
-                        onClearUpcoming = onClearUpcomingQueue
-                    )
+                        PlayerTab.UP_NEXT -> QueueTabContent(
+                            queue = playerState.queue,
+                            currentIndex = playerState.currentIndex,
+                            accent = accent,
+                            onJumpTo = onJumpToQueueIndex,
+                            onMoveItem = onMoveQueueItem,
+                            onRemoveItem = onRemoveQueueItem,
+                            onClearUpcoming = onClearUpcomingQueue
+                        )
 
-                    PlayerTab.LYRICS -> LyricsTabContent(
-                        track = track,
-                        lyricsState = lyricsState,
-                        positionMs = playerState.positionMs,
-                        accent = accent,
-                        onSeekTo = onSeekTo,
-                        onRetry = onRetryLyrics
-                    )
+                        PlayerTab.LYRICS -> LyricsTabContent(
+                            track = track,
+                            lyricsState = lyricsState,
+                            positionMs = playerState.positionMs,
+                            accent = accent,
+                            onSeekTo = onSeekTo,
+                            onRetry = onRetryLyrics
+                        )
+                    }
                 }
             }
         }
@@ -315,10 +448,23 @@ private fun MainPlayerTabContent(
 ) {
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragMs by remember { mutableFloatStateOf(0f) }
-    var horizontalSwipe by remember { mutableFloatStateOf(0f) }
+    var swipeDirection by remember { mutableIntStateOf(1) }
+    val artworkDragX = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
 
     val durationMs = playerState.durationMs.coerceAtLeast(1L)
     val displayedPosMs = if (isDraggingSlider) sliderDragMs.toLong() else playerState.positionMs.coerceIn(0L, durationMs)
+
+    // Apple Music / SimpMusic style breathing scale: expands when playing, settles softly when paused
+    val playingArtworkScale by animateFloatAsState(
+        targetValue = if (playerState.isPlaying) 1.0f else 0.91f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "artwork_playing_scale"
+    )
 
     Column(
         modifier = Modifier
@@ -327,7 +473,7 @@ private fun MainPlayerTabContent(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Large Glowing Artwork with Horizontal Swipe-to-Skip
+        // Large Glowing Artwork with Live Finger-Tracking Swipe-to-Skip + Tilt Physics
         Box(
             modifier = Modifier
                 .fillMaxWidth(0.84f)
@@ -336,21 +482,63 @@ private fun MainPlayerTabContent(
                 .pointerInput(track.id) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
-                            if (horizontalSwipe < -90f) onSkipNext()
-                            else if (horizontalSwipe > 90f) onSkipPrevious()
-                            horizontalSwipe = 0f
+                            val dx = artworkDragX.value
+                            scope.launch {
+                                when {
+                                    dx < -105f -> {
+                                        swipeDirection = 1
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        artworkDragX.animateTo(-520f, tween(150))
+                                        onSkipNext()
+                                        artworkDragX.snapTo(0f)
+                                    }
+                                    dx > 105f -> {
+                                        swipeDirection = -1
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        artworkDragX.animateTo(520f, tween(150))
+                                        onSkipPrevious()
+                                        artworkDragX.snapTo(0f)
+                                    }
+                                    else -> {
+                                        artworkDragX.animateTo(
+                                            0f,
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
+                                    }
+                                }
+                            }
                         },
-                        onDragCancel = { horizontalSwipe = 0f },
-                        onHorizontalDrag = { _, delta -> horizontalSwipe += delta }
+                        onDragCancel = {
+                            scope.launch {
+                                artworkDragX.animateTo(
+                                    0f,
+                                    spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
+                                )
+                            }
+                        },
+                        onHorizontalDrag = { _, delta ->
+                            scope.launch {
+                                artworkDragX.snapTo((artworkDragX.value + delta).coerceIn(-380f, 380f))
+                            }
+                        }
                     )
                 },
             contentAlignment = Alignment.Center
         ) {
+            val dragFraction = (abs(artworkDragX.value) / 360f).coerceIn(0f, 1f)
             // Soft luminous halo behind artwork
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(1.06f)
+                    .graphicsLayer {
+                        val haloScale = playingArtworkScale * (1.06f - dragFraction * 0.08f)
+                        scaleX = haloScale
+                        scaleY = haloScale
+                        alpha = if (playerState.isPlaying) 1f else 0.72f
+                    }
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
@@ -362,22 +550,43 @@ private fun MainPlayerTabContent(
                         shape = RoundedCornerShape(36.dp)
                     )
             )
-            TrackArtwork(
-                track = track,
-                size = 300.dp,
-                cornerRadius = 28.dp,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .shadow(
-                        elevation = 28.dp,
-                        shape = RoundedCornerShape(28.dp),
-                        ambientColor = accent,
-                        spotColor = accent
-                    )
-            )
+            AnimatedContent(
+                targetState = track,
+                transitionSpec = {
+                    val dir = swipeDirection
+                    (slideInHorizontally(
+                        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
+                    ) { dir * (it / 2) } + fadeIn(tween(240)) + scaleIn(initialScale = 0.88f, animationSpec = tween(240))) togetherWith
+                        (slideOutHorizontally(tween(180)) { -dir * (it / 2) } + fadeOut(tween(160)) + scaleOut(targetScale = 0.88f, animationSpec = tween(160)))
+                },
+                contentKey = { it.id },
+                label = "artwork_track_switch"
+            ) { animatedTrack ->
+                TrackArtwork(
+                    track = animatedTrack,
+                    size = 300.dp,
+                    cornerRadius = 28.dp,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationX = artworkDragX.value
+                            rotationZ = (artworkDragX.value / 34f).coerceIn(-11f, 11f)
+                            val dynamicScale = playingArtworkScale * (1f - dragFraction * 0.08f)
+                            scaleX = dynamicScale
+                            scaleY = dynamicScale
+                            alpha = 1f - (dragFraction * 0.35f)
+                        }
+                        .shadow(
+                            elevation = if (playerState.isPlaying) 28.dp else 14.dp,
+                            shape = RoundedCornerShape(28.dp),
+                            ambientColor = accent,
+                            spotColor = accent
+                        )
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         // Frosted Glass Control Panel
         GlassSurface(
@@ -428,8 +637,16 @@ private fun MainPlayerTabContent(
                             )
                         }
                     }
+                    val heartScale by animateFloatAsState(
+                        targetValue = if (isLiked) 1.18f else 1.0f,
+                        animationSpec = spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium),
+                        label = "now_playing_heart_scale"
+                    )
                     IconButton(
-                        onClick = onToggleLike,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleLike()
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("now_playing_like_button")
@@ -438,7 +655,12 @@ private fun MainPlayerTabContent(
                             imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                             contentDescription = if (isLiked) "Unlike song" else "Like song",
                             tint = if (isLiked) AuraRose else InkPrimary,
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier
+                                .size(26.dp)
+                                .graphicsLayer {
+                                    scaleX = heartScale
+                                    scaleY = heartScale
+                                }
                         )
                     }
                 }
@@ -505,7 +727,11 @@ private fun MainPlayerTabContent(
                     }
 
                     IconButton(
-                        onClick = onSkipPrevious,
+                        onClick = {
+                            swipeDirection = -1
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSkipPrevious()
+                        },
                         modifier = Modifier
                             .size(52.dp)
                             .testTag("prev_button")
@@ -529,7 +755,11 @@ private fun MainPlayerTabContent(
                                 )
                             )
                             .border(1.5.dp, GlassBorderBright, CircleShape)
-                            .clickable(onClick = onTogglePlayPause)
+                            .tactilePressScale(
+                                pressedScale = 0.88f,
+                                enableHaptic = true,
+                                onClick = onTogglePlayPause
+                            )
                             .testTag("now_playing_play_pause_button"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -540,17 +770,30 @@ private fun MainPlayerTabContent(
                                 modifier = Modifier.size(28.dp)
                             )
                         } else {
-                            Icon(
-                                imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(36.dp)
-                            )
+                            AnimatedContent(
+                                targetState = playerState.isPlaying,
+                                transitionSpec = {
+                                    (scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)) + fadeIn(tween(140))) togetherWith
+                                        (scaleOut(tween(120)) + fadeOut(tween(120)))
+                                },
+                                label = "play_pause_icon_morph"
+                            ) { playing ->
+                                Icon(
+                                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playing) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
                         }
                     }
 
                     IconButton(
-                        onClick = onSkipNext,
+                        onClick = {
+                            swipeDirection = 1
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSkipNext()
+                        },
                         modifier = Modifier
                             .size(52.dp)
                             .testTag("next_button")
@@ -639,7 +882,11 @@ private fun UtilityGlassPill(
         containerColor = if (active) accent.copy(alpha = 0.30f) else GlassFillLight,
         borderColor = if (active) accent.copy(alpha = 0.8f) else GlassBorderSubtle,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        modifier = modifier.clickable(onClick = onClick)
+        modifier = modifier.tactilePressScale(
+            pressedScale = 0.92f,
+            enableHaptic = true,
+            onClick = onClick
+        )
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(

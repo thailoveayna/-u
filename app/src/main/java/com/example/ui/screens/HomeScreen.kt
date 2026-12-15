@@ -52,6 +52,7 @@ import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.TrackArtwork
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraEmerald
 import com.example.ui.theme.GlassBorderBright
 import com.example.ui.theme.GlassBorderSubtle
@@ -304,7 +305,7 @@ private fun QuickPickGlassTile(
 ) {
     GlassSurface(
         modifier = modifier
-            .clickable(onClick = onClick)
+            .tactilePressScale(pressedScale = 0.95f, enableHaptic = true, onClick = onClick)
             .testTag("quick_pick_${track.id}"),
         shape = RoundedCornerShape(18.dp),
         containerColor = if (isActive) accentColor.copy(alpha = 0.25f) else GlassFillLight,
@@ -348,7 +349,7 @@ private fun TrendingGlassCard(
     GlassSurface(
         modifier = Modifier
             .width(164.dp)
-            .clickable(onClick = onClick),
+            .tactilePressScale(pressedScale = 0.95f, enableHaptic = true, onClick = onClick),
         shape = RoundedCornerShape(22.dp),
         containerColor = if (isActive) accentColor.copy(alpha = 0.24f) else GlassFillLight,
         borderColor = if (isActive) accentColor.copy(alpha = 0.75f) else GlassBorderSubtle,

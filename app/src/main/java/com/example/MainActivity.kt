@@ -9,9 +9,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
@@ -23,6 +28,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -34,8 +41,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -171,7 +181,19 @@ private fun AuraMusicAppShell(
     val searchHistory = (searchHistoryUi as? UiState.Success)?.data ?: emptyList()
     val likedTrackIds = remember(likedSongs) { likedSongs.map { it.id }.toSet() }
 
-    var selectedTab by remember { mutableStateOf(MainNavTab.HOME) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { MainNavTab.entries.size })
+    val selectedTab = MainNavTab.entries[pagerState.currentPage]
+    val navigateToTab: (MainNavTab) -> Unit = { tab ->
+        scope.launch {
+            pagerState.animateScrollToPage(
+                page = tab.ordinal,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
     var nowPlayingExpanded by remember { mutableStateOf(false) }
     var showSleepTimerModal by remember { mutableStateOf(false) }
     var showSpeedModal by remember { mutableStateOf(false) }
@@ -216,12 +238,34 @@ private fun AuraMusicAppShell(
                 intensity = 1.0f
             )
 
-            Row(modifier = Modifier.fillMaxSize()) {
+            val shellDepthScale by animateFloatAsState(
+                targetValue = if (nowPlayingExpanded && hasActiveTrack) 0.94f else 1.0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "shell_depth_scale"
+            )
+            val shellDepthAlpha by animateFloatAsState(
+                targetValue = if (nowPlayingExpanded && hasActiveTrack) 0.55f else 1.0f,
+                animationSpec = tween(260),
+                label = "shell_depth_alpha"
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = shellDepthScale
+                        scaleY = shellDepthScale
+                        alpha = shellDepthAlpha
+                    }
+            ) {
                 if (isExpandedScreen) {
                     GlassNavigationRail(
                         selectedTab = selectedTab,
                         accentColor = accentColor,
-                        onSelectTab = { selectedTab = it }
+                        onSelectTab = navigateToTab
                     )
                 }
 
@@ -231,57 +275,78 @@ private fun AuraMusicAppShell(
                         .fillMaxSize()
                         .statusBarsPadding()
                 ) {
-                    when (selectedTab) {
-                        MainNavTab.HOME -> HomeScreen(
-                            homeState = homeState,
-                            currentTrackId = playerState.currentTrack?.id,
-                            likedTrackIds = likedTrackIds,
-                            accentColor = accentColor,
-                            bottomContentPadding = bottomContentPadding,
-                            onSelectMood = viewModel::selectMood,
-                            onRefresh = viewModel::refreshHomeFeed,
-                            onOpenSettings = { showSettingsModal = true },
-                            onImportLocalAudio = openLocalAudioPicker,
-                            onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
-                            onToggleLike = viewModel::toggleLike,
-                            onAddToQueue = viewModel::addToQueue,
-                            onAddToPlaylist = { trackForPlaylistModal = it }
-                        )
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                            .coerceIn(-1f, 1f)
+                        val pageAlpha = 1f - (abs(pageOffset) * 0.22f)
+                        val pageScale = 1f - (abs(pageOffset) * 0.03f)
 
-                        MainNavTab.SEARCH -> SearchScreen(
-                            searchState = searchState,
-                            history = searchHistory,
-                            currentTrackId = playerState.currentTrack?.id,
-                            likedTrackIds = likedTrackIds,
-                            accentColor = accentColor,
-                            bottomContentPadding = bottomContentPadding,
-                            onQueryChange = viewModel::updateSearchQuery,
-                            onSubmitSearch = viewModel::submitSearch,
-                            onDeleteHistory = viewModel::deleteSearchHistoryEntry,
-                            onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
-                            onToggleLike = viewModel::toggleLike,
-                            onAddToQueue = viewModel::addToQueue,
-                            onAddToPlaylist = { trackForPlaylistModal = it }
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = pageAlpha
+                                    scaleX = pageScale
+                                    scaleY = pageScale
+                                }
+                        ) {
+                            when (MainNavTab.entries[page]) {
+                                MainNavTab.HOME -> HomeScreen(
+                                    homeState = homeState,
+                                    currentTrackId = playerState.currentTrack?.id,
+                                    likedTrackIds = likedTrackIds,
+                                    accentColor = accentColor,
+                                    bottomContentPadding = bottomContentPadding,
+                                    onSelectMood = viewModel::selectMood,
+                                    onRefresh = viewModel::refreshHomeFeed,
+                                    onOpenSettings = { showSettingsModal = true },
+                                    onImportLocalAudio = openLocalAudioPicker,
+                                    onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                    onToggleLike = viewModel::toggleLike,
+                                    onAddToQueue = viewModel::addToQueue,
+                                    onAddToPlaylist = { trackForPlaylistModal = it }
+                                )
 
-                        MainNavTab.LIBRARY -> LibraryScreen(
-                            likedSongs = likedSongs,
-                            playlists = playlists,
-                            localTracks = localTracks,
-                            currentTrackId = playerState.currentTrack?.id,
-                            likedTrackIds = likedTrackIds,
-                            accentColor = accentColor,
-                            bottomContentPadding = bottomContentPadding,
-                            onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
-                            onToggleLike = viewModel::toggleLike,
-                            onAddToQueue = viewModel::addToQueue,
-                            onAddToPlaylist = { trackForPlaylistModal = it },
-                            onCreatePlaylist = { name, desc -> viewModel.createPlaylist(name, desc) },
-                            onRenamePlaylist = viewModel::renamePlaylist,
-                            onDeletePlaylist = viewModel::deletePlaylist,
-                            onRemoveFromPlaylist = viewModel::toggleTrackInPlaylist,
-                            onImportLocalAudio = openLocalAudioPicker
-                        )
+                                MainNavTab.SEARCH -> SearchScreen(
+                                    searchState = searchState,
+                                    history = searchHistory,
+                                    currentTrackId = playerState.currentTrack?.id,
+                                    likedTrackIds = likedTrackIds,
+                                    accentColor = accentColor,
+                                    bottomContentPadding = bottomContentPadding,
+                                    onQueryChange = viewModel::updateSearchQuery,
+                                    onSubmitSearch = viewModel::submitSearch,
+                                    onDeleteHistory = viewModel::deleteSearchHistoryEntry,
+                                    onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                    onToggleLike = viewModel::toggleLike,
+                                    onAddToQueue = viewModel::addToQueue,
+                                    onAddToPlaylist = { trackForPlaylistModal = it }
+                                )
+
+                                MainNavTab.LIBRARY -> LibraryScreen(
+                                    likedSongs = likedSongs,
+                                    playlists = playlists,
+                                    localTracks = localTracks,
+                                    currentTrackId = playerState.currentTrack?.id,
+                                    likedTrackIds = likedTrackIds,
+                                    accentColor = accentColor,
+                                    bottomContentPadding = bottomContentPadding,
+                                    onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                    onToggleLike = viewModel::toggleLike,
+                                    onAddToQueue = viewModel::addToQueue,
+                                    onAddToPlaylist = { trackForPlaylistModal = it },
+                                    onCreatePlaylist = { name, desc -> viewModel.createPlaylist(name, desc) },
+                                    onRenamePlaylist = viewModel::renamePlaylist,
+                                    onDeletePlaylist = viewModel::deletePlaylist,
+                                    onRemoveFromPlaylist = viewModel::toggleTrackInPlaylist,
+                                    onImportLocalAudio = openLocalAudioPicker
+                                )
+                            }
+                        }
                     }
 
                     // Bottom Dock: Floating Mini-Player hovering above Floating Bottom Navigation Bar
@@ -293,8 +358,10 @@ private fun AuraMusicAppShell(
                     ) {
                         AnimatedVisibility(
                             visible = hasActiveTrack && !nowPlayingExpanded,
-                            enter = fadeIn() + slideInVertically { it / 2 },
-                            exit = fadeOut() + slideOutVertically { it / 2 }
+                            enter = fadeIn(tween(220)) + slideInVertically(
+                                animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
+                            ) { it / 2 },
+                            exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 }
                         ) {
                             FloatingMiniPlayer(
                                 playerState = playerState,
@@ -314,7 +381,7 @@ private fun AuraMusicAppShell(
                             FloatingBottomNavBar(
                                 selectedTab = selectedTab,
                                 accentColor = accentColor,
-                                onSelectTab = { selectedTab = it }
+                                onSelectTab = navigateToTab
                             )
                         }
                     }
@@ -324,8 +391,12 @@ private fun AuraMusicAppShell(
             // Full-Screen Now Playing Sheet Overlay
             AnimatedVisibility(
                 visible = nowPlayingExpanded && hasActiveTrack,
-                enter = slideInVertically(animationSpec = spring(dampingRatio = 0.88f, stiffness = 360f)) { it } + fadeIn(),
-                exit = slideOutVertically(animationSpec = spring(dampingRatio = 0.92f, stiffness = 420f)) { it } + fadeOut()
+                enter = slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 340f)
+                ) { it } + fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(260)),
+                exit = slideOutVertically(
+                    animationSpec = spring(dampingRatio = 0.94f, stiffness = 420f)
+                ) { it } + fadeOut(tween(200)) + scaleOut(targetScale = 0.96f, animationSpec = tween(200))
             ) {
                 NowPlayingScreen(
                     playerState = playerState,
@@ -357,7 +428,11 @@ private fun AuraMusicAppShell(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 12.dp, start = 20.dp, end = 20.dp)
+                    .padding(
+                        top = if (nowPlayingExpanded) 76.dp else 12.dp,
+                        start = 20.dp,
+                        end = 20.dp
+                    )
             )
 
             // Frosted Glass Modals

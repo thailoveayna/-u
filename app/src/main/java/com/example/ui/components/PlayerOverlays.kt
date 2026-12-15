@@ -1,9 +1,21 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,22 +65,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import com.example.R
 import com.example.data.YouTubeMusicService
 import com.example.model.AudioQuality
@@ -111,31 +128,107 @@ fun FloatingMiniPlayer(
 ) {
     val track = playerState.currentTrack ?: return
     val accent = playerState.ambientPalette.primary
-    val progress = if (playerState.durationMs > 0L) {
+    val rawProgress = if (playerState.durationMs > 0L) {
         (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    var swipeAccum by remember { mutableFloatStateOf(0f) }
+    val animatedProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = tween(durationMillis = 220),
+        label = "mini_progress"
+    )
+    val animatedBorder by animateColorAsState(
+        targetValue = accent.copy(alpha = 0.58f),
+        animationSpec = tween(500),
+        label = "mini_border"
+    )
+
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val dragOffsetX = remember { Animatable(0f) }
+    val dragOffsetY = remember { Animatable(0f) }
 
     GlassSurface(
         modifier = modifier
             .fillMaxWidth()
             .widthIn(max = 560.dp)
+            .graphicsLayer {
+                translationX = dragOffsetX.value
+                translationY = dragOffsetY.value
+                val horizontalFraction = (abs(dragOffsetX.value) / 220f).coerceIn(0f, 0.35f)
+                alpha = 1f - horizontalFraction
+                val liftScale = 1f + (-dragOffsetY.value / 1400f).coerceIn(0f, 0.04f)
+                scaleX = liftScale
+                scaleY = liftScale
+            }
             .pointerInput(track.id) {
-                detectHorizontalDragGestures(
+                detectDragGestures(
                     onDragEnd = {
-                        if (swipeAccum < -75f) onSkipNext()
-                        else if (swipeAccum > 75f) onSkipPrevious()
-                        swipeAccum = 0f
+                        val dx = dragOffsetX.value
+                        val dy = dragOffsetY.value
+                        scope.launch {
+                            when {
+                                dy < -55f && abs(dy) > abs(dx) -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    dragOffsetY.snapTo(0f)
+                                    dragOffsetX.snapTo(0f)
+                                    onExpand()
+                                }
+                                dx < -85f -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSkipNext()
+                                    dragOffsetX.animateTo(
+                                        0f,
+                                        spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
+                                    )
+                                }
+                                dx > 85f -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSkipPrevious()
+                                    dragOffsetX.animateTo(
+                                        0f,
+                                        spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
+                                    )
+                                }
+                                else -> {
+                                    launch {
+                                        dragOffsetX.animateTo(
+                                            0f,
+                                            spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
+                                        )
+                                    }
+                                    launch {
+                                        dragOffsetY.animateTo(
+                                            0f,
+                                            spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     },
-                    onDragCancel = { swipeAccum = 0f },
-                    onHorizontalDrag = { _, delta -> swipeAccum += delta }
+                    onDragCancel = {
+                        scope.launch {
+                            launch { dragOffsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+                            launch { dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+                        }
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        scope.launch {
+                            if (abs(dragAmount.x) >= abs(dragAmount.y) && abs(dragOffsetY.value) < 12f) {
+                                dragOffsetX.snapTo((dragOffsetX.value + dragAmount.x).coerceIn(-180f, 180f))
+                            } else if (dragAmount.y < 0f || dragOffsetY.value < 0f) {
+                                dragOffsetY.snapTo((dragOffsetY.value + dragAmount.y).coerceIn(-110f, 0f))
+                            }
+                        }
+                    }
                 )
             }
-            .clickable(onClick = onExpand)
+            .tactilePressScale(pressedScale = 0.98f, onClick = onExpand)
             .testTag("floating_mini_player"),
         shape = RoundedCornerShape(22.dp),
         containerColor = GlassFillDark,
-        borderColor = accent.copy(alpha = 0.55f)
+        borderColor = animatedBorder
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -144,26 +237,52 @@ fun FloatingMiniPlayer(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
-                TrackArtwork(track = track, size = 46.dp, cornerRadius = 12.dp)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = InkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = track.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = InkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                AnimatedContent(
+                    targetState = track,
+                    transitionSpec = {
+                        (fadeIn(tween(220)) + slideInHorizontally(
+                            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+                        ) { it / 5 }) togetherWith
+                            (fadeOut(tween(160)) + slideOutHorizontally(tween(180)) { -it / 5 })
+                    },
+                    contentKey = { it.id },
+                    modifier = Modifier.weight(1f),
+                    label = "mini_player_track_switch"
+                ) { animatedTrack ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TrackArtwork(track = animatedTrack, size = 46.dp, cornerRadius = 12.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = animatedTrack.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = InkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = animatedTrack.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
+                val likeScale by animateFloatAsState(
+                    targetValue = if (isLiked) 1.15f else 1.0f,
+                    animationSpec = spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium),
+                    label = "mini_like_scale"
+                )
                 IconButton(
-                    onClick = onToggleLike,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleLike()
+                    },
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("mini_player_like_button")
@@ -171,11 +290,18 @@ fun FloatingMiniPlayer(
                     Icon(
                         imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = if (isLiked) "Unlike track" else "Like track",
-                        tint = if (isLiked) AuraRose else InkSecondary
+                        tint = if (isLiked) AuraRose else InkSecondary,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = likeScale
+                            scaleY = likeScale
+                        }
                     )
                 }
                 IconButton(
-                    onClick = onTogglePlayPause,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePlayPause()
+                    },
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("mini_player_play_pause")
@@ -205,7 +331,7 @@ fun FloatingMiniPlayer(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progress)
+                        .fillMaxWidth(animatedProgress)
                         .fillMaxHeight()
                         .background(
                             Brush.horizontalGradient(
@@ -248,35 +374,62 @@ fun FloatingBottomNavBar(
             ) {
                 MainNavTab.entries.forEach { tab ->
                     val selected = tab == selectedTab
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) accentColor.copy(alpha = 0.32f) else Color.Transparent,
+                        animationSpec = tween(240),
+                        label = "nav_pill_bg"
+                    )
+                    val pillBorder by animateColorAsState(
+                        targetValue = if (selected) accentColor.copy(alpha = 0.68f) else Color.Transparent,
+                        animationSpec = tween(240),
+                        label = "nav_pill_border"
+                    )
+                    val contentTint by animateColorAsState(
+                        targetValue = if (selected) Color.White else InkSecondary,
+                        animationSpec = tween(220),
+                        label = "nav_content_tint"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.08f else 0.96f,
+                        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                        label = "nav_icon_scale"
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(24.dp))
-                            .background(
-                                if (selected) accentColor.copy(alpha = 0.30f) else Color.Transparent
-                            )
+                            .background(pillBg)
                             .border(
-                                width = if (selected) 1.dp else 0.dp,
-                                color = if (selected) accentColor.copy(alpha = 0.65f) else Color.Transparent,
+                                width = 1.dp,
+                                color = pillBorder,
                                 shape = RoundedCornerShape(24.dp)
                             )
-                            .clickable { onSelectTab(tab) }
+                            .tactilePressScale(
+                                pressedScale = 0.94f,
+                                enableHaptic = true,
+                                onClick = { onSelectTab(tab) }
+                            )
                             .padding(vertical = 11.dp, horizontal = 8.dp)
                             .testTag("nav_tab_${tab.name.lowercase()}")
                     ) {
                         Icon(
                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                             contentDescription = tab.label,
-                            tint = if (selected) Color.White else InkSecondary,
-                            modifier = Modifier.size(22.dp)
+                            tint = contentTint,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                }
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = tab.label,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) Color.White else InkSecondary,
+                            color = contentTint,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                         )
                     }

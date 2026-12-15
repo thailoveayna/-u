@@ -81,6 +81,8 @@ class AuraPlayerController(
     private var loadTrackJob: Job? = null
     private var pendingTrack: Track? = null
     private var fallbackAttemptedTrackId: String? = null
+    private var backupEngineAttemptedTrackId: String? = null
+    private var remainingCandidateUrls: ArrayDeque<String> = ArrayDeque()
 
     @Volatile
     var audioQuality: AudioQuality = AudioQuality.HIGH
@@ -107,11 +109,25 @@ class AuraPlayerController(
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "ExoPlayer error: ${error.message}", error)
             val active = _state.value.currentTrack
-            if (active != null && active.sourceType == TrackSource.PIPED && fallbackAttemptedTrackId != active.id) {
-                fallbackAttemptedTrackId = active.id
-                onToast("Remote stream blocked — playing AuraMusic ambient fallback")
-                loadAndPlayTrack(active, forceDemoFallback = true)
-                return
+            if (active != null && active.sourceType == TrackSource.PIPED) {
+                val nextUrl = remainingCandidateUrls.removeFirstOrNull()
+                if (!nextUrl.isNullOrBlank()) {
+                    Log.w(TAG, "Retrying alternate extracted audio format for ${active.id}")
+                    loadAndPlayTrack(active, overrideUri = Uri.parse(nextUrl))
+                    return
+                }
+                if (backupEngineAttemptedTrackId != active.id) {
+                    backupEngineAttemptedTrackId = active.id
+                    Log.w(TAG, "Trying backup extraction engine for ${active.id}")
+                    loadAndPlayTrack(active, useBackupExtractor = true)
+                    return
+                }
+                if (fallbackAttemptedTrackId != active.id) {
+                    fallbackAttemptedTrackId = active.id
+                    onToast("Remote stream blocked — playing AuraMusic ambient fallback")
+                    loadAndPlayTrack(active, forceDemoFallback = true)
+                    return
+                }
             }
             _state.update { it.copy(isPlaying = false, isBuffering = false, lastError = error.localizedMessage) }
             onToast("Playback interrupted — switching or retrying may help")
@@ -257,23 +273,44 @@ class AuraPlayerController(
         onToast("Cleared upcoming tracks")
     }
 
-    private fun loadAndPlayTrack(track: Track, forceDemoFallback: Boolean = false) {
+    private fun loadAndPlayTrack(
+        track: Track,
+        forceDemoFallback: Boolean = false,
+        useBackupExtractor: Boolean = false,
+        overrideUri: Uri? = null
+    ) {
         val controller = mediaController
         if (controller == null) {
             pendingTrack = track
             return
         }
-        if (!forceDemoFallback) {
+        if (!forceDemoFallback && !useBackupExtractor && overrideUri == null) {
             fallbackAttemptedTrackId = null
+            backupEngineAttemptedTrackId = null
+            remainingCandidateUrls.clear()
         }
         loadTrackJob?.cancel()
         loadTrackJob = scope.launch {
             try {
-                val resolvedUri: Uri? = if (forceDemoFallback) {
-                    val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
-                    DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
-                } else {
-                    when (track.sourceType) {
+                val resolvedUri: Uri? = when {
+                    overrideUri != null -> overrideUri
+                    forceDemoFallback -> {
+                        val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                        DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                    }
+                    useBackupExtractor -> {
+                        val result = youtubeService.extractBackupAudioStream(track.id, audioQuality)
+                        if (!result.streamUrl.isNullOrBlank()) {
+                            remainingCandidateUrls.addAll(result.fallbackUrls)
+                            Uri.parse(result.streamUrl)
+                        } else {
+                            fallbackAttemptedTrackId = track.id
+                            onToast("Stream unavailable — playing AuraMusic ambient fallback")
+                            val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                            DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                        }
+                    }
+                    else -> when (track.sourceType) {
                         TrackSource.LOCAL -> Uri.parse(track.streamUrl)
                         TrackSource.DEMO -> DemoCatalog.ensurePlayableDemoUri(appContext, track)
                         TrackSource.PIPED -> {
@@ -282,9 +319,12 @@ class AuraPlayerController(
                             } else {
                                 val result = youtubeService.extractAudioStream(track.id, audioQuality)
                                 if (!result.streamUrl.isNullOrBlank()) {
+                                    remainingCandidateUrls.clear()
+                                    remainingCandidateUrls.addAll(result.fallbackUrls)
                                     Uri.parse(result.streamUrl)
                                 } else {
                                     fallbackAttemptedTrackId = track.id
+                                    backupEngineAttemptedTrackId = track.id
                                     onToast("Stream unavailable — playing AuraMusic ambient fallback")
                                     val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
                                     DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)

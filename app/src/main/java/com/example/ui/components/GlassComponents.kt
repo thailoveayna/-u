@@ -4,9 +4,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,6 +21,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,12 +57,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -289,6 +298,43 @@ fun TrackArtwork(
     }
 }
 
+/**
+ * Tactile spring press-scale modifier that preserves Material ripples while adding a smooth
+ * physical bounce on touch down/release.
+ */
+fun Modifier.tactilePressScale(
+    pressedScale: Float = 0.96f,
+    enableHaptic: Boolean = false,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "tactile_scale"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = androidx.compose.material3.ripple(),
+            onClick = {
+                if (enableHaptic) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            }
+        )
+}
+
 @Composable
 fun GlassMoodChip(
     label: String,
@@ -298,22 +344,35 @@ fun GlassMoodChip(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(50)
-    val bgColor = if (selected) accentColor.copy(alpha = 0.34f) else GlassFillLight
-    val border = if (selected) accentColor.copy(alpha = 0.85f) else GlassBorderSubtle
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) accentColor.copy(alpha = 0.36f) else GlassFillLight,
+        animationSpec = tween(220),
+        label = "mood_chip_bg"
+    )
+    val border by animateColorAsState(
+        targetValue = if (selected) accentColor.copy(alpha = 0.88f) else GlassBorderSubtle,
+        animationSpec = tween(220),
+        label = "mood_chip_border"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) Color.White else InkSecondary,
+        animationSpec = tween(220),
+        label = "mood_chip_text"
+    )
 
     Box(
         modifier = modifier
             .clip(shape)
             .background(bgColor)
             .border(1.dp, border, shape)
-            .clickable(onClick = onClick)
+            .tactilePressScale(pressedScale = 0.93f, enableHaptic = true, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) Color.White else InkSecondary,
+            color = textColor,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
@@ -334,14 +393,34 @@ fun GlassTrackRow(
     onExtraMenuAction: (() -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+
+    val rowBg by animateColorAsState(
+        targetValue = if (isPlayingNow) accentColor.copy(alpha = 0.24f) else GlassFillLight,
+        animationSpec = tween(260),
+        label = "track_row_bg"
+    )
+    val rowBorder by animateColorAsState(
+        targetValue = if (isPlayingNow) accentColor.copy(alpha = 0.70f) else GlassBorderSubtle,
+        animationSpec = tween(260),
+        label = "track_row_border"
+    )
+    val heartScale by animateFloatAsState(
+        targetValue = if (isLiked) 1.14f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "track_row_heart_scale"
+    )
 
     GlassSurface(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .tactilePressScale(pressedScale = 0.975f, onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        containerColor = if (isPlayingNow) accentColor.copy(alpha = 0.22f) else GlassFillLight,
-        borderColor = if (isPlayingNow) accentColor.copy(alpha = 0.65f) else GlassBorderSubtle,
+        containerColor = rowBg,
+        borderColor = rowBorder,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
@@ -378,13 +457,20 @@ fun GlassTrackRow(
                 }
             }
             IconButton(
-                onClick = onLikeClick,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onLikeClick()
+                },
                 modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                     contentDescription = if (isLiked) "Unlike track" else "Like track",
-                    tint = if (isLiked) AuraRose else InkSecondary
+                    tint = if (isLiked) AuraRose else InkSecondary,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = heartScale
+                        scaleY = heartScale
+                    }
                 )
             }
             Box {
