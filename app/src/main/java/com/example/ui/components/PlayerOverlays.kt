@@ -39,8 +39,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.Login
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -67,7 +65,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -88,18 +85,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import com.example.R
-import com.example.auth.onGoogleSignInClicked
 import com.example.data.MusicRegion
 import com.example.data.RegionCatalog
 import com.example.data.VisualEffectsPrefs
@@ -723,8 +717,6 @@ fun AddToPlaylistModal(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ServerSettingsModal(
-    isGuest: Boolean,
-    userEmail: String?,
     settings: UserSettings,
     visualEffects: VisualEffectsPrefs,
     activeRegion: MusicRegion,
@@ -736,18 +728,10 @@ fun ServerSettingsModal(
     onSelectFadeDurationMs: (Int) -> Unit,
     onOpenRegionPicker: () -> Unit,
     onSave: (String, AudioQuality) -> Unit,
-    onGoogleSignInSuccess: () -> Unit,
-    onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
     var instanceUrl by remember(settings.customInstanceUrl) { mutableStateOf(settings.customInstanceUrl) }
     var selectedQuality by remember(settings.preferredQuality) { mutableStateOf(settings.preferredQuality) }
-    var isSigningIn by remember { mutableStateOf(false) }
-    var signInError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -758,7 +742,7 @@ fun ServerSettingsModal(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
-                // Account / Guest Sync Status
+                // Local Storage Status
                 GlassSurface(
                     shape = RoundedCornerShape(16.dp),
                     containerColor = GlassFillLight,
@@ -767,24 +751,15 @@ fun ServerSettingsModal(
                 ) {
                     Column {
                         Text(
-                            text = if (isGuest) "Guest Mode (On This Device)"
-                            else settings.displayName.ifBlank { "Signed in with Google" },
+                            text = "Local Device Mode",
                             style = MaterialTheme.typography.titleSmall,
                             color = InkPrimary
                         )
-                        if (isGuest) {
-                            Text(
-                                text = "Likes, playlists & history are stored locally. Sign in anytime below for Cloud Sync.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = InkSecondary
-                            )
-                        } else if (!userEmail.isNullOrBlank()) {
-                            Text(
-                                text = userEmail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = InkSecondary
-                            )
-                        }
+                        Text(
+                            text = "Likes, playlists, search history & settings are stored locally on this device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSecondary
+                        )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Catalog: ${activeInstance ?: "YouTube + SoundCloud"}",
@@ -1047,72 +1022,6 @@ fun ServerSettingsModal(
                     }
                 }
 
-                HorizontalDivider(color = GlassBorderSubtle)
-
-                if (!signInError.isNullOrBlank()) {
-                    Text(
-                        text = signInError.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AuraRose
-                    )
-                }
-
-                OutlinedButton(
-                    enabled = !isSigningIn,
-                    onClick = {
-                        if (isGuest) {
-                            signInError = null
-                            isSigningIn = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isSigningIn = false
-                                    onGoogleSignInSuccess()
-                                    onDismiss()
-                                },
-                                onAuthError = { err ->
-                                    isSigningIn = false
-                                    signInError = err
-                                },
-                                onAuthCancelled = {
-                                    isSigningIn = false
-                                },
-                                scope = scope
-                            )
-                        } else {
-                            onDismiss()
-                            onSignOut()
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sign_out_button")
-                ) {
-                    if (isSigningIn) {
-                        CircularProgressIndicator(
-                            color = AuraCyan,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Signing in...", color = AuraCyan)
-                    } else {
-                        Icon(
-                            imageVector = if (isGuest) Icons.AutoMirrored.Filled.Login else Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = null,
-                            tint = if (isGuest) AuraCyan else AuraRose,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isGuest) stringResource(R.string.sign_in_with_google)
-                            else stringResource(R.string.sign_out),
-                            color = if (isGuest) AuraCyan else AuraRose
-                        )
-                    }
-                }
             }
         },
         confirmButton = {
@@ -1124,7 +1033,7 @@ fun ServerSettingsModal(
                 colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                 modifier = Modifier.testTag("save_settings_button")
             ) {
-                Text(if (isGuest) "Save Locally" else stringResource(R.string.save_settings))
+                Text("Save Settings")
             }
         },
         dismissButton = {

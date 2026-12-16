@@ -47,14 +47,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.auth.signOutUser
-import com.example.data.AppPreferences
-import com.example.data.CloudLibraryRepository
 import com.example.data.LocalGuestLibraryRepository
 import com.example.data.RegionDetector
 import com.example.model.Track
@@ -74,16 +70,12 @@ import com.example.ui.components.PlaybackSpeedModal
 import com.example.ui.components.RegionPickerModal
 import com.example.ui.components.ServerSettingsModal
 import com.example.ui.components.SleepTimerModal
-import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.theme.AuraMusicTheme
 import com.example.viewmodel.AuraMusicViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -100,84 +92,28 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AuraMusicRoot() {
-    val context = LocalContext.current
-    val appPrefs = remember(context) { AppPreferences(context.applicationContext) }
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var hasCompletedFirstLaunch by remember {
-        mutableStateOf(appPrefs.hasCompletedFirstLaunch || Firebase.auth.currentUser != null)
-    }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-            if (auth.currentUser != null && !appPrefs.hasCompletedFirstLaunch) {
-                appPrefs.hasCompletedFirstLaunch = true
-                hasCompletedFirstLaunch = true
-            }
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
-
-    // Show sign-in prompt ONLY on the very first launch of the app.
-    // Subsequent launches go straight into AuraMusic; users can sign in or out inside Settings.
-    if (!hasCompletedFirstLaunch && currentUser == null) {
-        AuraMusicTheme {
-            AuthScreen(
-                onAuthSuccess = {
-                    appPrefs.hasCompletedFirstLaunch = true
-                    hasCompletedFirstLaunch = true
-                    currentUser = Firebase.auth.currentUser
-                },
-                onContinueAsGuest = {
-                    appPrefs.hasCompletedFirstLaunch = true
-                    hasCompletedFirstLaunch = true
-                }
-            )
-        }
-    } else {
-        val isGuest = currentUser == null
-        val sessionKey = currentUser?.uid ?: "guest_local_session"
-        val email = currentUser?.email
-        key(sessionKey) {
-            AuraMusicAppShell(
-                sessionKey = sessionKey,
-                isGuest = isGuest,
-                userEmail = email,
-                onGoogleSignedIn = {
-                    appPrefs.hasCompletedFirstLaunch = true
-                    hasCompletedFirstLaunch = true
-                    currentUser = Firebase.auth.currentUser
-                }
-            )
-        }
+    // Firebase Auth & Firestore are temporarily bypassed for local-first testing.
+    val sessionKey = "local_device_session"
+    key(sessionKey) {
+        AuraMusicAppShell(sessionKey = sessionKey)
     }
 }
 
 @Composable
 private fun AuraMusicAppShell(
-    sessionKey: String,
-    isGuest: Boolean,
-    userEmail: String?,
-    onGoogleSignedIn: () -> Unit
+    sessionKey: String
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val viewModel: AuraMusicViewModel = viewModel(
         key = sessionKey,
         factory = viewModelFactory {
             initializer {
-                val repo = if (isGuest) {
-                    LocalGuestLibraryRepository(appContext)
-                } else {
-                    CloudLibraryRepository(appContext)
-                }
                 AuraMusicViewModel(
                     appContext = appContext,
-                    libraryRepo = repo
+                    libraryRepo = LocalGuestLibraryRepository(appContext)
                 )
             }
         }
@@ -550,8 +486,6 @@ private fun AuraMusicAppShell(
 
             if (showSettingsModal) {
                 ServerSettingsModal(
-                    isGuest = isGuest,
-                    userEmail = userEmail,
                     settings = userSettings,
                     visualEffects = visualEffects,
                     activeRegion = activeRegion,
@@ -563,17 +497,6 @@ private fun AuraMusicAppShell(
                     onSelectFadeDurationMs = viewModel::setFadeDurationMs,
                     onOpenRegionPicker = { showRegionModal = true },
                     onSave = viewModel::saveServerSettings,
-                    onGoogleSignInSuccess = {
-                        viewModel.prepareForSignOut()
-                        onGoogleSignedIn()
-                    },
-                    onSignOut = {
-                        signOutUser(
-                            credentialManager = credentialManager,
-                            scope = scope,
-                            onBeforeFirebaseSignOut = { viewModel.prepareForSignOut() }
-                        )
-                    },
                     onDismiss = { showSettingsModal = false }
                 )
             }
