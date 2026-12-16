@@ -73,6 +73,64 @@ class AppPreferences(context: Context) {
         _selectedRegionCode.value = normalized
     }
 
+    fun loadCachedHomeTracks(regionCode: String, moodName: String): List<com.example.model.Track> {
+        val raw = prefs.getString("${KEY_HOME_CACHE_PREFIX}${regionCode}_$moodName", null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            val list = ArrayList<com.example.model.Track>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "")
+                val title = obj.optString("title", "")
+                if (id.isBlank() || title.isBlank()) continue
+                val source = runCatching {
+                    com.example.model.TrackSource.valueOf(obj.optString("src", "PIPED"))
+                }.getOrDefault(com.example.model.TrackSource.PIPED)
+                val mood = runCatching {
+                    com.example.model.MoodCategory.valueOf(obj.optString("mood", moodName))
+                }.getOrDefault(com.example.model.MoodCategory.ALL)
+                list.add(
+                    com.example.model.Track(
+                        id = id,
+                        title = title,
+                        artist = obj.optString("artist", "Unknown Artist"),
+                        thumbnailUrl = obj.optString("thumb", ""),
+                        durationSec = obj.optInt("dur", 0),
+                        sourceType = source,
+                        streamUrl = obj.optString("url", ""),
+                        moodTag = mood
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCachedHomeTracks(regionCode: String, moodName: String, tracks: List<com.example.model.Track>) {
+        if (tracks.isEmpty()) return
+        try {
+            val arr = org.json.JSONArray()
+            tracks.take(24).forEach { track ->
+                arr.put(
+                    org.json.JSONObject().apply {
+                        put("id", track.id)
+                        put("title", track.title)
+                        put("artist", track.artist)
+                        put("thumb", track.thumbnailUrl)
+                        put("dur", track.durationSec)
+                        put("src", track.sourceType.name)
+                        put("url", track.streamUrl)
+                        put("mood", track.moodTag.name)
+                    }
+                )
+            }
+            prefs.edit().putString("${KEY_HOME_CACHE_PREFIX}${regionCode}_$moodName", arr.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "aura_app_prefs"
         private const val KEY_FIRST_LAUNCH_DONE = "has_completed_first_launch"
@@ -82,5 +140,6 @@ class AppPreferences(context: Context) {
         private const val KEY_FADE_ENABLED = "fade_transition_enabled"
         private const val KEY_FADE_DURATION_MS = "fade_duration_ms"
         private const val KEY_REGION_CODE = "selected_region_code"
+        private const val KEY_HOME_CACHE_PREFIX = "home_feed_cache_"
     }
 }

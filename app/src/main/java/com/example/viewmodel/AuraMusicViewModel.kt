@@ -235,10 +235,28 @@ class AuraMusicViewModel(
         playerController.fadeTransitionEnabled = initialVisual.fadeTransitionEnabled
         playerController.fadeDurationMs = initialVisual.fadeDurationMs
         youtubeService.activeRegion = _activeRegion.value
+
+        // Pre-warm NewPipeExtractor off the main thread so SoundCloud / fallback is never cold
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { com.example.data.NewPipeDownloaderImpl.ensureInitialized() }
+        }
+
+        // Hydrate Home feed immediately from disk cache (0ms cold start) before live refresh
+        val cachedStartup = appPreferences.loadCachedHomeTracks(_activeRegion.value.code, MoodCategory.ALL.name)
+        if (cachedStartup.isNotEmpty()) {
+            applyHomeTracks(
+                mood = MoodCategory.ALL,
+                allTracks = cachedStartup,
+                activeInstance = "Cached",
+                usedFallback = false,
+                stillLoading = false
+            )
+        }
+
         if (RegionDetector.hasLocationPermission(appContext) && appPreferences.selectedRegionCode.value.isBlank()) {
             detectRegionViaLocation()
         } else {
-            loadHomeFeed(MoodCategory.ALL, _activeRegion.value)
+            loadHomeFeed(MoodCategory.ALL, _activeRegion.value, forceRefresh = false)
         }
     }
 
@@ -260,31 +278,106 @@ class AuraMusicViewModel(
 
     fun selectMood(mood: MoodCategory) {
         if (_homeState.value.selectedMood == mood && !_homeState.value.isLoading) return
-        loadHomeFeed(mood, _activeRegion.value)
+        loadHomeFeed(mood, _activeRegion.value, forceRefresh = false)
     }
 
     fun refreshHomeFeed() {
-        loadHomeFeed(_homeState.value.selectedMood, _activeRegion.value)
+        loadHomeFeed(_homeState.value.selectedMood, _activeRegion.value, forceRefresh = true)
     }
 
-    private fun loadHomeFeed(mood: MoodCategory, region: MusicRegion = _activeRegion.value) {
+    private fun applyHomeTracks(
+        mood: MoodCategory,
+        allTracks: List<Track>,
+        activeInstance: String?,
+        usedFallback: Boolean,
+        stillLoading: Boolean
+    ) {
+        val quickPicks = allTracks.take(4)
+        val trending = if (allTracks.size > 4) allTracks.drop(4) + allTracks.take(4) else allTracks
+        _homeState.update {
+            it.copy(
+                selectedMood = mood,
+                quickPicks = quickPicks,
+                trendingTracks = trending,
+                isLoading = stillLoading,
+                activeInstance = activeInstance,
+                isFallbackMode = usedFallback
+            )
+        }
+    }
+
+    private fun loadHomeFeed(
+        mood: MoodCategory,
+        region: MusicRegion = _activeRegion.value,
+        forceRefresh: Boolean = false
+    ) {
         homeJob?.cancel()
-        _homeState.update { it.copy(selectedMood = mood, isLoading = true) }
-        homeJob = viewModelScope.launch {
-            val result = youtubeService.fetchHomeFeed(mood, region)
-            val allTracks = result.tracks
-            val quickPicks = allTracks.take(4)
-            val trending = if (allTracks.size > 4) allTracks.drop(4) + allTracks.take(4) else allTracks
-            _homeState.update {
-                it.copy(
-                    selectedMood = mood,
-                    quickPicks = quickPicks,
-                    trendingTracks = trending,
-                    isLoading = false,
-                    activeInstance = result.activeInstance,
-                    isFallbackMode = result.usedFallback
-                )
+
+        // 1. Instant 0ms in-memory cache hit when switching mood chips
+        if (!forceRefresh) {
+            val memCached = youtubeService.getCachedHomeFeed(mood, region)
+            if (memCached != null && memCached.tracks.isNotEmpty()) {
+                applyHomeTracks(mood, memCached.tracks, memCached.activeInstance, memCached.usedFallback, stillLoading = false)
+                viewModelScope.launch(Dispatchers.IO) {
+                    youtubeService.prefetchAudioStreams(memCached.tracks.take(4), playerController.audioQuality)
+                }
+                return
             }
+
+            // 2. Instant disk cache hydration while live network refresh runs quietly
+            val diskCached = appPreferences.loadCachedHomeTracks(region.code, mood.name)
+            if (diskCached.isNotEmpty()) {
+                applyHomeTracks(mood, diskCached, activeInstance = "Cached", usedFallback = false, stillLoading = false)
+            } else {
+                _homeState.update { it.copy(selectedMood = mood, isLoading = true) }
+            }
+        } else {
+            _homeState.update { it.copy(selectedMood = mood, isLoading = true) }
+        }
+
+        homeJob = viewModelScope.launch {
+            var prefetchedInitial = false
+            val result = youtubeService.fetchHomeFeed(
+                mood = mood,
+                region = region,
+                forceRefresh = forceRefresh,
+                onPartialResult = { partial ->
+                    // Render YouTube tracks IMMEDIATELY (~250ms) without waiting for SoundCloud
+                    if (partial.tracks.isNotEmpty()) {
+                        applyHomeTracks(
+                            mood = mood,
+                            allTracks = partial.tracks,
+                            activeInstance = partial.activeInstance,
+                            usedFallback = false,
+                            stillLoading = false
+                        )
+                        if (!prefetchedInitial) {
+                            prefetchedInitial = true
+                            viewModelScope.launch(Dispatchers.IO) {
+                                youtubeService.prefetchAudioStreams(partial.tracks.take(4), playerController.audioQuality)
+                            }
+                        }
+                    }
+                }
+            )
+
+            applyHomeTracks(
+                mood = mood,
+                allTracks = result.tracks,
+                activeInstance = result.activeInstance,
+                usedFallback = result.usedFallback,
+                stillLoading = false
+            )
+
+            if (!result.usedFallback && result.tracks.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    appPreferences.saveCachedHomeTracks(region.code, mood.name, result.tracks)
+                    if (!prefetchedInitial) {
+                        youtubeService.prefetchAudioStreams(result.tracks.take(4), playerController.audioQuality)
+                    }
+                }
+            }
+
             if (result.usedFallback && !result.notice.isNullOrBlank()) {
                 showToast(result.notice)
             }
@@ -309,7 +402,28 @@ class AuraMusicViewModel(
         }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            val result = youtubeService.searchMusic(q)
+            var prefetched = false
+            val result = youtubeService.searchMusic(
+                query = q,
+                onPartialResult = { partial ->
+                    if (partial.tracks.isNotEmpty()) {
+                        _searchState.update {
+                            it.copy(
+                                results = partial.tracks,
+                                isSearching = false,
+                                hasSearched = true,
+                                activeInstance = partial.activeInstance
+                            )
+                        }
+                        if (!prefetched) {
+                            prefetched = true
+                            viewModelScope.launch(Dispatchers.IO) {
+                                youtubeService.prefetchAudioStreams(partial.tracks.take(3), playerController.audioQuality)
+                            }
+                        }
+                    }
+                }
+            )
             _searchState.update {
                 it.copy(
                     results = result.tracks,
@@ -317,6 +431,11 @@ class AuraMusicViewModel(
                     hasSearched = true,
                     activeInstance = result.activeInstance
                 )
+            }
+            if (!result.usedFallback && result.tracks.isNotEmpty() && !prefetched) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    youtubeService.prefetchAudioStreams(result.tracks.take(3), playerController.audioQuality)
+                }
             }
             if (result.usedFallback && !result.notice.isNullOrBlank()) {
                 showToast(result.notice)

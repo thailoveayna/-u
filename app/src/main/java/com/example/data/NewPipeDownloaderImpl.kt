@@ -32,13 +32,7 @@ class NewPipeDownloaderImpl private constructor(
             if (initialized) return
             synchronized(this) {
                 if (initialized) return
-                val okHttp = OkHttpClient.Builder()
-                    .connectTimeout(12, TimeUnit.SECONDS)
-                    .readTimeout(18, TimeUnit.SECONDS)
-                    .callTimeout(25, TimeUnit.SECONDS)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
-                    .build()
+                val okHttp = com.example.player.AuraMediaCache.sharedOkHttpClient
                 val downloader = NewPipeDownloaderImpl(okHttp)
                 instance = downloader
                 val locale = Locale.getDefault()

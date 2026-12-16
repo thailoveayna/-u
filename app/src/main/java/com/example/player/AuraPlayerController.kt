@@ -18,14 +18,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.palette.graphics.Palette
-import coil.ImageLoader
+import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.data.DemoCatalog
@@ -175,6 +173,7 @@ class AuraPlayerController(
             Log.e(TAG, "ExoPlayer error: ${error.message}", error)
             val active = _state.value.currentTrack
             if (active != null && (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)) {
+                youtubeService.invalidateStreamCache(if (active.sourceType == TrackSource.SOUNDCLOUD) active.streamUrl else active.id)
                 val nextUrl = remainingCandidateUrls.removeFirstOrNull()
                 if (!nextUrl.isNullOrBlank()) {
                     Log.w(TAG, "Retrying alternate extracted audio format for ${active.id}")
@@ -311,17 +310,14 @@ class AuraPlayerController(
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(HTTP_USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(12_000)
+        val dataSourceFactory = AuraMediaCache.buildCacheDataSourceFactory(appContext)
+        val loadControl = AuraMediaCache.buildFastLoadControl()
 
-        val dataSourceFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
-
-        // handleAudioFocus = false so both decks overlap simultaneously during synchronized crossfade
+        // handleAudioFocus = false so both decks overlap simultaneously during synchronized crossfade.
+        // Shared SimpleCache ensures preloaded chunks hand off to AuraPlaybackService with 0ms re-buffering.
         return ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, false)
             .build()
     }
@@ -876,7 +872,7 @@ class AuraPlayerController(
                 val shouldFade = fadeTransitionEnabled && overrideUri == null && !forceDemoFallback
                 val fadeOutJob = if (shouldFade) {
                     launch {
-                        fadeOutCurrentPlayback(durationMs = (fadeDurationMs / 4L).coerceIn(260L, 520L))
+                        fadeOutCurrentPlayback(durationMs = (fadeDurationMs / 10L).coerceIn(140L, 220L))
                     }
                 } else {
                     null
@@ -920,6 +916,7 @@ class AuraPlayerController(
                     controller.prepare()
                     controller.play()
                 }
+                prefetchUpcomingQueueStreams()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1098,7 +1095,7 @@ class AuraPlayerController(
                 val bitmap: Bitmap? = DemoCatalog.drawableResForKey(track.thumbnailUrl)?.let { resId ->
                     BitmapFactory.decodeResource(appContext.resources, resId)
                 } ?: if (track.thumbnailUrl.startsWith("http")) {
-                    val loader = ImageLoader(appContext)
+                    val loader = Coil.imageLoader(appContext)
                     val request = ImageRequest.Builder(appContext)
                         .data(track.thumbnailUrl)
                         .allowHardware(false)
@@ -1133,6 +1130,24 @@ class AuraPlayerController(
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Palette extraction skipped: ${e.message}")
+            }
+        }
+    }
+
+    private fun prefetchUpcomingQueueStreams() {
+        val current = _state.value
+        if (current.queue.size <= 1) return
+        val upcoming = mutableListOf<Track>()
+        peekNextQueueIndex(current)?.let { idx ->
+            current.queue.getOrNull(idx)?.let { upcoming.add(it) }
+        }
+        val secondIdx = current.currentIndex + 2
+        if (secondIdx in current.queue.indices) {
+            current.queue.getOrNull(secondIdx)?.let { upcoming.add(it) }
+        }
+        if (upcoming.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                youtubeService.prefetchAudioStreams(upcoming, audioQuality)
             }
         }
     }
