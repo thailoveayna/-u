@@ -64,7 +64,7 @@ jobs:
       - name: Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          ./gradlew :app:assembleDebug --no-daemon --no-build-cache --stacktrace
 
       - name: Prepare APK file
         run: |
