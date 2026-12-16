@@ -121,8 +121,8 @@ enum class MainNavTab(
     val unselectedIcon: ImageVector
 ) {
     HOME("Home", Icons.Filled.Home, Icons.Outlined.Home),
-    SEARCH("Search", Icons.Filled.Search, Icons.Outlined.Search),
-    LIBRARY("Library", Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic)
+    LIBRARY("Library", Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic),
+    SEARCH("Search", Icons.Filled.Search, Icons.Outlined.Search)
 }
 
 @Composable
@@ -146,18 +146,19 @@ fun FloatingMiniPlayer(
         animationSpec = tween(durationMillis = 220),
         label = "mini_progress"
     )
-    val animatedBorder by animateColorAsState(
-        targetValue = accent.copy(alpha = 0.58f),
+    val animatedAccent by animateColorAsState(
+        targetValue = accent,
         animationSpec = tween(500),
-        label = "mini_border"
+        label = "mini_accent"
     )
 
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val dragOffsetX = remember { Animatable(0f) }
     val dragOffsetY = remember { Animatable(0f) }
+    val miniShape = RoundedCornerShape(24.dp)
 
-    GlassSurface(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .widthIn(max = 560.dp)
@@ -170,6 +171,19 @@ fun FloatingMiniPlayer(
                 scaleX = liftScale
                 scaleY = liftScale
             }
+            .liquidBackdropGlass(
+                shape = miniShape,
+                cornerRadius = 24.dp,
+                blurRadius = 20.dp,
+                refractionHeight = 14.dp,
+                refractionAmount = 20.dp,
+                chromaticAberration = true,
+                surfaceTint = Color(0x780B0D14),
+                fallbackColor = Color(0xE812141E),
+                borderHighlightAlpha = 0.40f,
+                accentBorderTint = animatedAccent
+            )
+            .clip(miniShape)
             .pointerInput(track.id) {
                 detectDragGestures(
                     onDragEnd = {
@@ -234,19 +248,15 @@ fun FloatingMiniPlayer(
                     }
                 )
             }
-            .tactilePressScale(pressedScale = 0.98f, onClick = onExpand)
-            .testTag("floating_mini_player"),
-        shape = RoundedCornerShape(22.dp),
-        containerColor = GlassFillDark,
-        borderColor = animatedBorder,
-        applyLiquidRefraction = true
+            .tactilePressScale(pressedScale = 0.985f, onClick = onExpand)
+            .testTag("floating_mini_player")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
             ) {
                 AnimatedContent(
                     targetState = track,
@@ -270,7 +280,8 @@ fun FloatingMiniPlayer(
                             Text(
                                 text = animatedTrack.title,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = InkPrimary,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -301,7 +312,7 @@ fun FloatingMiniPlayer(
                     Icon(
                         imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = if (isLiked) "Unlike track" else "Like track",
-                        tint = if (isLiked) AuraRose else InkSecondary,
+                        tint = if (isLiked) AuraRose else Color.White.copy(alpha = 0.88f),
                         modifier = Modifier.graphicsLayer {
                             scaleX = likeScale
                             scaleY = likeScale
@@ -319,7 +330,7 @@ fun FloatingMiniPlayer(
                 ) {
                     if (playerState.isBuffering) {
                         CircularProgressIndicator(
-                            color = accent,
+                            color = animatedAccent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(22.dp)
                         )
@@ -333,7 +344,7 @@ fun FloatingMiniPlayer(
                     }
                 }
             }
-            // Hairline glowing progress bar
+            // Hairline glowing progress bar flush along bottom rim
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -346,7 +357,7 @@ fun FloatingMiniPlayer(
                         .fillMaxHeight()
                         .background(
                             Brush.horizontalGradient(
-                                listOf(accent, playerState.ambientPalette.secondary)
+                                listOf(animatedAccent, playerState.ambientPalette.secondary)
                             )
                         )
                 )
@@ -355,6 +366,11 @@ fun FloatingMiniPlayer(
     }
 }
 
+/**
+ * SimpMusic / iOS 26 Liquid Glass Bottom Navigation Dock:
+ * - Left/Center: 2-tab curved Liquid Glass capsule (Home | Library)
+ * - Right: Detached circular Liquid Glass Search button
+ */
 @Composable
 fun FloatingBottomNavBar(
     selectedTab: MainNavTab,
@@ -362,91 +378,151 @@ fun FloatingBottomNavBar(
     onSelectTab: (MainNavTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    val dockTabs = remember { listOf(MainNavTab.HOME, MainNavTab.LIBRARY) }
+    val dockShape = RoundedCornerShape(34.dp)
+    val isSearchSelected = selectedTab == MainNavTab.SEARCH
+
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
+            .padding(horizontal = 24.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        GlassSurface(
+        // 2-Tab Liquid Glass Capsule Dock (Home | Library)
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 460.dp),
-            shape = RoundedCornerShape(30.dp),
-            containerColor = GlassFillDark,
-            borderColor = GlassBorderBright,
-            applyLiquidRefraction = true,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                .widthIn(min = 228.dp, max = 276.dp)
+                .weight(1f, fill = false)
+                .height(62.dp)
+                .liquidBackdropGlass(
+                    shape = dockShape,
+                    cornerRadius = 31.dp,
+                    blurRadius = 22.dp,
+                    refractionHeight = 16.dp,
+                    refractionAmount = 24.dp,
+                    chromaticAberration = true,
+                    surfaceTint = Color(0x6E0A0C12),
+                    fallbackColor = Color(0xEB11131C),
+                    borderHighlightAlpha = 0.42f
+                )
+                .clip(dockShape)
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MainNavTab.entries.forEach { tab ->
-                    val selected = tab == selectedTab
-                    val pillBg by animateColorAsState(
-                        targetValue = if (selected) accentColor.copy(alpha = 0.32f) else Color.Transparent,
-                        animationSpec = tween(240),
-                        label = "nav_pill_bg"
-                    )
-                    val pillBorder by animateColorAsState(
-                        targetValue = if (selected) accentColor.copy(alpha = 0.68f) else Color.Transparent,
-                        animationSpec = tween(240),
-                        label = "nav_pill_border"
-                    )
-                    val contentTint by animateColorAsState(
-                        targetValue = if (selected) Color.White else InkSecondary,
-                        animationSpec = tween(220),
-                        label = "nav_content_tint"
-                    )
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.08f else 0.96f,
-                        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                        label = "nav_icon_scale"
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
+            dockTabs.forEach { tab ->
+                val selected = tab == selectedTab
+                val pillBg by animateColorAsState(
+                    targetValue = if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+                    animationSpec = tween(220),
+                    label = "dock_pill_bg"
+                )
+                val pillBorder by animateColorAsState(
+                    targetValue = if (selected) Color.White.copy(alpha = 0.24f) else Color.Transparent,
+                    animationSpec = tween(220),
+                    label = "dock_pill_border"
+                )
+                val contentTint by animateColorAsState(
+                    targetValue = if (selected) AuraCyan else Color.White.copy(alpha = 0.84f),
+                    animationSpec = tween(220),
+                    label = "dock_content_tint"
+                )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.08f else 0.96f,
+                    animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                    label = "dock_icon_scale"
+                )
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(pillBg)
+                        .border(0.85.dp, pillBorder, RoundedCornerShape(28.dp))
+                        .tactilePressScale(
+                            pressedScale = 0.93f,
+                            enableHaptic = true,
+                            onClick = { onSelectTab(tab) }
+                        )
+                        .testTag("nav_tab_${tab.name.lowercase()}")
+                ) {
+                    Icon(
+                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = tab.label,
+                        tint = contentTint,
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(pillBg)
-                            .border(
-                                width = 1.dp,
-                                color = pillBorder,
-                                shape = RoundedCornerShape(24.dp)
-                            )
-                            .tactilePressScale(
-                                pressedScale = 0.94f,
-                                enableHaptic = true,
-                                onClick = { onSelectTab(tab) }
-                            )
-                            .padding(vertical = 11.dp, horizontal = 8.dp)
-                            .testTag("nav_tab_${tab.name.lowercase()}")
-                    ) {
-                        Icon(
-                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label,
-                            tint = contentTint,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
-                                }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = contentTint,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
+                            .size(22.dp)
+                            .graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentTint,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
                 }
             }
+        }
+
+        // Detached Circular Liquid Glass Search Button (SimpMusic signature)
+        val searchIconTint by animateColorAsState(
+            targetValue = if (isSearchSelected) AuraCyan else Color.White,
+            animationSpec = tween(220),
+            label = "search_fab_tint"
+        )
+        val searchScale by animateFloatAsState(
+            targetValue = if (isSearchSelected) 1.08f else 1.0f,
+            animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+            label = "search_fab_scale"
+        )
+
+        Box(
+            modifier = Modifier
+                .size(62.dp)
+                .liquidBackdropGlass(
+                    shape = CircleShape,
+                    cornerRadius = 31.dp,
+                    blurRadius = 22.dp,
+                    refractionHeight = 16.dp,
+                    refractionAmount = 24.dp,
+                    chromaticAberration = true,
+                    surfaceTint = if (isSearchSelected) accentColor.copy(alpha = 0.28f) else Color(0x6E0A0C12),
+                    fallbackColor = if (isSearchSelected) accentColor.copy(alpha = 0.36f) else Color(0xEB11131C),
+                    borderHighlightAlpha = if (isSearchSelected) 0.58f else 0.42f,
+                    accentBorderTint = if (isSearchSelected) AuraCyan else null
+                )
+                .clip(CircleShape)
+                .tactilePressScale(
+                    pressedScale = 0.90f,
+                    enableHaptic = true,
+                    onClick = {
+                        onSelectTab(if (isSearchSelected) MainNavTab.HOME else MainNavTab.SEARCH)
+                    }
+                )
+                .testTag("nav_tab_search"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isSearchSelected) Icons.Filled.Search else Icons.Outlined.Search,
+                contentDescription = "Search music",
+                tint = searchIconTint,
+                modifier = Modifier
+                    .size(26.dp)
+                    .graphicsLayer {
+                        scaleX = searchScale
+                        scaleY = searchScale
+                    }
+            )
         }
     }
 }

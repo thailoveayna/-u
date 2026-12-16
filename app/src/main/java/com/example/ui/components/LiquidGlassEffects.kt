@@ -1,214 +1,345 @@
 package com.example.ui.components
 
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Global toggle for Liquid Glass optical refraction & artwork distortion, controlled from Settings.
+ * Global toggle for Liquid Glass optical backdrop refraction, controlled from Settings.
  */
 val LocalLiquidGlassEnabled = compositionLocalOf { true }
 
-private const val LIQUID_GLASS_SURFACE_AGSL = """
-    uniform shader content;
-    uniform float2 resolution;
-    uniform float time;
-    uniform float strength;
-
-    half4 main(float2 fragCoord) {
-        if (resolution.x <= 1.0 || resolution.y <= 1.0) {
-            return content.eval(fragCoord);
-        }
-        float2 uv = fragCoord / resolution;
-        float edgeX = min(uv.x, 1.0 - uv.x);
-        float edgeY = min(uv.y, 1.0 - uv.y);
-        float rimDist = min(edgeX * 2.4, edgeY * 2.4);
-        float rimMask = pow(clamp(1.0 - smoothstep(0.0, 0.36, rimDist), 0.0, 1.0), 1.75);
-
-        float2 dir = normalize((uv - float2(0.5)) + float2(0.0001));
-        float wave = sin(uv.x * 9.0 + time * 1.45) * cos(uv.y * 7.0 - time * 1.15);
-        float2 refractOffset = (dir * 12.5 + float2(wave * 5.0, -wave * 4.0)) * rimMask * strength;
-
-        float2 sampleCoord = clamp(fragCoord - refractOffset, float2(1.0), resolution - float2(1.0));
-        float2 chromaShift = dir * (3.2 * rimMask * strength);
-
-        half4 base = content.eval(sampleCoord);
-        half r = content.eval(clamp(sampleCoord + chromaShift, float2(1.0), resolution - float2(1.0))).r;
-        half b = content.eval(clamp(sampleCoord - chromaShift, float2(1.0), resolution - float2(1.0))).b;
-
-        float topHighlight = smoothstep(0.32, 0.0, uv.y) * smoothstep(0.95, 0.15, abs(uv.x - 0.32));
-        float sheen = (topHighlight * 0.10 + rimMask * 0.11) * strength;
-
-        half3 rgb = half3(mix(base.r, r, 0.72), base.g, mix(base.b, b, 0.72));
-        rgb = clamp(rgb + half3(sheen * 0.92, sheen * 0.96, sheen * 1.08), 0.0, 1.0);
-        return half4(rgb, base.a);
-    }
-"""
-
-private const val LIQUID_ARTWORK_DISTORTION_AGSL = """
-    uniform shader content;
-    uniform float2 resolution;
-    uniform float time;
-    uniform float bass;
-    uniform float dragShift;
-
-    half4 main(float2 fragCoord) {
-        if (resolution.x <= 1.0 || resolution.y <= 1.0) {
-            return content.eval(fragCoord);
-        }
-        float2 uv = fragCoord / resolution;
-        float2 centered = uv * 2.0 - float2(1.0);
-        float radius = length(centered);
-        float2 dir = centered / max(radius, 0.0001);
-
-        // Curved liquid-glass perimeter lensing (strong near edges, crystal clear in center)
-        float lensEdge = smoothstep(0.46, 1.18, radius);
-        float barrelWarp = lensEdge * lensEdge * (0.068 + bass * 0.032);
-
-        // Gentle organic liquid ripples pulsing with live bass energy
-        float ripple = sin(radius * 15.0 - time * 3.1 + centered.x * 2.2) * (0.0045 + bass * 0.0145);
-        float swipeWarp = dragShift * 0.025 * (1.0 - abs(centered.y) * 0.5);
-
-        float2 refractedUv = uv - dir * (barrelWarp + ripple) + float2(swipeWarp, 0.0);
-        float2 samplePx = clamp(refractedUv * resolution, float2(1.0), resolution - float2(1.0));
-
-        // Chromatic RGB prism dispersion along the curved liquid lens rim
-        float chromaAmount = (2.8 + bass * 4.5) * (0.35 + lensEdge * 1.25);
-        float2 chromaVec = dir * chromaAmount;
-
-        half4 centerColor = content.eval(samplePx);
-        half r = content.eval(clamp(samplePx + chromaVec, float2(1.0), resolution - float2(1.0))).r;
-        half b = content.eval(clamp(samplePx - chromaVec, float2(1.0), resolution - float2(1.0))).b;
-
-        // Curved liquid specular caustic glint on top-left lens surface
-        float glintArc = exp(-pow((uv.x * 0.9 + uv.y * 1.25 - 0.34) * 5.2, 2.0));
-        float rimGlow = smoothstep(0.68, 1.08, radius) * 0.16;
-        float specular = glintArc * (0.14 + bass * 0.08) + rimGlow;
-
-        half3 rgb = half3(r, centerColor.g, b);
-        rgb = clamp(rgb + half3(specular * 0.88, specular * 0.96, specular * 1.12), 0.0, 1.0);
-        return half4(rgb, centerColor.a);
-    }
-"""
-
 /**
- * Applies true GPU AGSL Liquid Glass optical edge refraction and subtle chromatic dispersion
- * on Android 13+ (API 33+). Falls back gracefully without error on older devices.
+ * Shared sibling backdrop state (modeled after Kyant0/AndroidLiquidGlass & SimpMusic).
+ * Floating glass chrome reads the recorded background layer without ever distorting its own text/icons
+ * and without creating render-feedback loops.
  */
-fun Modifier.liquidGlassRefraction(
-    enabled: Boolean = true,
-    strength: Float = 0.85f
-): Modifier = composed {
-    val globalEnabled = LocalLiquidGlassEnabled.current
-    if (!enabled || !globalEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        return@composed this
-    }
+val LocalLiquidBackdropState = compositionLocalOf<LiquidBackdropState?> { null }
 
-    val shader = remember {
-        try {
-            RuntimeShader(LIQUID_GLASS_SURFACE_AGSL)
-        } catch (_: Throwable) {
-            null
-        }
-    } ?: return@composed this
+@Stable
+class LiquidBackdropState(
+    val sourceLayer: GraphicsLayer
+) {
+    var sourceRootOffset by mutableStateOf(Offset.Zero)
+    var hasRecorded by mutableStateOf(false)
+}
 
-    val infiniteTransition = rememberInfiniteTransition(label = "liquid_glass_time")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 8400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "liquid_glass_phase"
-    )
-
-    this.graphicsLayer {
-        if (size.width > 2f && size.height > 2f) {
-            shader.setFloatUniform("resolution", size.width, size.height)
-            shader.setFloatUniform("time", phase)
-            shader.setFloatUniform("strength", strength)
-            renderEffect = RenderEffect
-                .createRuntimeShaderEffect(shader, "content")
-                .asComposeRenderEffect()
-        }
-    }
+@Composable
+fun rememberLiquidBackdropState(): LiquidBackdropState {
+    val layer = rememberGraphicsLayer()
+    return remember(layer) { LiquidBackdropState(layer) }
 }
 
 /**
- * Applies full Liquid Glass image distortion (curved optical barrel refraction, audio-reactive
- * liquid ripple, swipe warp, and RGB chromatic prism rim) directly onto album artwork on API 33+.
+ * Marks the underlying scrollable content layer as the backdrop source for sibling glass elements.
+ * Must be placed on a sibling node (never an ancestor) of [liquidBackdropGlass] elements to avoid
+ * render-feedback loops, matching SimpMusic's Liquid Glass architecture.
  */
-fun Modifier.liquidArtworkDistortion(
-    enabled: Boolean = true,
-    audioBass: Float = 0f,
-    dragFraction: Float = 0f
+fun Modifier.liquidBackdropSource(
+    state: LiquidBackdropState
 ): Modifier = composed {
-    val globalEnabled = LocalLiquidGlassEnabled.current
-    if (!enabled || !globalEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+    val liquidEnabled = LocalLiquidGlassEnabled.current
+    if (!liquidEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         return@composed this
     }
+    this
+        .onGloballyPositioned { coordinates ->
+            state.sourceRootOffset = coordinates.positionInRoot()
+        }
+        .drawWithContent {
+            val w = size.width.roundToInt()
+            val h = size.height.roundToInt()
+            if (w >= 2 && h >= 2) {
+                state.sourceLayer.record(size = IntSize(w, h)) {
+                    this@drawWithContent.drawContent()
+                }
+                state.hasRecorded = true
+                drawLayer(state.sourceLayer)
+            } else {
+                drawContent()
+            }
+        }
+}
 
-    val shader = remember {
-        try {
-            RuntimeShader(LIQUID_ARTWORK_DISTORTION_AGSL)
-        } catch (_: Throwable) {
+/**
+ * Rounded-rectangle Signed Distance Field (SDF) convex Liquid Glass lens shader (AGSL, API 33+).
+ * Applies smooth optical magnification & subtle edge chromatic dispersion strictly along the outer
+ * curved glass rim while keeping the interior creamy, readable, and free of boundary bleed.
+ */
+private const val SIMP_LIQUID_GLASS_LENS_AGSL = """
+    uniform shader content;
+    uniform float2 resolution;
+    uniform float cornerRadius;
+    uniform float refractionHeight;
+    uniform float refractionAmount;
+    uniform float chromaStrength;
+
+    float sdRoundedBox(float2 p, float2 halfSize, float r) {
+        float2 q = abs(p) - halfSize + float2(r);
+        return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    }
+
+    half4 main(float2 fragCoord) {
+        if (resolution.x <= 2.0 || resolution.y <= 2.0) {
+            return content.eval(fragCoord);
+        }
+
+        float2 halfSize = resolution * 0.5;
+        float r = clamp(cornerRadius, 1.0, min(halfSize.x, halfSize.y));
+        float2 p = fragCoord - halfSize;
+
+        float dist = sdRoundedBox(p, halfSize, r);
+        float depth = max(-dist, 0.0);
+        float band = max(refractionHeight, 1.0);
+
+        // Flat center interior: return blurred vibrant backdrop cleanly without warping
+        if (depth >= band) {
+            return content.eval(clamp(fragCoord, float2(0.5), resolution - float2(0.5)));
+        }
+
+        // Analytical outward surface normal via central differences on the rounded-box SDF
+        float eps = 1.0;
+        float gx = sdRoundedBox(p + float2(eps, 0.0), halfSize, r) - sdRoundedBox(p - float2(eps, 0.0), halfSize, r);
+        float gy = sdRoundedBox(p + float2(0.0, eps), halfSize, r) - sdRoundedBox(p - float2(0.0, eps), halfSize, r);
+        float2 normal = normalize(float2(gx, gy) + float2(0.0001));
+
+        // Smooth convex dome refraction profile: zero slope at inner edge, curved lens bend at rim
+        float t = clamp(1.0 - depth / band, 0.0, 1.0);
+        float dome = t * t * (2.0 - t);
+
+        float2 offset = normal * (dome * refractionAmount);
+        float2 minCoord = float2(0.5);
+        float2 maxCoord = resolution - float2(0.5);
+        float2 sampleCoord = clamp(fragCoord - offset, minCoord, maxCoord);
+
+        half4 baseColor = content.eval(sampleCoord);
+        half3 rgb = baseColor.rgb;
+
+        // Subtle optical dispersion strictly at the outer curved bevel
+        if (chromaStrength > 0.05 && dome > 0.06) {
+            float2 chromaShift = normal * (dome * chromaStrength);
+            half redCh = content.eval(clamp(sampleCoord + chromaShift, minCoord, maxCoord)).r;
+            half blueCh = content.eval(clamp(sampleCoord - chromaShift, minCoord, maxCoord)).b;
+            rgb = half3(mix(rgb.r, redCh, 0.65), rgb.g, mix(rgb.b, blueCh, 0.65));
+        }
+
+        // Directional top-left glass caustic rim sheen (SimpMusic / iOS 26 Liquid Glass highlight)
+        float2 lightDir = normalize(float2(-0.52, -0.85));
+        float topLeftRim = max(dot(normal, lightDir), 0.0);
+        float bottomRightBounce = max(dot(normal, -lightDir), 0.0);
+        float caustic = (topLeftRim * 0.22 + bottomRightBounce * 0.08) * smoothstep(0.12, 1.0, t);
+
+        rgb = clamp(rgb + half3(caustic * 0.94, caustic * 0.97, caustic * 1.05), 0.0, 1.0);
+        return half4(rgb, 1.0);
+    }
+"""
+
+/**
+ * Renders true SimpMusic / Kyant0-style Liquid Glass behind this composable by sampling the sibling
+ * [LiquidBackdropState] through a 3-stage GPU RenderEffect chain:
+ *   1. Color Vibrancy boost
+ *   2. Gaussian Backdrop Blur (API 31+)
+ *   3. Rounded-Box SDF Convex Lens Refraction + Subtle Edge Caustics (API 33+)
+ *
+ * Foreground child content (text, icons, thumbnails) is drawn AFTER the glass layer and remains
+ * 100% sharp and undistorted.
+ */
+fun Modifier.liquidBackdropGlass(
+    shape: Shape = RoundedCornerShape(28.dp),
+    cornerRadius: Dp = 28.dp,
+    backdropState: LiquidBackdropState? = null,
+    blurRadius: Dp = 18.dp,
+    refractionHeight: Dp = 14.dp,
+    refractionAmount: Dp = 20.dp,
+    chromaticAberration: Boolean = true,
+    surfaceTint: Color = Color(0x6E0A0C12),
+    fallbackColor: Color = Color(0xDB11131B),
+    borderHighlightAlpha: Float = 0.36f,
+    accentBorderTint: Color? = null
+): Modifier = composed {
+    val liquidEnabled = LocalLiquidGlassEnabled.current
+    val resolvedBackdrop = backdropState ?: LocalLiquidBackdropState.current
+    val glassLayer = rememberGraphicsLayer()
+    var targetRootOffset by remember { mutableStateOf(Offset.Zero) }
+
+    val lensShader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                RuntimeShader(SIMP_LIQUID_GLASS_LENS_AGSL)
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
             null
         }
-    } ?: return@composed this
-
-    val infiniteTransition = rememberInfiniteTransition(label = "liquid_art_time")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "liquid_art_phase"
-    )
-
-    this.graphicsLayer {
-        if (size.width > 2f && size.height > 2f) {
-            shader.setFloatUniform("resolution", size.width, size.height)
-            shader.setFloatUniform("time", phase)
-            shader.setFloatUniform("bass", audioBass.coerceIn(0f, 1f))
-            shader.setFloatUniform("dragShift", dragFraction.coerceIn(-1f, 1f))
-            renderEffect = RenderEffect
-                .createRuntimeShaderEffect(shader, "content")
-                .asComposeRenderEffect()
-        }
     }
+
+    val vibrancyFilter = remember {
+        val satMatrix = ColorMatrix().apply { setSaturation(1.26f) }
+        val contrastMatrix = ColorMatrix(
+            floatArrayOf(
+                1.04f, 0f, 0f, 0f, -4f,
+                0f, 1.04f, 0f, 0f, -4f,
+                0f, 0f, 1.04f, 0f, -2f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        satMatrix.postConcat(contrastMatrix)
+        ColorMatrixColorFilter(satMatrix)
+    }
+
+    val borderColors = remember(borderHighlightAlpha, accentBorderTint) {
+        val topSpec = Color.White.copy(alpha = borderHighlightAlpha)
+        val midSpec = (accentBorderTint ?: Color.White).copy(alpha = borderHighlightAlpha * 0.28f)
+        val lowSpec = Color.White.copy(alpha = borderHighlightAlpha * 0.14f)
+        val bottomBounce = (accentBorderTint ?: Color.White).copy(alpha = borderHighlightAlpha * 0.44f)
+        listOf(topSpec, midSpec, lowSpec, bottomBounce)
+    }
+
+    this
+        .onGloballyPositioned { coordinates ->
+            targetRootOffset = coordinates.positionInRoot()
+        }
+        .drawWithContent {
+            val w = size.width.roundToInt()
+            val h = size.height.roundToInt()
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val clipShapePath = Path().apply { addOutline(outline) }
+
+            val canUseRealBackdrop = liquidEnabled &&
+                resolvedBackdrop != null &&
+                resolvedBackdrop.hasRecorded &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                w >= 2 && h >= 2
+
+            if (canUseRealBackdrop && resolvedBackdrop != null) {
+                val dx = targetRootOffset.x - resolvedBackdrop.sourceRootOffset.x
+                val dy = targetRootOffset.y - resolvedBackdrop.sourceRootOffset.y
+                val blurPx = blurRadius.toPx().coerceAtLeast(1f)
+
+                val vibrancyEffect = RenderEffect.createColorFilterEffect(vibrancyFilter)
+                val blurEffect = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                val blurredVibrant = RenderEffect.createChainEffect(blurEffect, vibrancyEffect)
+
+                val finalEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lensShader != null) {
+                    val maxRadius = min(size.width, size.height) * 0.5f
+                    val radiusPx = cornerRadius.toPx().coerceIn(1f, maxRadius)
+                    val refractH = refractionHeight.toPx().coerceIn(4f, maxRadius)
+                    val refractAmt = refractionAmount.toPx().coerceAtLeast(0f)
+                    val chromaPx = if (chromaticAberration) 2.2f * density else 0f
+
+                    lensShader.setFloatUniform("resolution", size.width, size.height)
+                    lensShader.setFloatUniform("cornerRadius", radiusPx)
+                    lensShader.setFloatUniform("refractionHeight", refractH)
+                    lensShader.setFloatUniform("refractionAmount", refractAmt)
+                    lensShader.setFloatUniform("chromaStrength", chromaPx)
+
+                    val lensEffect = RenderEffect.createRuntimeShaderEffect(lensShader, "content")
+                    RenderEffect.createChainEffect(lensEffect, blurredVibrant)
+                } else {
+                    blurredVibrant
+                }
+
+                glassLayer.renderEffect = finalEffect.asComposeRenderEffect()
+                glassLayer.clip = true
+                glassLayer.record(size = IntSize(w, h)) {
+                    translate(left = -dx, top = -dy) {
+                        drawLayer(resolvedBackdrop.sourceLayer)
+                    }
+                }
+
+                clipPath(clipShapePath) {
+                    drawLayer(glassLayer)
+                    // Balanced dark glass tint + top depth gloss for crisp legibility over bright art
+                    drawRect(color = surfaceTint)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.09f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.16f)
+                            )
+                        )
+                    )
+                }
+            } else {
+                // Graceful crisp dark frosted fallback (API < 31 or Liquid Glass turned off)
+                clipPath(clipShapePath) {
+                    drawRect(color = fallbackColor)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.07f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.14f)
+                            )
+                        )
+                    )
+                }
+            }
+
+            // Crisp 3D directional glass rim border
+            drawOutline(
+                outline = outline,
+                brush = Brush.linearGradient(
+                    colors = borderColors,
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, size.height)
+                ),
+                style = Stroke(width = 1.dp.toPx())
+            )
+
+            // Draw foreground children completely crisp and undistorted
+            drawContent()
+        }
 }
 
 private data class SnowflakeParticle(
@@ -231,7 +362,7 @@ private data class SnowflakeParticle(
 fun ChristmasSnowfallOverlay(
     visible: Boolean,
     modifier: Modifier = Modifier,
-    flakeCount: Int = 56
+    flakeCount: Int = 52
 ) {
     val particles = remember(flakeCount) {
         val rng = Random(20251225)
@@ -241,22 +372,22 @@ fun ChristmasSnowfallOverlay(
                 xFraction = rng.nextFloat(),
                 yFraction = rng.nextFloat(),
                 radiusDp = when (depthLayer) {
-                    0 -> 1.4f + rng.nextFloat() * 1.1f
-                    1 -> 2.3f + rng.nextFloat() * 1.4f
-                    else -> 3.4f + rng.nextFloat() * 2.0f
+                    0 -> 1.3f + rng.nextFloat() * 1.0f
+                    1 -> 2.1f + rng.nextFloat() * 1.2f
+                    else -> 3.1f + rng.nextFloat() * 1.8f
                 },
                 speedPerSec = when (depthLayer) {
                     0 -> 0.022f + rng.nextFloat() * 0.015f
-                    1 -> 0.038f + rng.nextFloat() * 0.022f
-                    else -> 0.056f + rng.nextFloat() * 0.028f
+                    1 -> 0.036f + rng.nextFloat() * 0.020f
+                    else -> 0.052f + rng.nextFloat() * 0.026f
                 },
-                swayAmplitude = 0.012f + rng.nextFloat() * 0.024f,
+                swayAmplitude = 0.012f + rng.nextFloat() * 0.022f,
                 swayFrequency = 0.6f + rng.nextFloat() * 1.1f,
                 phaseOffset = rng.nextFloat() * (2.0 * PI).toFloat(),
                 baseAlpha = when (depthLayer) {
-                    0 -> 0.24f + rng.nextFloat() * 0.16f
-                    1 -> 0.42f + rng.nextFloat() * 0.22f
-                    else -> 0.58f + rng.nextFloat() * 0.24f
+                    0 -> 0.22f + rng.nextFloat() * 0.14f
+                    1 -> 0.36f + rng.nextFloat() * 0.18f
+                    else -> 0.50f + rng.nextFloat() * 0.20f
                 },
                 isCrystalStar = depthLayer == 2 && index % 6 == 2
             )
@@ -293,7 +424,6 @@ fun ChristmasSnowfallOverlay(
         modifier = modifier
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            // Read elapsedSec inside DrawScope to drive frame invalidation
             val t = elapsedSec
             val w = size.width
             val h = size.height
@@ -305,34 +435,31 @@ fun ChristmasSnowfallOverlay(
                 val cy = flake.yFraction * h
                 val rPx = flake.radiusDp * density
                 val twinkle = 0.78f + 0.22f * cos(t * 1.8f + flake.phaseOffset)
-                val alpha = (flake.baseAlpha * twinkle).coerceIn(0.10f, 0.90f)
+                val alpha = (flake.baseAlpha * twinkle).coerceIn(0.08f, 0.82f)
 
-                // Soft frosted halo around each snowflake
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
                             Color(0xFFEAF7FF).copy(alpha = alpha),
-                            Color(0xFFC8E9FF).copy(alpha = alpha * 0.38f),
+                            Color(0xFFC8E9FF).copy(alpha = alpha * 0.34f),
                             Color.Transparent
                         ),
                         center = Offset(cx, cy),
-                        radius = rPx * 2.3f
+                        radius = rPx * 2.2f
                     ),
-                    radius = rPx * 2.3f,
+                    radius = rPx * 2.2f,
                     center = Offset(cx, cy)
                 )
 
-                // Crisp icy core
                 drawCircle(
-                    color = Color.White.copy(alpha = (alpha * 1.15f).coerceAtMost(0.95f)),
-                    radius = rPx * 0.58f,
+                    color = Color.White.copy(alpha = (alpha * 1.1f).coerceAtMost(0.90f)),
+                    radius = rPx * 0.56f,
                     center = Offset(cx, cy)
                 )
 
-                // Subtle 6-point crystal glint on select foreground flakes
                 if (flake.isCrystalStar) {
-                    val arm = rPx * 1.55f
-                    val starColor = Color.White.copy(alpha = alpha * 0.72f)
+                    val arm = rPx * 1.5f
+                    val starColor = Color.White.copy(alpha = alpha * 0.68f)
                     for (k in 0 until 3) {
                         val angle = (k * PI / 3.0) + t * 0.25 + flake.phaseOffset
                         val dx = (cos(angle) * arm).toFloat()
@@ -341,7 +468,7 @@ fun ChristmasSnowfallOverlay(
                             color = starColor,
                             start = Offset(cx - dx, cy - dy),
                             end = Offset(cx + dx, cy + dy),
-                            strokeWidth = 1.1f * density
+                            strokeWidth = 1.05f * density
                         )
                     }
                 }

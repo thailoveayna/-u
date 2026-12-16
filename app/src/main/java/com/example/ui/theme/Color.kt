@@ -2,23 +2,23 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Nocturnal Obsidian Canvas
-val ObsidianBase = Color(0xFF07070A)
-val ObsidianElevated = Color(0xFF10111A)
-val ObsidianSurface = Color(0xFF151724)
+// Nocturnal Deep Dark Canvas (SimpMusic-inspired high contrast)
+val ObsidianBase = Color(0xFF06070B)
+val ObsidianElevated = Color(0xFF10121A)
+val ObsidianSurface = Color(0xFF151824)
 
-// Frosted Glass Surfaces & Specular Borders
-val GlassFillLight = Color(0x1AFFFFFF)      // 10% white frosted glass
-val GlassFillMedium = Color(0x24FFFFFF)     // 14% white elevated glass
-val GlassFillDark = Color(0x8A0A0B12)       // 54% deep frosted obsidian
-val GlassBorderSubtle = Color(0x26FFFFFF)   // 15% crisp glass rim
-val GlassBorderBright = Color(0x40FFFFFF)   // 25% active rim highlight
-val GlassSpecularTop = Color(0x2EFFFFFF)    // 18% top sheen
+// Refined Dark Card Surfaces & Glass Chrome Tokens
+val GlassFillLight = Color(0xCC12141D)      // Crisp dark translucent card surface
+val GlassFillMedium = Color(0xE0181B27)     // Elevated dark card surface
+val GlassFillDark = Color(0xB8090B11)       // Deep obsidian frosted chrome
+val GlassBorderSubtle = Color(0x1AFFFFFF)   // 10% ultra-clean hairline border
+val GlassBorderBright = Color(0x38FFFFFF)   // 22% active rim highlight
+val GlassSpecularTop = Color(0x18FFFFFF)    // Subtle top rim sheen
 
 // Ink & Text Hierarchy
 val InkPrimary = Color(0xFFF8FAFC)
-val InkSecondary = Color(0xFFB4B8CC)
-val InkMuted = Color(0xFF7B8199)
+val InkSecondary = Color(0xFFA8AEC2)
+val InkMuted = Color(0xFF72788E)
 
 // Default Dynamic Ambient Palette & Semantic Accents
 val AuraIndigo = Color(0xFF5B5CE6)

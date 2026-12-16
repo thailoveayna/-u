@@ -146,123 +146,96 @@ fun AmbientGlowBackground(
         val w = size.width
         val h = size.height
 
-        // Top-left primary ambient cloud
+        // Subtle top-left track-tinted ambient halo (deep dark contrast preserved)
         val center1 = Offset(
-            x = w * (0.18f + 0.16f * drift1),
-            y = h * (0.14f + 0.08f * drift2)
+            x = w * (0.20f + 0.14f * drift1),
+            y = h * (0.10f + 0.06f * drift2)
         )
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    primaryColor.copy(alpha = (0.42f * intensity).coerceAtMost(0.75f)),
-                    primaryColor.copy(alpha = (0.16f * intensity).coerceAtMost(0.35f)),
+                    primaryColor.copy(alpha = (0.19f * intensity).coerceAtMost(0.36f)),
+                    primaryColor.copy(alpha = (0.07f * intensity).coerceAtMost(0.15f)),
                     Color.Transparent
                 ),
                 center = center1,
-                radius = w * 0.92f
-            ),
-            radius = w * 0.92f,
-            center = center1
-        )
-
-        // Mid-right secondary ambient cloud
-        val center2 = Offset(
-            x = w * (0.85f - 0.18f * drift2),
-            y = h * (0.42f + 0.12f * drift1)
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    secondaryColor.copy(alpha = (0.34f * intensity).coerceAtMost(0.65f)),
-                    secondaryColor.copy(alpha = (0.12f * intensity).coerceAtMost(0.28f)),
-                    Color.Transparent
-                ),
-                center = center2,
                 radius = w * 0.85f
             ),
             radius = w * 0.85f,
-            center = center2
+            center = center1
         )
 
-        // Lower-left tertiary aura cloud
-        val center3 = Offset(
-            x = w * (0.28f + 0.22f * drift2),
-            y = h * (0.84f - 0.10f * drift1)
+        // Subtle mid-right secondary ambient whisper
+        val center2 = Offset(
+            x = w * (0.86f - 0.14f * drift2),
+            y = h * (0.36f + 0.10f * drift1)
         )
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    tertiaryColor.copy(alpha = (0.30f * intensity).coerceAtMost(0.58f)),
-                    tertiaryColor.copy(alpha = (0.10f * intensity).coerceAtMost(0.22f)),
+                    secondaryColor.copy(alpha = (0.13f * intensity).coerceAtMost(0.28f)),
+                    secondaryColor.copy(alpha = (0.04f * intensity).coerceAtMost(0.10f)),
+                    Color.Transparent
+                ),
+                center = center2,
+                radius = w * 0.78f
+            ),
+            radius = w * 0.78f,
+            center = center2
+        )
+
+        // Subtle lower-left tertiary aura
+        val center3 = Offset(
+            x = w * (0.24f + 0.18f * drift2),
+            y = h * (0.86f - 0.08f * drift1)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    tertiaryColor.copy(alpha = (0.11f * intensity).coerceAtMost(0.24f)),
+                    tertiaryColor.copy(alpha = (0.03f * intensity).coerceAtMost(0.08f)),
                     Color.Transparent
                 ),
                 center = center3,
-                radius = w * 0.88f
+                radius = w * 0.78f
             ),
-            radius = w * 0.88f,
+            radius = w * 0.78f,
             center = center3
         )
     }
 }
 
 /**
- * Reusable Liquid Glass container with layered translucent fills, top-edge specular gradient sheen,
- * prismatic glass rim border, and optional GPU AGSL optical edge refraction (Android 13+).
+ * Clean high-contrast dark surface for content cards, tiles, and list rows.
+ * Never self-distorts foreground text or album artwork; floating chrome uses [liquidBackdropGlass].
  */
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(22.dp),
+    shape: Shape = RoundedCornerShape(20.dp),
     containerColor: Color = GlassFillLight,
     borderColor: Color = GlassBorderSubtle,
     highlightTop: Boolean = true,
-    applyLiquidRefraction: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable () -> Unit
 ) {
-    val liquidEnabled = LocalLiquidGlassEnabled.current
     val brush = if (highlightTop) {
         Brush.verticalGradient(
             colors = listOf(
-                GlassSpecularTop.copy(
-                    alpha = (containerColor.alpha * if (liquidEnabled) 1.75f else 1.45f).coerceIn(0.11f, 0.34f)
-                ),
+                containerColor.copy(alpha = (containerColor.alpha + 0.06f).coerceAtMost(0.95f)),
                 containerColor,
-                containerColor.copy(alpha = (containerColor.alpha * 0.76f).coerceAtLeast(0.06f))
+                containerColor.copy(alpha = (containerColor.alpha * 0.90f).coerceAtLeast(0.10f))
             )
         )
     } else {
         Brush.verticalGradient(listOf(containerColor, containerColor))
     }
 
-    val borderStroke = if (liquidEnabled) {
-        BorderStroke(
-            width = 1.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.42f),
-                    AuraCyan.copy(alpha = 0.32f),
-                    borderColor,
-                    AuraRose.copy(alpha = 0.24f)
-                )
-            )
-        )
-    } else {
-        BorderStroke(1.dp, borderColor)
-    }
-
     Box(
         modifier = modifier
-            .then(
-                if (applyLiquidRefraction) {
-                    Modifier.liquidGlassRefraction(enabled = true, strength = 0.85f)
-                } else {
-                    Modifier
-                }
-            )
             .clip(shape)
             .background(brush)
-            .border(borderStroke, shape)
+            .border(BorderStroke(0.85.dp, borderColor), shape)
             .padding(contentPadding)
     ) {
         content()
@@ -589,33 +562,39 @@ fun FrostedToastOverlay(
         exit = fadeOut(tween(220)) + slideOutVertically { -it / 2 },
         modifier = modifier
     ) {
-        Surface(
-            color = GlassFillDark,
-            shape = RoundedCornerShape(50),
-            border = BorderStroke(1.dp, GlassBorderBright),
+        val pillShape = RoundedCornerShape(50)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .liquidBackdropGlass(
+                    shape = pillShape,
+                    cornerRadius = 24.dp,
+                    blurRadius = 18.dp,
+                    refractionHeight = 10.dp,
+                    refractionAmount = 14.dp,
+                    surfaceTint = Color(0x8A0A0C12),
+                    fallbackColor = Color(0xE612141E),
+                    borderHighlightAlpha = 0.34f
+                )
+                .clip(pillShape)
                 .clickable(onClick = onDismiss)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
                 .testTag("frosted_toast")
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(AuraCyan)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = message.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = InkPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(AuraCyan)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = message.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = InkPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

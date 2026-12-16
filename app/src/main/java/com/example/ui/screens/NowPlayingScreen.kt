@@ -83,6 +83,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -133,10 +134,12 @@ import com.example.player.PlayerState
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.GlassSurface
-import com.example.ui.components.LocalLiquidGlassEnabled
+import com.example.ui.components.LocalLiquidBackdropState
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
-import com.example.ui.components.liquidArtworkDistortion
+import com.example.ui.components.liquidBackdropGlass
+import com.example.ui.components.liquidBackdropSource
+import com.example.ui.components.rememberLiquidBackdropState
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
@@ -192,6 +195,8 @@ fun NowPlayingScreen(
     val dragProgress = (dismissOffsetY.value / 720f).coerceIn(0f, 1f)
     val sheetCornerRadius = (dragProgress * 36f).dp
 
+    val playerBackdrop = rememberLiquidBackdropState()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -245,106 +250,135 @@ fun NowPlayingScreen(
                 }
             }
     ) {
-        AmbientGlowBackground(
-            palette = playerState.ambientPalette,
-            intensity = 1.35f
-        )
-
-        ChristmasSnowfallOverlay(
-            visible = snowfallEnabled,
-            flakeCount = 46,
-            modifier = Modifier.fillMaxSize()
-        )
-
-        Column(
+        // Dedicated Sibling Backdrop Source for Now Playing glass chrome
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .liquidBackdropSource(playerBackdrop)
         ) {
-            // Subtle swipe-down handle pill (works on all tabs)
-            Box(
+            AmbientGlowBackground(
+                palette = playerState.ambientPalette,
+                intensity = 1.35f
+            )
+
+            ChristmasSnowfallOverlay(
+                visible = snowfallEnabled,
+                flakeCount = 46,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        CompositionLocalProvider(LocalLiquidBackdropState provides playerBackdrop) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                scope.launch {
-                                    if (dismissOffsetY.value > 160f) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        dismissOffsetY.animateTo(900f, tween(190))
-                                        onCollapse()
-                                        dismissOffsetY.snapTo(0f)
-                                    } else {
-                                        dismissOffsetY.animateTo(
-                                            0f,
-                                            spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium)
-                                        )
-                                    }
-                                }
-                            },
-                            onDragCancel = {
-                                scope.launch { dismissOffsetY.animateTo(0f, spring()) }
-                            },
-                            onVerticalDrag = { _, dragAmount ->
-                                scope.launch {
-                                    dismissOffsetY.snapTo((dismissOffsetY.value + dragAmount).coerceAtLeast(0f))
-                                }
-                            }
-                        )
-                    }
-                    .padding(top = 2.dp, bottom = 8.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Subtle swipe-down handle pill (works on all tabs)
                 Box(
                     modifier = Modifier
-                        .width(40.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.28f))
-                )
-            }
-
-            // Top Bar: Collapse + Segmented Glass Tabs
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCollapse()
-                    },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("collapse_now_playing_button")
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    scope.launch {
+                                        if (dismissOffsetY.value > 160f) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            dismissOffsetY.animateTo(900f, tween(190))
+                                            onCollapse()
+                                            dismissOffsetY.snapTo(0f)
+                                        } else {
+                                            dismissOffsetY.animateTo(
+                                                0f,
+                                                spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium)
+                                            )
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch { dismissOffsetY.animateTo(0f, spring()) }
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    scope.launch {
+                                        dismissOffsetY.snapTo((dismissOffsetY.value + dragAmount).coerceAtLeast(0f))
+                                    }
+                                }
+                            )
+                        }
+                        .padding(top = 2.dp, bottom = 8.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Minimize player",
-                        tint = InkPrimary,
-                        modifier = Modifier.size(30.dp)
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.28f))
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
-
-                GlassSurface(
-                    shape = RoundedCornerShape(50),
-                    containerColor = GlassFillDark,
-                    borderColor = GlassBorderSubtle,
-                    contentPadding = PaddingValues(4.dp),
-                    modifier = Modifier.weight(1f)
+                // Top Bar: Liquid Glass Circular Collapse + Segmented Glass Tabs + Circular Add-to-Playlist
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .liquidBackdropGlass(
+                                shape = CircleShape,
+                                cornerRadius = 23.dp,
+                                blurRadius = 18.dp,
+                                refractionHeight = 12.dp,
+                                refractionAmount = 16.dp,
+                                surfaceTint = Color(0x64090B12),
+                                fallbackColor = Color(0xDF12141E),
+                                borderHighlightAlpha = 0.38f
+                            )
+                            .clip(CircleShape)
+                            .tactilePressScale(
+                                pressedScale = 0.90f,
+                                enableHaptic = true,
+                                onClick = onCollapse
+                            )
+                            .testTag("collapse_now_playing_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Minimize player",
+                            tint = InkPrimary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+
+                    val segShape = RoundedCornerShape(50)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .liquidBackdropGlass(
+                                shape = segShape,
+                                cornerRadius = 24.dp,
+                                blurRadius = 20.dp,
+                                refractionHeight = 12.dp,
+                                refractionAmount = 16.dp,
+                                surfaceTint = Color(0x68090B12),
+                                fallbackColor = Color(0xDF12141E),
+                                borderHighlightAlpha = 0.38f
+                            )
+                            .clip(segShape)
+                            .padding(4.dp)
+                    ) {
                         PlayerTab.entries.forEach { tab ->
                             val selected = activeTab == tab
                             val tabBg by animateColorAsState(
-                                targetValue = if (selected) accent.copy(alpha = 0.48f) else Color.Transparent,
+                                targetValue = if (selected) accent.copy(alpha = 0.44f) else Color.Transparent,
                                 animationSpec = tween(220),
                                 label = "player_tab_bg"
                             )
@@ -376,25 +410,39 @@ fun NowPlayingScreen(
                             }
                         }
                     }
+
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .liquidBackdropGlass(
+                                shape = CircleShape,
+                                cornerRadius = 23.dp,
+                                blurRadius = 18.dp,
+                                refractionHeight = 12.dp,
+                                refractionAmount = 16.dp,
+                                surfaceTint = Color(0x64090B12),
+                                fallbackColor = Color(0xDF12141E),
+                                borderHighlightAlpha = 0.38f
+                            )
+                            .clip(CircleShape)
+                            .tactilePressScale(
+                                pressedScale = 0.90f,
+                                enableHaptic = true,
+                                onClick = onOpenAddToPlaylist
+                            )
+                            .testTag("now_playing_add_playlist_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlaylistAdd,
+                            contentDescription = "Add to playlist",
+                            tint = InkPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
-
-                IconButton(
-                    onClick = onOpenAddToPlaylist,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("now_playing_add_playlist_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlaylistAdd,
-                        contentDescription = "Add to playlist",
-                        tint = InkPrimary
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
             Box(
                 modifier = Modifier
@@ -463,6 +511,7 @@ fun NowPlayingScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -493,7 +542,6 @@ private fun MainPlayerTabContent(
     val artworkDragX = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val liquidEnabled = LocalLiquidGlassEnabled.current
 
     val durationMs = playerState.durationMs.coerceAtLeast(1L)
     val displayedPosMs = if (isDraggingSlider) sliderDragMs.toLong() else playerState.positionMs.coerceIn(0L, durationMs)
@@ -634,62 +682,38 @@ private fun MainPlayerTabContent(
                         )
                         .clip(RoundedCornerShape(28.dp))
                 ) {
+                    // Crisp, razor-sharp album artwork (no self-distortion), framed with subtle specular rim
                     TrackArtwork(
                         track = animatedTrack,
                         size = 300.dp,
                         cornerRadius = 28.dp,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .liquidArtworkDistortion(
-                                enabled = true,
-                                audioBass = liveBass,
-                                dragFraction = artworkDragX.value / 360f
-                            )
+                        modifier = Modifier.fillMaxSize()
                     )
-
-                    // Curved Liquid Glass lens gloss & prism rim sheen (visible on all Android versions)
-                    if (liquidEnabled) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            drawRect(
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.24f + liveBass * 0.08f),
-                                        Color.White.copy(alpha = 0.05f),
-                                        Color.Transparent,
-                                        AuraCyan.copy(alpha = 0.14f)
-                                    ),
-                                    start = Offset(0f, 0f),
-                                    end = Offset(size.width, size.height)
-                                )
-                            )
-                            drawRoundRect(
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.55f),
-                                        AuraCyan.copy(alpha = 0.36f),
-                                        Color.Transparent,
-                                        AuraRose.copy(alpha = 0.34f)
-                                    )
-                                ),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(28.dp.toPx()),
-                                style = Stroke(width = 1.6.dp.toPx())
-                            )
-                        }
-                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Liquid Glass Control Panel
-        GlassSurface(
-            shape = RoundedCornerShape(28.dp),
-            containerColor = GlassFillDark,
-            borderColor = GlassBorderBright,
-            applyLiquidRefraction = true,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-            modifier = Modifier.fillMaxWidth()
+        // True Liquid Glass Control Panel (refracts atmospheric backdrop + snowflakes behind controls)
+        val panelShape = RoundedCornerShape(28.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidBackdropGlass(
+                    shape = panelShape,
+                    cornerRadius = 28.dp,
+                    blurRadius = 22.dp,
+                    refractionHeight = 16.dp,
+                    refractionAmount = 22.dp,
+                    chromaticAberration = true,
+                    surfaceTint = Color(0x6E090B12),
+                    fallbackColor = Color(0xE611131C),
+                    borderHighlightAlpha = 0.42f,
+                    accentBorderTint = accent
+                )
+                .clip(panelShape)
+                .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Title, Artist, Source Badge & Like Button

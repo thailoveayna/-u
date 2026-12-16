@@ -24,16 +24,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +67,7 @@ import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.FrostedToastOverlay
 import com.example.ui.components.GlassNavigationRail
+import com.example.ui.components.LocalLiquidBackdropState
 import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.LocationPermissionPromptModal
 import com.example.ui.components.MainNavTab
@@ -70,6 +75,9 @@ import com.example.ui.components.PlaybackSpeedModal
 import com.example.ui.components.RegionPickerModal
 import com.example.ui.components.ServerSettingsModal
 import com.example.ui.components.SleepTimerModal
+import com.example.ui.components.liquidBackdropSource
+import com.example.ui.components.rememberLiquidBackdropState
+import com.example.ui.screens.FloatingHomeTopBar
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingScreen
@@ -200,154 +208,190 @@ private fun AuraMusicAppShell(
     }
 
     val accentColor = playerState.ambientPalette.primary
+    val shellBackdrop = rememberLiquidBackdropState()
+    val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val homeTopContentPadding = statusBarTopPadding + 70.dp
 
-    CompositionLocalProvider(LocalLiquidGlassEnabled provides visualEffects.liquidGlassEnabled) {
+    CompositionLocalProvider(
+        LocalLiquidGlassEnabled provides visualEffects.liquidGlassEnabled,
+        LocalLiquidBackdropState provides shellBackdrop
+    ) {
         AuraMusicTheme(accentColor = accentColor) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isExpandedScreen = maxWidth >= 840.dp
                 val hasActiveTrack = playerState.currentTrack != null
                 val bottomContentPadding = if (isExpandedScreen) {
-                    if (hasActiveTrack) 124.dp else 32.dp
+                    if (hasActiveTrack) 128.dp else 36.dp
                 } else {
-                    if (hasActiveTrack) 186.dp else 108.dp
+                    if (hasActiveTrack) 198.dp else 112.dp
                 }
 
-                AmbientGlowBackground(
-                    palette = playerState.ambientPalette,
-                    intensity = 1.0f
+                val shellDepthScale by animateFloatAsState(
+                    targetValue = if (nowPlayingExpanded && hasActiveTrack) 0.94f else 1.0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "shell_depth_scale"
+                )
+                val shellDepthAlpha by animateFloatAsState(
+                    targetValue = if (nowPlayingExpanded && hasActiveTrack) 0.55f else 1.0f,
+                    animationSpec = tween(260),
+                    label = "shell_depth_alpha"
                 )
 
-                ChristmasSnowfallOverlay(
-                    visible = visualEffects.snowfallEnabled && !nowPlayingExpanded,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-            val shellDepthScale by animateFloatAsState(
-                targetValue = if (nowPlayingExpanded && hasActiveTrack) 0.94f else 1.0f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                ),
-                label = "shell_depth_scale"
-            )
-            val shellDepthAlpha by animateFloatAsState(
-                targetValue = if (nowPlayingExpanded && hasActiveTrack) 0.55f else 1.0f,
-                animationSpec = tween(260),
-                label = "shell_depth_alpha"
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = shellDepthScale
-                        scaleY = shellDepthScale
-                        alpha = shellDepthAlpha
-                    }
-            ) {
-                if (isExpandedScreen) {
-                    GlassNavigationRail(
-                        selectedTab = selectedTab,
-                        accentColor = accentColor,
-                        onSelectTab = navigateToTab
-                    )
-                }
-
+                // LAYER A: Backdrop Source (dark ambient canvas + snowfall + full-bleed scrollable pages)
+                // Recorded into GraphicsLayer for sibling Liquid Glass chrome — zero render-feedback loops.
                 Box(
                     modifier = Modifier
-                        .weight(1f)
                         .fillMaxSize()
-                        .statusBarsPadding()
+                        .graphicsLayer {
+                            scaleX = shellDepthScale
+                            scaleY = shellDepthScale
+                            alpha = shellDepthAlpha
+                        }
+                        .liquidBackdropSource(shellBackdrop)
                 ) {
-                    HorizontalPager(
-                        state = pagerState,
-                        beyondViewportPageCount = 1,
+                    AmbientGlowBackground(
+                        palette = playerState.ambientPalette,
+                        intensity = 0.85f
+                    )
+
+                    ChristmasSnowfallOverlay(
+                        visible = visualEffects.snowfallEnabled && !nowPlayingExpanded,
                         modifier = Modifier.fillMaxSize()
-                    ) { page ->
-                        val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                            .coerceIn(-1f, 1f)
-                        val pageAlpha = 1f - (abs(pageOffset) * 0.22f)
-                        val pageScale = 1f - (abs(pageOffset) * 0.03f)
+                    )
+
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (isExpandedScreen) {
+                            GlassNavigationRail(
+                                selectedTab = selectedTab,
+                                accentColor = accentColor,
+                                onSelectTab = navigateToTab
+                            )
+                        }
 
                         Box(
                             modifier = Modifier
+                                .weight(1f)
                                 .fillMaxSize()
-                                .graphicsLayer {
-                                    alpha = pageAlpha
-                                    scaleX = pageScale
-                                    scaleY = pageScale
-                                }
                         ) {
-                            when (MainNavTab.entries[page]) {
-                                MainNavTab.HOME -> HomeScreen(
-                                    homeState = homeState,
-                                    activeRegion = activeRegion,
-                                    currentTrackId = playerState.currentTrack?.id,
-                                    likedTrackIds = likedTrackIds,
-                                    accentColor = accentColor,
-                                    bottomContentPadding = bottomContentPadding,
-                                    onSelectMood = viewModel::selectMood,
-                                    onRefresh = viewModel::refreshHomeFeed,
-                                    onOpenRegionPicker = { showRegionModal = true },
-                                    onOpenSettings = { showSettingsModal = true },
-                                    onImportLocalAudio = openLocalAudioPicker,
-                                    onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
-                                    onToggleLike = viewModel::toggleLike,
-                                    onAddToQueue = viewModel::addToQueue,
-                                    onAddToPlaylist = { trackForPlaylistModal = it }
-                                )
+                            HorizontalPager(
+                                state = pagerState,
+                                beyondViewportPageCount = 1,
+                                modifier = Modifier.fillMaxSize()
+                            ) { page ->
+                                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                                    .coerceIn(-1f, 1f)
+                                val pageAlpha = 1f - (abs(pageOffset) * 0.18f)
+                                val pageScale = 1f - (abs(pageOffset) * 0.025f)
 
-                                MainNavTab.SEARCH -> SearchScreen(
-                                    searchState = searchState,
-                                    history = searchHistory,
-                                    currentTrackId = playerState.currentTrack?.id,
-                                    likedTrackIds = likedTrackIds,
-                                    accentColor = accentColor,
-                                    bottomContentPadding = bottomContentPadding,
-                                    onQueryChange = viewModel::updateSearchQuery,
-                                    onSubmitSearch = viewModel::submitSearch,
-                                    onDeleteHistory = viewModel::deleteSearchHistoryEntry,
-                                    onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
-                                    onToggleLike = viewModel::toggleLike,
-                                    onAddToQueue = viewModel::addToQueue,
-                                    onAddToPlaylist = { trackForPlaylistModal = it }
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            alpha = pageAlpha
+                                            scaleX = pageScale
+                                            scaleY = pageScale
+                                        }
+                                ) {
+                                    when (MainNavTab.entries[page]) {
+                                        MainNavTab.HOME -> HomeScreen(
+                                            homeState = homeState,
+                                            activeRegion = activeRegion,
+                                            currentTrackId = playerState.currentTrack?.id,
+                                            likedTrackIds = likedTrackIds,
+                                            accentColor = accentColor,
+                                            topContentPadding = homeTopContentPadding,
+                                            bottomContentPadding = bottomContentPadding,
+                                            onRefresh = viewModel::refreshHomeFeed,
+                                            onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                            onToggleLike = viewModel::toggleLike,
+                                            onAddToQueue = viewModel::addToQueue,
+                                            onAddToPlaylist = { trackForPlaylistModal = it }
+                                        )
 
-                                MainNavTab.LIBRARY -> LibraryScreen(
-                                    likedSongs = likedSongs,
-                                    playlists = playlists,
-                                    localTracks = localTracks,
-                                    currentTrackId = playerState.currentTrack?.id,
-                                    likedTrackIds = likedTrackIds,
-                                    accentColor = accentColor,
-                                    bottomContentPadding = bottomContentPadding,
-                                    onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
-                                    onToggleLike = viewModel::toggleLike,
-                                    onAddToQueue = viewModel::addToQueue,
-                                    onAddToPlaylist = { trackForPlaylistModal = it },
-                                    onCreatePlaylist = { name, desc -> viewModel.createPlaylist(name, desc) },
-                                    onRenamePlaylist = viewModel::renamePlaylist,
-                                    onDeletePlaylist = viewModel::deletePlaylist,
-                                    onRemoveFromPlaylist = viewModel::toggleTrackInPlaylist,
-                                    onImportLocalAudio = openLocalAudioPicker
-                                )
+                                        MainNavTab.LIBRARY -> LibraryScreen(
+                                            likedSongs = likedSongs,
+                                            playlists = playlists,
+                                            localTracks = localTracks,
+                                            currentTrackId = playerState.currentTrack?.id,
+                                            likedTrackIds = likedTrackIds,
+                                            accentColor = accentColor,
+                                            bottomContentPadding = bottomContentPadding,
+                                            onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                            onToggleLike = viewModel::toggleLike,
+                                            onAddToQueue = viewModel::addToQueue,
+                                            onAddToPlaylist = { trackForPlaylistModal = it },
+                                            onCreatePlaylist = { name, desc -> viewModel.createPlaylist(name, desc) },
+                                            onRenamePlaylist = viewModel::renamePlaylist,
+                                            onDeletePlaylist = viewModel::deletePlaylist,
+                                            onRemoveFromPlaylist = viewModel::toggleTrackInPlaylist,
+                                            onImportLocalAudio = openLocalAudioPicker,
+                                            modifier = Modifier.statusBarsPadding()
+                                        )
+
+                                        MainNavTab.SEARCH -> SearchScreen(
+                                            searchState = searchState,
+                                            history = searchHistory,
+                                            currentTrackId = playerState.currentTrack?.id,
+                                            likedTrackIds = likedTrackIds,
+                                            accentColor = accentColor,
+                                            bottomContentPadding = bottomContentPadding,
+                                            onQueryChange = viewModel::updateSearchQuery,
+                                            onSubmitSearch = viewModel::submitSearch,
+                                            onDeleteHistory = viewModel::deleteSearchHistoryEntry,
+                                            onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                            onToggleLike = viewModel::toggleLike,
+                                            onAddToQueue = viewModel::addToQueue,
+                                            onAddToPlaylist = { trackForPlaylistModal = it },
+                                            modifier = Modifier.statusBarsPadding()
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                }
 
-                    // Bottom Dock: Floating Mini-Player hovering above Floating Bottom Navigation Bar
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                // LAYER B: Sibling Floating Liquid Glass Top Bar (Home)
+                AnimatedVisibility(
+                    visible = selectedTab == MainNavTab.HOME && !nowPlayingExpanded,
+                    enter = fadeIn(tween(200)),
+                    exit = fadeOut(tween(160)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(start = if (isExpandedScreen) 104.dp else 0.dp)
+                ) {
+                    FloatingHomeTopBar(
+                        selectedMood = homeState.selectedMood,
+                        activeRegion = activeRegion,
+                        onSelectMood = viewModel::selectMood,
+                        onOpenRegionPicker = { showRegionModal = true },
+                        onImportLocalAudio = openLocalAudioPicker,
+                        onOpenSettings = { showSettingsModal = true }
+                    )
+                }
+
+                // LAYER B: Sibling Floating Liquid Glass Bottom Stack (Mini-Player + SimpMusic 2-Tab Dock & Search FAB)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(start = if (isExpandedScreen) 104.dp else 0.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    AnimatedVisibility(
+                        visible = hasActiveTrack && !nowPlayingExpanded,
+                        enter = fadeIn(tween(220)) + slideInVertically(
+                            animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
+                        ) { it / 2 },
+                        exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 }
                     ) {
-                        AnimatedVisibility(
-                            visible = hasActiveTrack && !nowPlayingExpanded,
-                            enter = fadeIn(tween(220)) + slideInVertically(
-                                animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
-                            ) { it / 2 },
-                            exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             FloatingMiniPlayer(
                                 playerState = playerState,
@@ -359,71 +403,76 @@ private fun AuraMusicAppShell(
                                 onSkipPrevious = viewModel::skipPrevious,
                                 modifier = Modifier
                                     .padding(horizontal = 16.dp)
-                                    .then(if (isExpandedScreen) Modifier.navigationBarsPadding().padding(bottom = 14.dp) else Modifier)
+                                    .then(
+                                        if (isExpandedScreen) Modifier.navigationBarsPadding().padding(bottom = 14.dp)
+                                        else Modifier
+                                    )
                             )
-                        }
-
-                        if (!isExpandedScreen) {
-                            FloatingBottomNavBar(
-                                selectedTab = selectedTab,
-                                accentColor = accentColor,
-                                onSelectTab = navigateToTab
-                            )
+                            if (!isExpandedScreen) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
                         }
                     }
+
+                    if (!isExpandedScreen && !nowPlayingExpanded) {
+                        FloatingBottomNavBar(
+                            selectedTab = selectedTab,
+                            accentColor = accentColor,
+                            onSelectTab = navigateToTab
+                        )
+                    }
                 }
-            }
 
-            // Full-Screen Now Playing Sheet Overlay
-            AnimatedVisibility(
-                visible = nowPlayingExpanded && hasActiveTrack,
-                enter = slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 340f)
-                ) { it } + fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(260)),
-                exit = slideOutVertically(
-                    animationSpec = spring(dampingRatio = 0.94f, stiffness = 420f)
-                ) { it } + fadeOut(tween(200)) + scaleOut(targetScale = 0.96f, animationSpec = tween(200))
-            ) {
-                NowPlayingScreen(
-                    playerState = playerState,
-                    lyricsState = lyricsState,
-                    audioSpectrum = audioSpectrum,
-                    audioOutputDevice = audioOutputDevice,
-                    snowfallEnabled = visualEffects.snowfallEnabled,
-                    isLiked = playerState.currentTrack?.id in likedTrackIds,
-                    onCollapse = { nowPlayingExpanded = false },
-                    onTogglePlayPause = viewModel::togglePlayPause,
-                    onSkipNext = viewModel::skipNext,
-                    onSkipPrevious = viewModel::skipPrevious,
-                    onSeekTo = viewModel::seekTo,
-                    onToggleShuffle = viewModel::toggleShuffle,
-                    onCycleRepeat = viewModel::cycleRepeatMode,
-                    onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
-                    onOpenAudioOutput = { viewModel.openAudioOutputSwitcher(context) },
-                    onOpenAddToPlaylist = { trackForPlaylistModal = playerState.currentTrack },
-                    onOpenSleepTimer = { showSleepTimerModal = true },
-                    onOpenPlaybackSpeed = { showSpeedModal = true },
-                    onJumpToQueueIndex = viewModel::jumpToQueueIndex,
-                    onMoveQueueItem = viewModel::moveQueueItem,
-                    onRemoveQueueItem = viewModel::removeFromQueue,
-                    onClearUpcomingQueue = viewModel::clearUpcomingQueue,
-                    onRetryLyrics = viewModel::retryLyrics
-                )
-            }
-
-            // Frosted Glass Toast Overlay
-            FrostedToastOverlay(
-                message = toastMessage,
-                onDismiss = viewModel::dismissToast,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(
-                        top = if (nowPlayingExpanded) 76.dp else 12.dp,
-                        start = 20.dp,
-                        end = 20.dp
+                // LAYER C: Full-Screen Now Playing Sheet Overlay
+                AnimatedVisibility(
+                    visible = nowPlayingExpanded && hasActiveTrack,
+                    enter = slideInVertically(
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 340f)
+                    ) { it } + fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(260)),
+                    exit = slideOutVertically(
+                        animationSpec = spring(dampingRatio = 0.94f, stiffness = 420f)
+                    ) { it } + fadeOut(tween(200)) + scaleOut(targetScale = 0.96f, animationSpec = tween(200))
+                ) {
+                    NowPlayingScreen(
+                        playerState = playerState,
+                        lyricsState = lyricsState,
+                        audioSpectrum = audioSpectrum,
+                        audioOutputDevice = audioOutputDevice,
+                        snowfallEnabled = visualEffects.snowfallEnabled,
+                        isLiked = playerState.currentTrack?.id in likedTrackIds,
+                        onCollapse = { nowPlayingExpanded = false },
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                        onSkipNext = viewModel::skipNext,
+                        onSkipPrevious = viewModel::skipPrevious,
+                        onSeekTo = viewModel::seekTo,
+                        onToggleShuffle = viewModel::toggleShuffle,
+                        onCycleRepeat = viewModel::cycleRepeatMode,
+                        onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
+                        onOpenAudioOutput = { viewModel.openAudioOutputSwitcher(context) },
+                        onOpenAddToPlaylist = { trackForPlaylistModal = playerState.currentTrack },
+                        onOpenSleepTimer = { showSleepTimerModal = true },
+                        onOpenPlaybackSpeed = { showSpeedModal = true },
+                        onJumpToQueueIndex = viewModel::jumpToQueueIndex,
+                        onMoveQueueItem = viewModel::moveQueueItem,
+                        onRemoveQueueItem = viewModel::removeFromQueue,
+                        onClearUpcomingQueue = viewModel::clearUpcomingQueue,
+                        onRetryLyrics = viewModel::retryLyrics
                     )
-            )
+                }
+
+                // Frosted Liquid Glass Toast Overlay — positioned cleanly below the floating top bar
+                FrostedToastOverlay(
+                    message = toastMessage,
+                    onDismiss = viewModel::dismissToast,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(
+                            top = if (nowPlayingExpanded) 78.dp else 68.dp,
+                            start = 20.dp,
+                            end = 20.dp
+                        )
+                )
 
             // Frosted Glass Modals
             if (showSleepTimerModal) {
