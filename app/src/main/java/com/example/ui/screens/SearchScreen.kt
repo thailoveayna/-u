@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -46,6 +46,8 @@ import com.example.model.Track
 import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
+import com.example.ui.components.appleSlidePopIn
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.GlassBorderBright
 import com.example.ui.theme.GlassBorderSubtle
 import com.example.ui.theme.GlassFillLight
@@ -276,16 +278,18 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        suggestions.forEach { term ->
+                        suggestions.forEachIndexed { idx, term ->
                             GlassSurface(
                                 shape = RoundedCornerShape(50),
                                 containerColor = accentColor.copy(alpha = 0.16f),
                                 borderColor = accentColor.copy(alpha = 0.40f),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                                modifier = Modifier.clickable {
-                                    keyboardController?.hide()
-                                    onSubmitSearch(term)
-                                }
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .appleSlidePopIn(index = idx, key = "suggest_$term")
+                                    .tactilePressScale(pressedScale = 0.94f, enableHaptic = true) {
+                                        keyboardController?.hide()
+                                        onSubmitSearch(term)
+                                    }
                             ) {
                                 Text(
                                     text = term,
@@ -315,7 +319,7 @@ fun SearchScreen(
                     }
                 }
             } else {
-                items(searchState.results, key = { "search_${it.id}" }) { track ->
+                itemsIndexed(searchState.results, key = { _, it -> "search_${it.id}" }) { idx, track ->
                     GlassTrackRow(
                         track = track,
                         isPlayingNow = track.id == currentTrackId,
@@ -324,7 +328,10 @@ fun SearchScreen(
                         onClick = { onPlayTrack(track, searchState.results) },
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) }
+                        onAddToPlaylist = { onAddToPlaylist(track) },
+                        modifier = Modifier
+                            .animateItem()
+                            .appleSlidePopIn(index = idx, key = "sr_${searchState.query}_${track.id}")
                     )
                 }
             }

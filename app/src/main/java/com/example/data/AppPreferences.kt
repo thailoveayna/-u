@@ -131,6 +131,30 @@ class AppPreferences(context: Context) {
         }
     }
 
+    var githubUpdateRepo: String
+        get() = prefs.getString(KEY_GITHUB_UPDATE_REPO, "")?.trim().orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_GITHUB_UPDATE_REPO, value.trim()).apply()
+        }
+
+    var autoCheckUpdates: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, value).apply()
+        }
+
+    var skippedUpdateSignature: String
+        get() = prefs.getString(KEY_SKIPPED_UPDATE_SIGNATURE, "")?.trim().orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_SKIPPED_UPDATE_SIGNATURE, value.trim()).apply()
+        }
+
+    var lastUpdateCheckTimeMs: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "aura_app_prefs"
         private const val KEY_FIRST_LAUNCH_DONE = "has_completed_first_launch"
@@ -141,5 +165,9 @@ class AppPreferences(context: Context) {
         private const val KEY_FADE_DURATION_MS = "fade_duration_ms"
         private const val KEY_REGION_CODE = "selected_region_code"
         private const val KEY_HOME_CACHE_PREFIX = "home_feed_cache_"
+        private const val KEY_GITHUB_UPDATE_REPO = "github_update_repo"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_SKIPPED_UPDATE_SIGNATURE = "skipped_update_signature"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
     }
 }

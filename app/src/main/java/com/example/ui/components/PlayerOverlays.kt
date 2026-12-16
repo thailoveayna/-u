@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -18,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,9 +27,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -85,6 +90,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -130,6 +136,9 @@ fun FloatingMiniPlayer(
     playerState: PlayerState,
     isLiked: Boolean,
     onExpand: () -> Unit,
+    onDragExpandStart: () -> Unit = {},
+    onDragExpandDelta: (Float) -> Unit = {},
+    onDragExpandEnd: (Float) -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onToggleLike: () -> Unit,
     onSkipNext: () -> Unit,
@@ -155,7 +164,6 @@ fun FloatingMiniPlayer(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val dragOffsetX = remember { Animatable(0f) }
-    val dragOffsetY = remember { Animatable(0f) }
     val miniShape = RoundedCornerShape(24.dp)
 
     Box(
@@ -164,12 +172,8 @@ fun FloatingMiniPlayer(
             .widthIn(max = 560.dp)
             .graphicsLayer {
                 translationX = dragOffsetX.value
-                translationY = dragOffsetY.value
                 val horizontalFraction = (abs(dragOffsetX.value) / 220f).coerceIn(0f, 0.35f)
                 alpha = 1f - horizontalFraction
-                val liftScale = 1f + (-dragOffsetY.value / 1400f).coerceIn(0f, 0.04f)
-                scaleX = liftScale
-                scaleY = liftScale
             }
             .liquidBackdropGlass(
                 shape = miniShape,
@@ -185,70 +189,68 @@ fun FloatingMiniPlayer(
             )
             .clip(miniShape)
             .pointerInput(track.id) {
+                val velocityTracker = VelocityTracker()
+                var dragAxis = 0 // 0 = undecided, 1 = horizontal skip, 2 = vertical sheet expand
                 detectDragGestures(
+                    onDragStart = {
+                        velocityTracker.resetTracking()
+                        dragAxis = 0
+                    },
                     onDragEnd = {
-                        val dx = dragOffsetX.value
-                        val dy = dragOffsetY.value
-                        scope.launch {
-                            when {
-                                dy < -55f && abs(dy) > abs(dx) -> {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    dragOffsetY.snapTo(0f)
-                                    dragOffsetX.snapTo(0f)
-                                    onExpand()
-                                }
-                                dx < -85f -> {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSkipNext()
-                                    dragOffsetX.animateTo(
-                                        0f,
-                                        spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
-                                    )
-                                }
-                                dx > 85f -> {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSkipPrevious()
-                                    dragOffsetX.animateTo(
-                                        0f,
-                                        spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
-                                    )
-                                }
-                                else -> {
-                                    launch {
-                                        dragOffsetX.animateTo(
-                                            0f,
-                                            spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
-                                        )
+                        if (dragAxis == 2) {
+                            val vy = velocityTracker.calculateVelocity().y
+                            onDragExpandEnd(vy)
+                        } else if (dragAxis == 1) {
+                            val dx = dragOffsetX.value
+                            scope.launch {
+                                when {
+                                    dx < -80f -> {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSkipNext()
+                                        dragOffsetX.animateTo(0f, AuraMotion.AppleSnappySpring)
                                     }
-                                    launch {
-                                        dragOffsetY.animateTo(
-                                            0f,
-                                            spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
-                                        )
+                                    dx > 80f -> {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSkipPrevious()
+                                        dragOffsetX.animateTo(0f, AuraMotion.AppleSnappySpring)
+                                    }
+                                    else -> {
+                                        dragOffsetX.animateTo(0f, AuraMotion.AppleSnappySpring)
                                     }
                                 }
                             }
                         }
+                        dragAxis = 0
                     },
                     onDragCancel = {
-                        scope.launch {
-                            launch { dragOffsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
-                            launch { dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+                        if (dragAxis == 2) {
+                            onDragExpandEnd(0f)
+                        } else {
+                            scope.launch { dragOffsetX.animateTo(0f, AuraMotion.AppleSnappySpring) }
                         }
+                        dragAxis = 0
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        scope.launch {
-                            if (abs(dragAmount.x) >= abs(dragAmount.y) && abs(dragOffsetY.value) < 12f) {
-                                dragOffsetX.snapTo((dragOffsetX.value + dragAmount.x).coerceIn(-180f, 180f))
-                            } else if (dragAmount.y < 0f || dragOffsetY.value < 0f) {
-                                dragOffsetY.snapTo((dragOffsetY.value + dragAmount.y).coerceIn(-110f, 0f))
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        if (dragAxis == 0) {
+                            if (abs(dragAmount.y) > abs(dragAmount.x) && dragAmount.y < -2f) {
+                                dragAxis = 2
+                                onDragExpandStart()
+                            } else if (abs(dragAmount.x) > 4f) {
+                                dragAxis = 1
                             }
+                        }
+                        when (dragAxis) {
+                            1 -> scope.launch {
+                                dragOffsetX.snapTo((dragOffsetX.value + dragAmount.x).coerceIn(-180f, 180f))
+                            }
+                            2 -> onDragExpandDelta(dragAmount.y)
                         }
                     }
                 )
             }
-            .tactilePressScale(pressedScale = 0.985f, onClick = onExpand)
+            .tactilePressScale(pressedScale = 0.975f, onClick = onExpand)
             .testTag("floating_mini_player")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -390,8 +392,8 @@ fun FloatingBottomNavBar(
         horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 2-Tab Liquid Glass Capsule Dock (Home | Library)
-        Row(
+        // 2-Tab Liquid Glass Capsule Dock (Home | Library) with fluid spring-sliding active pill
+        BoxWithConstraints(
             modifier = Modifier
                 .widthIn(min = 228.dp, max = 276.dp)
                 .weight(1f, fill = false)
@@ -408,68 +410,90 @@ fun FloatingBottomNavBar(
                     borderHighlightAlpha = 0.42f
                 )
                 .clip(dockShape)
-                .padding(horizontal = 6.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 6.dp, vertical = 5.dp)
         ) {
-            dockTabs.forEach { tab ->
-                val selected = tab == selectedTab
-                val pillBg by animateColorAsState(
-                    targetValue = if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
-                    animationSpec = tween(220),
-                    label = "dock_pill_bg"
-                )
-                val pillBorder by animateColorAsState(
-                    targetValue = if (selected) Color.White.copy(alpha = 0.24f) else Color.Transparent,
-                    animationSpec = tween(220),
-                    label = "dock_pill_border"
-                )
-                val contentTint by animateColorAsState(
-                    targetValue = if (selected) AuraCyan else Color.White.copy(alpha = 0.84f),
-                    animationSpec = tween(220),
-                    label = "dock_content_tint"
-                )
-                val iconScale by animateFloatAsState(
-                    targetValue = if (selected) 1.08f else 0.96f,
-                    animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                    label = "dock_icon_scale"
-                )
+            val slotWidth = maxWidth / 2f
+            val activeDockIdx = when (selectedTab) {
+                MainNavTab.HOME -> 0
+                MainNavTab.LIBRARY -> 1
+                MainNavTab.SEARCH -> -1
+            }
+            val indicatorOffsetX by animateDpAsState(
+                targetValue = if (activeDockIdx == 1) slotWidth else 0.dp,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                label = "dock_sliding_pill_x"
+            )
+            val indicatorAlpha by animateFloatAsState(
+                targetValue = if (activeDockIdx >= 0) 1f else 0f,
+                animationSpec = tween(200),
+                label = "dock_sliding_pill_alpha"
+            )
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+            // Smooth spring-gliding glass pill indicator behind Home | Library
+            if (indicatorAlpha > 0.01f) {
+                Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .offset(x = indicatorOffsetX)
+                        .width(slotWidth)
                         .fillMaxHeight()
+                        .graphicsLayer { alpha = indicatorAlpha }
                         .clip(RoundedCornerShape(28.dp))
-                        .background(pillBg)
-                        .border(0.85.dp, pillBorder, RoundedCornerShape(28.dp))
-                        .tactilePressScale(
-                            pressedScale = 0.93f,
-                            enableHaptic = true,
-                            onClick = { onSelectTab(tab) }
-                        )
-                        .testTag("nav_tab_${tab.name.lowercase()}")
-                ) {
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tab.label,
-                        tint = contentTint,
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .border(0.85.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(28.dp))
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                dockTabs.forEach { tab ->
+                    val selected = tab == selectedTab
+                    val contentTint by animateColorAsState(
+                        targetValue = if (selected) AuraCyan else Color.White.copy(alpha = 0.84f),
+                        animationSpec = tween(220),
+                        label = "dock_content_tint"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.12f else 0.96f,
+                        animationSpec = AuraMotion.AppleBouncyIconSpring,
+                        label = "dock_icon_scale"
+                    )
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .size(22.dp)
-                            .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                            }
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = contentTint,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1
-                    )
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(28.dp))
+                            .tactilePressScale(
+                                pressedScale = 0.92f,
+                                enableHaptic = true,
+                                onClick = { onSelectTab(tab) }
+                            )
+                            .testTag("nav_tab_${tab.name.lowercase()}")
+                    ) {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.label,
+                            tint = contentTint,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                }
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = contentTint,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -588,12 +612,15 @@ fun SleepTimerModal(
     onSelectMode: (SleepTimerMode) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF131524),
-        title = {
+    AuraSpringDialog(onDismiss = onDismiss, accentColor = accentColor) { animatedDismiss ->
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {
-                Text(stringResource(R.string.sleep_timer), color = InkPrimary)
+                Text(
+                    text = stringResource(R.string.sleep_timer),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = InkPrimary
+                )
                 if (remainingMs != null && currentMode != SleepTimerMode.OFF) {
                     Text(
                         text = "Pausing in ${formatDurationMs(remainingMs)}",
@@ -602,8 +629,6 @@ fun SleepTimerModal(
                     )
                 }
             }
-        },
-        text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SleepTimerMode.entries.forEach { mode ->
                     val selected = mode == currentMode
@@ -614,9 +639,9 @@ fun SleepTimerModal(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .tactilePressScale(pressedScale = 0.97f) {
                                 onSelectMode(mode)
-                                onDismiss()
+                                animatedDismiss()
                             }
                             .testTag("sleep_timer_option_${mode.name.lowercase()}")
                     ) {
@@ -633,13 +658,16 @@ fun SleepTimerModal(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = InkSecondary)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = animatedDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close", color = InkSecondary)
+                }
             }
         }
-    )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -651,11 +679,14 @@ fun PlaybackSpeedModal(
     onDismiss: () -> Unit
 ) {
     val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF131524),
-        title = { Text(stringResource(R.string.playback_speed), color = InkPrimary) },
-        text = {
+    AuraSpringDialog(onDismiss = onDismiss, accentColor = accentColor) { animatedDismiss ->
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(
+                text = stringResource(R.string.playback_speed),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = InkPrimary
+            )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -668,9 +699,9 @@ fun PlaybackSpeedModal(
                         borderColor = if (selected) accentColor else GlassBorderSubtle,
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
                         modifier = Modifier
-                            .clickable {
+                            .tactilePressScale(pressedScale = 0.93f) {
                                 onSelectSpeed(speed)
-                                onDismiss()
+                                animatedDismiss()
                             }
                             .testTag("speed_option_$speed")
                     ) {
@@ -683,13 +714,16 @@ fun PlaybackSpeedModal(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = InkSecondary)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = animatedDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close", color = InkSecondary)
+                }
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -703,12 +737,15 @@ fun AddToPlaylistModal(
 ) {
     var newPlaylistName by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF131524),
-        title = {
+    AuraSpringDialog(onDismiss = onDismiss, accentColor = accentColor) { animatedDismiss ->
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {
-                Text(stringResource(R.string.add_to_playlist), color = InkPrimary)
+                Text(
+                    text = stringResource(R.string.add_to_playlist),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = InkPrimary
+                )
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.bodySmall,
@@ -717,11 +754,11 @@ fun AddToPlaylistModal(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-        },
-        text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.verticalScroll(rememberScrollState())
+                modifier = Modifier
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -739,7 +776,7 @@ fun AddToPlaylistModal(
                             if (newPlaylistName.isNotBlank()) {
                                 onCreatePlaylistWithTrack(newPlaylistName, track)
                                 newPlaylistName = ""
-                                onDismiss()
+                                animatedDismiss()
                             }
                         },
                         modifier = Modifier
@@ -762,7 +799,7 @@ fun AddToPlaylistModal(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onToggleTrackInPlaylist(playlist, track) }
+                                .tactilePressScale(pressedScale = 0.97f) { onToggleTrackInPlaylist(playlist, track) }
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -781,13 +818,16 @@ fun AddToPlaylistModal(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done", color = AuraCyan)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = animatedDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Done", color = AuraCyan)
+                }
             }
         }
-    )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -797,26 +837,38 @@ fun ServerSettingsModal(
     visualEffects: VisualEffectsPrefs,
     activeRegion: MusicRegion,
     activeInstance: String?,
+    appUpdateState: com.example.viewmodel.AppUpdateUiState,
     accentColor: Color,
     onToggleSnowfall: (Boolean) -> Unit,
     onToggleLiquidGlass: (Boolean) -> Unit,
     onToggleFadeTransition: (Boolean) -> Unit,
     onSelectFadeDurationMs: (Int) -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onCheckUpdatesNow: (String) -> Unit,
+    onSaveGithubRepo: (String) -> Unit,
+    onOpenUpdateModal: () -> Unit,
     onOpenRegionPicker: () -> Unit,
     onSave: (String, AudioQuality) -> Unit,
     onDismiss: () -> Unit
 ) {
     var instanceUrl by remember(settings.customInstanceUrl) { mutableStateOf(settings.customInstanceUrl) }
     var selectedQuality by remember(settings.preferredQuality) { mutableStateOf(settings.preferredQuality) }
+    var githubRepoInput by remember(appUpdateState.githubRepo) { mutableStateOf(appUpdateState.githubRepo) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF131524),
-        title = { Text(stringResource(R.string.server_settings), color = InkPrimary) },
-        text = {
+    AuraSpringDialog(onDismiss = onDismiss, accentColor = accentColor) { animatedDismiss ->
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = stringResource(R.string.server_settings),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = InkPrimary
+            )
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.verticalScroll(rememberScrollState())
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
                 // Local Storage Status
                 GlassSurface(
@@ -1098,26 +1150,51 @@ fun ServerSettingsModal(
                     }
                 }
 
+                // App Updates via GitHub Releases
+                AppUpdatesSettingsSection(
+                    updateState = appUpdateState,
+                    repoInput = githubRepoInput,
+                    onRepoInputChange = { githubRepoInput = it },
+                    accentColor = accentColor,
+                    onToggleAutoCheck = onToggleAutoCheckUpdates,
+                    onCheckNow = { onCheckUpdatesNow(githubRepoInput) },
+                    onOpenUpdateModal = {
+                        onDismiss()
+                        onOpenUpdateModal()
+                    }
+                )
+
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSave(instanceUrl, selectedQuality)
-                    onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                modifier = Modifier.testTag("save_settings_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Save Settings")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = InkMuted)
+                TextButton(
+                    onClick = animatedDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel", color = InkMuted)
+                }
+                Button(
+                    onClick = {
+                        if (githubRepoInput.trim() != appUpdateState.githubRepo) {
+                            onSaveGithubRepo(githubRepoInput)
+                        }
+                        onSave(instanceUrl, selectedQuality)
+                        animatedDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("save_settings_button")
+                ) {
+                    Text("Save Settings")
+                }
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -1127,35 +1204,39 @@ fun LocationPermissionPromptModal(
     onChooseManually: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF131524),
-        icon = {
+    AuraSpringDialog(onDismiss = onDismiss, accentColor = accentColor) { animatedDismiss ->
+        Column(
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Icon(
                 imageVector = Icons.Default.LocationOn,
                 contentDescription = null,
                 tint = AuraCyan,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(38.dp)
             )
-        },
-        title = {
             Text(
                 text = stringResource(R.string.location_prompt_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
                 color = InkPrimary
             )
-        },
-        text = {
             Text(
                 text = stringResource(R.string.location_prompt_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = InkSecondary
             )
-        },
-        confirmButton = {
             Button(
-                onClick = onAllowLocation,
+                onClick = {
+                    animatedDismiss()
+                    onAllowLocation()
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                modifier = Modifier.testTag("allow_location_button")
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("allow_location_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.MyLocation,
@@ -1165,16 +1246,19 @@ fun LocationPermissionPromptModal(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(stringResource(R.string.allow_location_button))
             }
-        },
-        dismissButton = {
             TextButton(
-                onClick = onChooseManually,
-                modifier = Modifier.testTag("choose_region_manually_button")
+                onClick = {
+                    animatedDismiss()
+                    onChooseManually()
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("choose_region_manually_button")
             ) {
                 Text(stringResource(R.string.choose_region_manually), color = AuraCyan)
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -1186,23 +1270,26 @@ fun RegionPickerModal(
     onSelectRegion: (MusicRegion) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF131524),
-        title = {
+    AuraSpringDialog(onDismiss = onDismiss, accentColor = accentColor) { animatedDismiss ->
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {
-                Text(stringResource(R.string.region_section_title), color = InkPrimary)
+                Text(
+                    text = stringResource(R.string.region_section_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = InkPrimary
+                )
                 Text(
                     text = "Tailors YouTube & SoundCloud trending picks to your country",
                     style = MaterialTheme.typography.bodySmall,
                     color = InkSecondary
                 )
             }
-        },
-        text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.verticalScroll(rememberScrollState())
+                modifier = Modifier
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
                 GlassSurface(
                     shape = RoundedCornerShape(16.dp),
@@ -1211,7 +1298,9 @@ fun RegionPickerModal(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = !isDetecting) { onDetectViaLocation() }
+                        .tactilePressScale(pressedScale = 0.97f) {
+                            if (!isDetecting) onDetectViaLocation()
+                        }
                         .testTag("detect_region_location_button")
                 ) {
                     Row(
@@ -1264,9 +1353,9 @@ fun RegionPickerModal(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .tactilePressScale(pressedScale = 0.97f) {
                                 onSelectRegion(region)
-                                onDismiss()
+                                animatedDismiss()
                             }
                             .testTag("region_option_${region.code.lowercase()}")
                     ) {
@@ -1292,11 +1381,14 @@ fun RegionPickerModal(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = InkSecondary)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = animatedDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close", color = InkSecondary)
+                }
             }
         }
-    )
+    }
 }

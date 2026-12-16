@@ -6,7 +6,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.AppPreferences
+import com.example.data.AppUpdateCheckResult
+import com.example.data.AppUpdateInfo
+import com.example.data.AppUpdateService
 import com.example.data.DemoCatalog
 import com.example.data.LibraryRepository
 import com.example.data.LyricsService
@@ -65,11 +69,29 @@ data class SearchUiState(
     val activeInstance: String? = null
 )
 
+sealed class AppUpdateStatus {
+    data object Idle : AppUpdateStatus()
+    data object Checking : AppUpdateStatus()
+    data class UpToDate(val latestLabel: String? = null) : AppUpdateStatus()
+    data class Available(val info: AppUpdateInfo) : AppUpdateStatus()
+    data object NotConfigured : AppUpdateStatus()
+    data class Error(val message: String) : AppUpdateStatus()
+}
+
+data class AppUpdateUiState(
+    val currentVersionName: String = BuildConfig.VERSION_NAME,
+    val githubRepo: String = "",
+    val autoCheckEnabled: Boolean = true,
+    val status: AppUpdateStatus = AppUpdateStatus.Idle,
+    val showPromptDialog: Boolean = false
+)
+
 class AuraMusicViewModel(
     private val appContext: Context,
     private val libraryRepo: LibraryRepository,
     private val youtubeService: YouTubeMusicService = YouTubeMusicService(),
-    private val lyricsService: LyricsService = LyricsService()
+    private val lyricsService: LyricsService = LyricsService(),
+    private val appUpdateService: AppUpdateService = AppUpdateService()
 ) : ViewModel() {
 
     private val _toastMessage = MutableStateFlow<String?>(null)
@@ -114,6 +136,21 @@ class AuraMusicViewModel(
         !appPreferences.hasPromptedLocation && !RegionDetector.hasLocationPermission(appContext)
     )
     val showLocationPrompt: StateFlow<Boolean> = _showLocationPrompt.asStateFlow()
+
+    private val initialGithubRepo = appPreferences.githubUpdateRepo.ifBlank {
+        AppUpdateService.normalizeRepoSlug(BuildConfig.DEFAULT_GITHUB_REPO)
+    }
+
+    private val _appUpdateState = MutableStateFlow(
+        AppUpdateUiState(
+            currentVersionName = BuildConfig.VERSION_NAME,
+            githubRepo = initialGithubRepo,
+            autoCheckEnabled = appPreferences.autoCheckUpdates,
+            status = if (initialGithubRepo.isBlank()) AppUpdateStatus.NotConfigured else AppUpdateStatus.Idle
+        )
+    )
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+    private var updateCheckJob: Job? = null
 
     fun setSnowfallEnabled(enabled: Boolean) {
         appPreferences.setSnowfallEnabled(enabled)
@@ -257,6 +294,147 @@ class AuraMusicViewModel(
             detectRegionViaLocation()
         } else {
             loadHomeFeed(MoodCategory.ALL, _activeRegion.value, forceRefresh = false)
+        }
+
+        // Automatically check GitHub Releases for a newer build on launch without delaying startup
+        if (appPreferences.autoCheckUpdates && initialGithubRepo.isNotBlank()) {
+            viewModelScope.launch {
+                delay(1200L)
+                checkForAppUpdate(manual = false)
+            }
+        }
+    }
+
+    // --- App Updates (GitHub Releases) ---
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        appPreferences.autoCheckUpdates = enabled
+        _appUpdateState.update { it.copy(autoCheckEnabled = enabled) }
+    }
+
+    fun saveGithubUpdateRepo(rawRepo: String, checkNow: Boolean = false) {
+        val trimmed = rawRepo.trim()
+        if (trimmed.isEmpty()) {
+            appPreferences.githubUpdateRepo = ""
+            val fallback = AppUpdateService.normalizeRepoSlug(BuildConfig.DEFAULT_GITHUB_REPO)
+            _appUpdateState.update {
+                it.copy(
+                    githubRepo = fallback,
+                    status = if (fallback.isBlank()) AppUpdateStatus.NotConfigured else AppUpdateStatus.Idle
+                )
+            }
+            if (checkNow && fallback.isNotBlank()) {
+                checkForAppUpdate(manual = true)
+            }
+            return
+        }
+
+        val normalized = AppUpdateService.normalizeRepoSlug(trimmed)
+        if (normalized.isBlank()) {
+            showToast("Use format owner/repo or paste a GitHub repo link")
+            return
+        }
+        appPreferences.githubUpdateRepo = normalized
+        _appUpdateState.update { it.copy(githubRepo = normalized) }
+        if (checkNow) {
+            checkForAppUpdate(manual = true)
+        }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = true, repoOverride: String? = null) {
+        val targetRaw = repoOverride ?: _appUpdateState.value.githubRepo
+        val repoSlug = AppUpdateService.normalizeRepoSlug(targetRaw)
+
+        if (repoOverride != null && repoSlug.isNotBlank()) {
+            appPreferences.githubUpdateRepo = repoSlug
+            _appUpdateState.update { it.copy(githubRepo = repoSlug) }
+        }
+
+        if (repoSlug.isBlank()) {
+            _appUpdateState.update {
+                it.copy(status = AppUpdateStatus.NotConfigured, showPromptDialog = false)
+            }
+            if (manual) {
+                showToast("Enter your GitHub repository (owner/repo) in Settings first")
+            }
+            return
+        }
+
+        updateCheckJob?.cancel()
+        _appUpdateState.update { it.copy(status = AppUpdateStatus.Checking) }
+        updateCheckJob = viewModelScope.launch {
+            val result = appUpdateService.checkLatestRelease(
+                rawRepo = repoSlug,
+                currentVersionName = BuildConfig.VERSION_NAME,
+                currentBuildTimeMs = BuildConfig.BUILD_TIME_MS
+            )
+            appPreferences.lastUpdateCheckTimeMs = System.currentTimeMillis()
+            when (result) {
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    val skipped = appPreferences.skippedUpdateSignature == result.info.releaseSignature
+                    val shouldPrompt = manual || !skipped
+                    _appUpdateState.update {
+                        it.copy(
+                            status = AppUpdateStatus.Available(result.info),
+                            showPromptDialog = shouldPrompt
+                        )
+                    }
+                }
+                is AppUpdateCheckResult.UpToDate -> {
+                    _appUpdateState.update {
+                        it.copy(
+                            status = AppUpdateStatus.UpToDate(result.latestTag),
+                            showPromptDialog = false
+                        )
+                    }
+                    if (manual) {
+                        showToast("AuraMusic is up to date (v${BuildConfig.VERSION_NAME})")
+                    }
+                }
+                AppUpdateCheckResult.NotConfigured -> {
+                    _appUpdateState.update {
+                        it.copy(status = AppUpdateStatus.NotConfigured, showPromptDialog = false)
+                    }
+                }
+                is AppUpdateCheckResult.Error -> {
+                    _appUpdateState.update {
+                        it.copy(status = AppUpdateStatus.Error(result.message), showPromptDialog = false)
+                    }
+                    if (manual) {
+                        showToast("Update check failed: ${result.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_appUpdateState.value.status is AppUpdateStatus.Available) {
+            _appUpdateState.update { it.copy(showPromptDialog = true) }
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        _appUpdateState.update { it.copy(showPromptDialog = false) }
+    }
+
+    fun skipCurrentUpdateVersion() {
+        val info = (_appUpdateState.value.status as? AppUpdateStatus.Available)?.info ?: return
+        appPreferences.skippedUpdateSignature = info.releaseSignature
+        _appUpdateState.update { it.copy(showPromptDialog = false) }
+        showToast("Skipped this build — you can still update anytime in Settings")
+    }
+
+    fun launchUpdateDownload(uiContext: Context, openReleasePageOnly: Boolean = false) {
+        val info = (_appUpdateState.value.status as? AppUpdateStatus.Available)?.info ?: return
+        val targetUrl = if (openReleasePageOnly) info.releasePageUrl else info.primaryActionUrl
+        val launched = AppUpdateService.openUpdateLink(uiContext, targetUrl)
+        _appUpdateState.update { it.copy(showPromptDialog = false) }
+        if (launched) {
+            val label = if (openReleasePageOnly) "GitHub Releases" else (info.apkAssetName ?: info.versionLabel)
+            showToast("Opening $label…")
+        } else {
+            showToast("Could not open browser for update link")
         }
     }
 

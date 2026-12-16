@@ -19,7 +19,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -107,7 +109,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -115,6 +121,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -166,6 +173,9 @@ fun NowPlayingScreen(
     snowfallEnabled: Boolean,
     isLiked: Boolean,
     onCollapse: () -> Unit,
+    onSheetDragStart: () -> Unit = {},
+    onSheetDragDelta: (Float) -> Unit = {},
+    onSheetDragEnd: (Float) -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -194,66 +204,55 @@ fun NowPlayingScreen(
 
     val track = playerState.currentTrack ?: return
     val accent = playerState.ambientPalette.primary
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val dismissOffsetY = remember { Animatable(0f) }
-
-    val dragProgress = (dismissOffsetY.value / 720f).coerceIn(0f, 1f)
-    val sheetCornerRadius = (dragProgress * 36f).dp
     val playerBackdrop = rememberLiquidBackdropState()
+
+    // Tracks whether a nested downward overscroll is currently pulling the Apple Music sheet down
+    var nestedSheetPulling by remember { mutableStateOf(false) }
+
+    val sheetNestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && nestedSheetPulling) {
+                    // While already pulling the sheet, consume both down & up drag smoothly 1:1
+                    onSheetDragDelta(available.y)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                // When inner scroll (Player/Queue/Lyrics) is at top & user drags down, hand off to sheet
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    if (!nestedSheetPulling) {
+                        nestedSheetPulling = true
+                        onSheetDragStart()
+                    }
+                    onSheetDragDelta(available.y)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (nestedSheetPulling) {
+                    nestedSheetPulling = false
+                    onSheetDragEnd(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-                translationY = dismissOffsetY.value
-                val scale = 1f - (dragProgress * 0.08f)
-                scaleX = scale
-                scaleY = scale
-                alpha = 1f - (dragProgress * 0.28f)
-            }
-            .clip(RoundedCornerShape(topStart = sheetCornerRadius, topEnd = sheetCornerRadius))
-            .pointerInput(activeTab) {
-                if (activeTab == PlayerTab.PLAYER) {
-                    detectVerticalDragGestures(
-                        onDragEnd = {
-                            scope.launch {
-                                if (dismissOffsetY.value > 180f) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    dismissOffsetY.animateTo(
-                                        targetValue = 900f,
-                                        animationSpec = tween(durationMillis = 190)
-                                    )
-                                    onCollapse()
-                                    dismissOffsetY.snapTo(0f)
-                                } else {
-                                    dismissOffsetY.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioLowBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    )
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch {
-                                dismissOffsetY.animateTo(
-                                    0f,
-                                    spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
-                                )
-                            }
-                        },
-                        onVerticalDrag = { _, dragAmount ->
-                            scope.launch {
-                                val next = (dismissOffsetY.value + dragAmount).coerceAtLeast(0f)
-                                dismissOffsetY.snapTo(next)
-                            }
-                        }
-                    )
-                }
-            }
+            .nestedScroll(sheetNestedScrollConnection)
     ) {
         // Dedicated Sibling Backdrop Source for Now Playing Liquid Glass chrome
         Box(
@@ -298,56 +297,49 @@ fun NowPlayingScreen(
                     .padding(horizontal = 22.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Apple Music minimal drag handle pill (swipe down or tap to collapse)
+                // Apple Music minimal drag handle pill (1:1 finger-tracked swipe down or tap to collapse)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .pointerInput(Unit) {
+                            val velocityTracker = VelocityTracker()
                             detectVerticalDragGestures(
+                                onDragStart = {
+                                    velocityTracker.resetTracking()
+                                    onSheetDragStart()
+                                },
                                 onDragEnd = {
-                                    scope.launch {
-                                        if (dismissOffsetY.value > 160f) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            dismissOffsetY.animateTo(900f, tween(190))
-                                            onCollapse()
-                                            dismissOffsetY.snapTo(0f)
-                                        } else {
-                                            dismissOffsetY.animateTo(
-                                                0f,
-                                                spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium)
-                                            )
-                                        }
-                                    }
+                                    val velocityY = velocityTracker.calculateVelocity().y
+                                    onSheetDragEnd(velocityY)
                                 },
                                 onDragCancel = {
-                                    scope.launch { dismissOffsetY.animateTo(0f, spring()) }
+                                    onSheetDragEnd(0f)
                                 },
-                                onVerticalDrag = { _, dragAmount ->
-                                    scope.launch {
-                                        dismissOffsetY.snapTo((dismissOffsetY.value + dragAmount).coerceAtLeast(0f))
-                                    }
+                                onVerticalDrag = { change, dragAmount ->
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    onSheetDragDelta(dragAmount)
                                 }
                             )
                         }
                         .clickable { onCollapse() }
-                        .padding(top = 4.dp, bottom = 10.dp)
+                        .padding(top = 8.dp, bottom = 12.dp)
                         .testTag("collapse_now_playing_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(38.dp)
-                            .height(4.5.dp)
+                            .width(42.dp)
+                            .height(5.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.34f))
+                            .background(Color.White.copy(alpha = 0.40f))
                     )
                 }
 
                 // Compact Mini Track Header when browsing Lyrics or Up Next (Apple Music pattern)
                 AnimatedVisibility(
                     visible = activeTab != PlayerTab.PLAYER,
-                    enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(150))
+                    enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { -it / 3 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it / 3 }
                 ) {
                     Row(
                         modifier = Modifier
@@ -391,7 +383,7 @@ fun NowPlayingScreen(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onTogglePlayPause()
                             },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -402,7 +394,7 @@ fun NowPlayingScreen(
                         }
                         IconButton(
                             onClick = { activeTab = PlayerTab.PLAYER },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.KeyboardArrowDown,
@@ -414,7 +406,7 @@ fun NowPlayingScreen(
                     }
                 }
 
-                // Main Content Area: Player / Lyrics / Up Next
+                // Main Content Area: Player / Lyrics / Up Next with Apple Music vertical slide-scale transition
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -424,8 +416,14 @@ fun NowPlayingScreen(
                     AnimatedContent(
                         targetState = activeTab,
                         transitionSpec = {
-                            (fadeIn(tween(240)) + scaleIn(initialScale = 0.97f, animationSpec = tween(240))) togetherWith
-                                (fadeOut(tween(180)) + scaleOut(targetScale = 0.97f, animationSpec = tween(180)))
+                            val enteringSubView = targetState != PlayerTab.PLAYER
+                            if (enteringSubView) {
+                                (fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 10 } + scaleIn(initialScale = 0.96f, animationSpec = tween(260))) togetherWith
+                                    (fadeOut(tween(160)) + scaleOut(targetScale = 0.95f, animationSpec = tween(180)))
+                            } else {
+                                (fadeIn(tween(240)) + scaleIn(initialScale = 0.95f, animationSpec = tween(260))) togetherWith
+                                    (fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 10 } + scaleOut(targetScale = 0.96f, animationSpec = tween(180)))
+                            }
                         },
                         label = "now_playing_tab_transition"
                     ) { tab ->

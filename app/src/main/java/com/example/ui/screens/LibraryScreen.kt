@@ -26,8 +26,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,7 +41,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -68,9 +68,11 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.Track
 import com.example.model.UserPlaylist
+import com.example.ui.components.AuraSpringDialog
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.TrackArtwork
+import com.example.ui.components.appleSlidePopIn
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
@@ -321,7 +323,7 @@ fun LibraryScreen(
                         color = InkSecondary
                     )
                 }
-                items(localTracks, key = { "local_${it.id}" }) { track ->
+                itemsIndexed(localTracks, key = { _, it -> "local_${it.id}" }) { idx, track ->
                     GlassTrackRow(
                         track = track,
                         isPlayingNow = track.id == currentTrackId,
@@ -330,7 +332,10 @@ fun LibraryScreen(
                         onClick = { onPlayTrack(track, localTracks) },
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) }
+                        onAddToPlaylist = { onAddToPlaylist(track) },
+                        modifier = Modifier
+                            .animateItem()
+                            .appleSlidePopIn(index = idx, key = "local_${track.id}")
                     )
                 }
             }
@@ -371,10 +376,12 @@ fun LibraryScreen(
                     }
                 }
             } else {
-                items(playlists, key = { it.id }) { playlist ->
+                itemsIndexed(playlists, key = { _, it -> it.id }) { idx, playlist ->
                     GlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItem()
+                            .appleSlidePopIn(index = idx, key = "pl_card_${playlist.id}")
                             .tactilePressScale(pressedScale = 0.97f, enableHaptic = true) { selectedPlaylistId = playlist.id }
                             .testTag("playlist_card_${playlist.id}"),
                         shape = RoundedCornerShape(20.dp),
@@ -439,56 +446,75 @@ fun LibraryScreen(
     if (showCreateDialog) {
         var name by remember { mutableStateOf("") }
         var desc by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
-            containerColor = Color(0xFF141624),
-            title = { Text("Create Playlist", color = InkPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { if (it.length <= 100) name = it },
-                        label = { Text("Playlist name") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("playlist_name_input")
-                    )
-                    OutlinedTextField(
-                        value = desc,
-                        onValueChange = { if (it.length <= 200) desc = it },
-                        label = { Text("Description (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onCreatePlaylist(name, desc)
-                        showCreateDialog = false
-                    },
-                    enabled = name.isNotBlank()
+        AuraSpringDialog(
+            onDismiss = { showCreateDialog = false },
+            accentColor = accentColor
+        ) { animatedDismiss ->
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Create Playlist",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = InkPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 100) name = it },
+                    label = { Text("Playlist name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("playlist_name_input")
+                )
+                OutlinedTextField(
+                    value = desc,
+                    onValueChange = { if (it.length <= 200) desc = it },
+                    label = { Text("Description (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Create")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("Cancel", color = InkSecondary)
+                    TextButton(
+                        onClick = animatedDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancel", color = InkSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onCreatePlaylist(name, desc)
+                            animatedDismiss()
+                        },
+                        enabled = name.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Create")
+                    }
                 }
             }
-        )
+        }
     }
 
     renameTarget?.let { target ->
         var newName by remember(target.id) { mutableStateOf(target.name) }
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            containerColor = Color(0xFF141624),
-            title = { Text("Rename Playlist", color = InkPrimary) },
-            text = {
+        AuraSpringDialog(
+            onDismiss = { renameTarget = null },
+            accentColor = accentColor
+        ) { animatedDismiss ->
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Rename Playlist",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = InkPrimary,
+                    fontWeight = FontWeight.Bold
+                )
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { if (it.length <= 100) newName = it },
@@ -496,24 +522,33 @@ fun LibraryScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRenamePlaylist(target.id, newName)
-                        renameTarget = null
-                    },
-                    enabled = newName.isNotBlank()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) {
-                    Text("Cancel", color = InkSecondary)
+                    TextButton(
+                        onClick = animatedDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancel", color = InkSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onRenamePlaylist(target.id, newName)
+                            animatedDismiss()
+                        },
+                        enabled = newName.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Save")
+                    }
                 }
             }
-        )
+        }
     }
 }
 
@@ -617,7 +652,7 @@ private fun PlaylistDetailView(
                     Text("Play All", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
             }
-            items(tracks, key = { "pl_track_${it.id}" }) { track ->
+            itemsIndexed(tracks, key = { _, it -> "pl_track_${it.id}" }) { idx, track ->
                 GlassTrackRow(
                     track = track,
                     isPlayingNow = track.id == currentTrackId,
@@ -628,7 +663,10 @@ private fun PlaylistDetailView(
                     onAddToQueue = { onAddToQueue(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
                     extraMenuActionLabel = if (onRemoveTrack != null) "Remove from Playlist" else null,
-                    onExtraMenuAction = onRemoveTrack?.let { remove -> { remove(track) } }
+                    onExtraMenuAction = onRemoveTrack?.let { remove -> { remove(track) } },
+                    modifier = Modifier
+                        .animateItem()
+                        .appleSlidePopIn(index = idx, key = "pl_row_${title}_${track.id}")
                 )
             }
         }

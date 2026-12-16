@@ -47,4 +47,18 @@
     <string name="allow_location_button">Use My Location</string>
     <string name="choose_region_manually">Choose Country Manually</string>
     <string name="detect_location_action">Detect via Location</string>
+    <string name="app_updates_section">App Updates</string>
+    <string name="auto_check_updates_title">Auto-check on launch</string>
+    <string name="auto_check_updates_subtitle">Check GitHub Releases automatically each time AuraMusic opens</string>
+    <string name="github_repo_label">GitHub Repository (owner/repo)</string>
+    <string name="github_repo_hint">username/AuraMusic</string>
+    <string name="check_updates_now">Check for Updates</string>
+    <string name="checking_updates">Checking GitHub Releases…</string>
+    <string name="update_available_title">New Update Available</string>
+    <string name="update_now_action">Download &amp; Update Now</string>
+    <string name="view_release_github">View on GitHub</string>
+    <string name="update_later_action">Later</string>
+    <string name="update_skip_version">Skip This Build</string>
+    <string name="update_whats_new">What\'s New</string>
+    <string name="update_up_to_date">You\'re on the latest version</string>
 </resources>

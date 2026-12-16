@@ -13,6 +13,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -340,10 +342,7 @@ fun Modifier.tactilePressScale(
     val haptic = LocalHapticFeedback.current
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = AuraMotion.AppleSnappySpring,
         label = "tactile_scale"
     )
     this
@@ -434,11 +433,8 @@ fun GlassTrackRow(
         label = "track_row_border"
     )
     val heartScale by animateFloatAsState(
-        targetValue = if (isLiked) 1.14f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (isLiked) 1.15f else 1.0f,
+        animationSpec = AuraMotion.AppleBouncyIconSpring,
         label = "track_row_heart_scale"
     )
 
@@ -558,8 +554,12 @@ fun FrostedToastOverlay(
 ) {
     AnimatedVisibility(
         visible = !message.isNullOrBlank(),
-        enter = fadeIn(tween(220)) + slideInVertically { -it / 2 },
-        exit = fadeOut(tween(220)) + slideOutVertically { -it / 2 },
+        enter = fadeIn(tween(180)) +
+            slideInVertically(animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)) { -it } +
+            scaleIn(initialScale = 0.90f, animationSpec = AuraMotion.ApplePopSpring),
+        exit = fadeOut(tween(150)) +
+            slideOutVertically(tween(160)) { -it / 2 } +
+            scaleOut(targetScale = 0.92f, animationSpec = tween(150)),
         modifier = modifier
     ) {
         val pillShape = RoundedCornerShape(50)

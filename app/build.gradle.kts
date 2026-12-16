@@ -19,6 +19,12 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    val defaultGithubRepo = (System.getenv("GITHUB_REPOSITORY") ?: "")
+      .trim()
+      .replace("\"", "")
+    buildConfigField("String", "DEFAULT_GITHUB_REPO", "\"$defaultGithubRepo\"")
+    buildConfigField("long", "BUILD_TIME_MS", "${System.currentTimeMillis()}L")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

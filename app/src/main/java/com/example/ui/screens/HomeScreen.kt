@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,6 +55,7 @@ import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
+import com.example.ui.components.appleSlidePopIn
 import com.example.ui.components.liquidBackdropGlass
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
@@ -295,18 +297,23 @@ fun HomeScreen(
                 } else {
                     val rows = homeState.quickPicks.chunked(2)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        rows.forEach { pair ->
+                        rows.forEachIndexed { rowIdx, pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                pair.forEach { track ->
+                                pair.forEachIndexed { colIdx, track ->
                                     QuickPickDarkTile(
                                         track = track,
                                         isActive = track.id == currentTrackId,
                                         accentColor = accentColor,
                                         onClick = { onPlayTrack(track, homeState.trendingTracks) },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .appleSlidePopIn(
+                                                index = rowIdx * 2 + colIdx,
+                                                key = "qp_${homeState.selectedMood.name}_${track.id}"
+                                            )
                                     )
                                 }
                                 if (pair.size == 1) {
@@ -338,12 +345,18 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    items(homeState.trendingTracks.take(8), key = { "card_${it.id}" }) { track ->
+                    itemsIndexed(homeState.trendingTracks.take(8), key = { _, it -> "card_${it.id}" }) { idx, track ->
                         TrendingEditorialCard(
                             track = track,
                             isActive = track.id == currentTrackId,
                             accentColor = accentColor,
-                            onClick = { onPlayTrack(track, homeState.trendingTracks) }
+                            onClick = { onPlayTrack(track, homeState.trendingTracks) },
+                            modifier = Modifier
+                                .animateItem()
+                                .appleSlidePopIn(
+                                    index = idx,
+                                    key = "trend_${homeState.selectedMood.name}_${track.id}"
+                                )
                         )
                     }
                 }
@@ -366,7 +379,7 @@ fun HomeScreen(
                 GlassShimmerRow(modifier = Modifier.padding(horizontal = 16.dp))
             }
         } else {
-            items(homeState.trendingTracks, key = { "row_${it.id}" }) { track ->
+            itemsIndexed(homeState.trendingTracks, key = { _, it -> "row_${it.id}" }) { idx, track ->
                 GlassTrackRow(
                     track = track,
                     isPlayingNow = track.id == currentTrackId,
@@ -376,7 +389,13 @@ fun HomeScreen(
                     onLikeClick = { onToggleLike(track) },
                     onAddToQueue = { onAddToQueue(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
-                    modifier = Modifier.padding(horizontal = 16.dp)
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .animateItem()
+                        .appleSlidePopIn(
+                            index = idx,
+                            key = "feed_${homeState.selectedMood.name}_${track.id}"
+                        )
                 )
             }
         }
@@ -440,10 +459,11 @@ private fun TrendingEditorialCard(
     track: Track,
     isActive: Boolean,
     accentColor: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(160.dp)
             .tactilePressScale(pressedScale = 0.96f, enableHaptic = true, onClick = onClick)
     ) {

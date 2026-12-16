@@ -10,14 +10,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
@@ -36,8 +34,10 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -62,6 +65,8 @@ import com.example.model.UiState
 import com.example.model.UserSettings
 import com.example.ui.components.AddToPlaylistModal
 import com.example.ui.components.AmbientGlowBackground
+import com.example.ui.components.AppUpdateModal
+import com.example.ui.components.AuraMotion
 import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.FloatingMiniPlayer
@@ -134,6 +139,7 @@ private fun AuraMusicAppShell(
     val activeRegion by viewModel.activeRegion.collectAsStateWithLifecycle()
     val isDetectingRegion by viewModel.isDetectingRegion.collectAsStateWithLifecycle()
     val showLocationPrompt by viewModel.showLocationPrompt.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
@@ -157,14 +163,13 @@ private fun AuraMusicAppShell(
         scope.launch {
             pagerState.animateScrollToPage(
                 page = tab.ordinal,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                animationSpec = AuraMotion.AppleTabSpring
             )
         }
     }
-    var nowPlayingExpanded by remember { mutableStateOf(false) }
+    // Single continuous 0f..1f Apple Music sheet progress (0 = collapsed Mini-Player, 1 = expanded Now Playing)
+    val sheetProgress = remember { Animatable(0f) }
+    var isDraggingSheet by remember { mutableStateOf(false) }
     var showSleepTimerModal by remember { mutableStateOf(false) }
     var showSpeedModal by remember { mutableStateOf(false) }
     var showSettingsModal by remember { mutableStateOf(false) }
@@ -220,25 +225,79 @@ private fun AuraMusicAppShell(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isExpandedScreen = maxWidth >= 840.dp
                 val hasActiveTrack = playerState.currentTrack != null
+                val density = LocalDensity.current
+                val haptic = LocalHapticFeedback.current
+                val containerHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+
+                LaunchedEffect(hasActiveTrack) {
+                    if (!hasActiveTrack) {
+                        isDraggingSheet = false
+                        sheetProgress.snapTo(0f)
+                    }
+                }
+
+                val expandPlayer: () -> Unit = {
+                    if (hasActiveTrack) {
+                        isDraggingSheet = false
+                        scope.launch {
+                            sheetProgress.animateTo(1f, AuraMotion.AppleSheetSpring)
+                        }
+                    }
+                }
+                val collapsePlayer: () -> Unit = {
+                    isDraggingSheet = false
+                    scope.launch {
+                        sheetProgress.animateTo(0f, AuraMotion.AppleSheetSpring)
+                    }
+                }
+                val onSheetDragStart: () -> Unit = {
+                    if (hasActiveTrack) {
+                        isDraggingSheet = true
+                        scope.launch { sheetProgress.stop() }
+                    }
+                }
+                val onSheetDragDelta: (Float) -> Unit = { deltaY ->
+                    if (hasActiveTrack) {
+                        val next = (sheetProgress.value - (deltaY / containerHeightPx)).coerceIn(0f, 1f)
+                        scope.launch { sheetProgress.snapTo(next) }
+                    }
+                }
+                val onSheetDragEnd: (Float) -> Unit = { velocityY ->
+                    isDraggingSheet = false
+                    val shouldOpen = when {
+                        velocityY > 850f -> false
+                        velocityY < -850f -> true
+                        else -> sheetProgress.value >= 0.56f
+                    }
+                    scope.launch {
+                        if (!shouldOpen && sheetProgress.value > 0.12f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        sheetProgress.animateTo(
+                            targetValue = if (shouldOpen) 1f else 0f,
+                            initialVelocity = (-velocityY / containerHeightPx).coerceIn(-6f, 6f),
+                            animationSpec = AuraMotion.AppleSheetSpring
+                        )
+                    }
+                }
+
+                val p = if (hasActiveTrack) sheetProgress.value.coerceIn(0f, 1f) else 0f
+                val isNowPlayingVisible = hasActiveTrack && (p > 0.004f || isDraggingSheet)
+                val isNowPlayingMostlyOpen = hasActiveTrack && p > 0.5f
+
                 val bottomContentPadding = if (isExpandedScreen) {
                     if (hasActiveTrack) 128.dp else 36.dp
                 } else {
                     if (hasActiveTrack) 198.dp else 112.dp
                 }
 
-                val shellDepthScale by animateFloatAsState(
-                    targetValue = if (nowPlayingExpanded && hasActiveTrack) 0.94f else 1.0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
-                    label = "shell_depth_scale"
-                )
-                val shellDepthAlpha by animateFloatAsState(
-                    targetValue = if (nowPlayingExpanded && hasActiveTrack) 0.55f else 1.0f,
-                    animationSpec = tween(260),
-                    label = "shell_depth_alpha"
-                )
+                // 1:1 Synchronized Apple Music recessed background deck (scales, rounds corners & dims smoothly)
+                val shellDepthScale = 1f - (0.075f * p)
+                val shellDepthAlpha = 1f - (0.38f * p)
+                val shellCornerRadius = (26f * p).dp
+                val shellTuckOffsetPx = with(density) { (10f * p).dp.toPx() }
+                val shellChromeAlpha = (1f - (p * 2.2f)).coerceIn(0f, 1f)
+                val shellChromeSlidePx = with(density) { (56f * p).dp.toPx() }
 
                 // LAYER A: Backdrop Source (dark ambient canvas + snowfall + full-bleed scrollable pages)
                 // Recorded into GraphicsLayer for sibling Liquid Glass chrome — zero render-feedback loops.
@@ -249,6 +308,9 @@ private fun AuraMusicAppShell(
                             scaleX = shellDepthScale
                             scaleY = shellDepthScale
                             alpha = shellDepthAlpha
+                            translationY = shellTuckOffsetPx
+                            shape = RoundedCornerShape(shellCornerRadius)
+                            clip = p > 0.01f
                         }
                         .liquidBackdropSource(shellBackdrop)
                 ) {
@@ -258,7 +320,7 @@ private fun AuraMusicAppShell(
                     )
 
                     ChristmasSnowfallOverlay(
-                        visible = visualEffects.snowfallEnabled && !nowPlayingExpanded,
+                        visible = visualEffects.snowfallEnabled && !isNowPlayingMostlyOpen,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -283,8 +345,9 @@ private fun AuraMusicAppShell(
                             ) { page ->
                                 val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
                                     .coerceIn(-1f, 1f)
-                                val pageAlpha = 1f - (abs(pageOffset) * 0.18f)
-                                val pageScale = 1f - (abs(pageOffset) * 0.025f)
+                                val pageAlpha = 1f - (abs(pageOffset) * 0.24f)
+                                val pageScale = 1f - (abs(pageOffset) * 0.045f)
+                                val pageParallaxPx = -pageOffset * 28f
 
                                 Box(
                                     modifier = Modifier
@@ -293,6 +356,7 @@ private fun AuraMusicAppShell(
                                             alpha = pageAlpha
                                             scaleX = pageScale
                                             scaleY = pageScale
+                                            translationX = pageParallaxPx
                                         }
                                 ) {
                                     when (MainNavTab.entries[page]) {
@@ -354,15 +418,19 @@ private fun AuraMusicAppShell(
                     }
                 }
 
-                // LAYER B: Sibling Floating Liquid Glass Top Bar (Home)
+                // LAYER B: Sibling Floating Liquid Glass Top Bar (Home) — glides cleanly with sheet progress
                 AnimatedVisibility(
-                    visible = selectedTab == MainNavTab.HOME && !nowPlayingExpanded,
-                    enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(160)),
+                    visible = selectedTab == MainNavTab.HOME && p < 0.45f,
+                    enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { -it / 3 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it / 3 },
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .padding(start = if (isExpandedScreen) 104.dp else 0.dp)
+                        .graphicsLayer {
+                            alpha = shellChromeAlpha
+                            translationY = -shellChromeSlidePx * 0.45f
+                        }
                 ) {
                     FloatingHomeTopBar(
                         selectedMood = homeState.selectedMood,
@@ -375,89 +443,111 @@ private fun AuraMusicAppShell(
                 }
 
                 // LAYER B: Sibling Floating Liquid Glass Bottom Stack (Mini-Player + SimpMusic 2-Tab Dock & Search FAB)
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(start = if (isExpandedScreen) 104.dp else 0.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    AnimatedVisibility(
-                        visible = hasActiveTrack && !nowPlayingExpanded,
-                        enter = fadeIn(tween(220)) + slideInVertically(
-                            animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
-                        ) { it / 2 },
-                        exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 }
+                if (p < 0.55f || isDraggingSheet) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(start = if (isExpandedScreen) 104.dp else 0.dp)
+                            .graphicsLayer {
+                                alpha = shellChromeAlpha
+                                translationY = shellChromeSlidePx
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        AnimatedVisibility(
+                            visible = hasActiveTrack,
+                            enter = fadeIn(tween(220)) + slideInVertically(
+                                animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
+                            ) { it / 2 },
+                            exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 }
                         ) {
-                            FloatingMiniPlayer(
-                                playerState = playerState,
-                                isLiked = playerState.currentTrack?.id in likedTrackIds,
-                                onExpand = { nowPlayingExpanded = true },
-                                onTogglePlayPause = viewModel::togglePlayPause,
-                                onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
-                                onSkipNext = viewModel::skipNext,
-                                onSkipPrevious = viewModel::skipPrevious,
-                                modifier = Modifier
-                                    .padding(horizontal = 16.dp)
-                                    .then(
-                                        if (isExpandedScreen) Modifier.navigationBarsPadding().padding(bottom = 14.dp)
-                                        else Modifier
-                                    )
-                            )
-                            if (!isExpandedScreen) {
-                                Spacer(modifier = Modifier.height(6.dp))
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                FloatingMiniPlayer(
+                                    playerState = playerState,
+                                    isLiked = playerState.currentTrack?.id in likedTrackIds,
+                                    onExpand = expandPlayer,
+                                    onDragExpandStart = onSheetDragStart,
+                                    onDragExpandDelta = onSheetDragDelta,
+                                    onDragExpandEnd = onSheetDragEnd,
+                                    onTogglePlayPause = viewModel::togglePlayPause,
+                                    onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
+                                    onSkipNext = viewModel::skipNext,
+                                    onSkipPrevious = viewModel::skipPrevious,
+                                    modifier = Modifier
+                                        .padding(horizontal = 16.dp)
+                                        .then(
+                                            if (isExpandedScreen) Modifier.navigationBarsPadding().padding(bottom = 14.dp)
+                                            else Modifier
+                                        )
+                                )
+                                if (!isExpandedScreen) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
                             }
                         }
-                    }
 
-                    if (!isExpandedScreen && !nowPlayingExpanded) {
-                        FloatingBottomNavBar(
-                            selectedTab = selectedTab,
-                            accentColor = accentColor,
-                            onSelectTab = navigateToTab
-                        )
+                        if (!isExpandedScreen) {
+                            FloatingBottomNavBar(
+                                selectedTab = selectedTab,
+                                accentColor = accentColor,
+                                onSelectTab = navigateToTab
+                            )
+                        }
                     }
                 }
 
-                // LAYER C: Full-Screen Now Playing Sheet Overlay
-                AnimatedVisibility(
-                    visible = nowPlayingExpanded && hasActiveTrack,
-                    enter = slideInVertically(
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 340f)
-                    ) { it } + fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(260)),
-                    exit = slideOutVertically(
-                        animationSpec = spring(dampingRatio = 0.94f, stiffness = 420f)
-                    ) { it } + fadeOut(tween(200)) + scaleOut(targetScale = 0.96f, animationSpec = tween(200))
-                ) {
-                    NowPlayingScreen(
-                        playerState = playerState,
-                        lyricsState = lyricsState,
-                        audioSpectrum = audioSpectrum,
-                        audioOutputDevice = audioOutputDevice,
-                        snowfallEnabled = visualEffects.snowfallEnabled,
-                        isLiked = playerState.currentTrack?.id in likedTrackIds,
-                        onCollapse = { nowPlayingExpanded = false },
-                        onTogglePlayPause = viewModel::togglePlayPause,
-                        onSkipNext = viewModel::skipNext,
-                        onSkipPrevious = viewModel::skipPrevious,
-                        onSeekTo = viewModel::seekTo,
-                        onToggleShuffle = viewModel::toggleShuffle,
-                        onCycleRepeat = viewModel::cycleRepeatMode,
-                        onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
-                        onOpenAudioOutput = { viewModel.openAudioOutputSwitcher(context) },
-                        onOpenAddToPlaylist = { trackForPlaylistModal = playerState.currentTrack },
-                        onOpenSleepTimer = { showSleepTimerModal = true },
-                        onOpenPlaybackSpeed = { showSpeedModal = true },
-                        onJumpToQueueIndex = viewModel::jumpToQueueIndex,
-                        onMoveQueueItem = viewModel::moveQueueItem,
-                        onRemoveQueueItem = viewModel::removeFromQueue,
-                        onClearUpcomingQueue = viewModel::clearUpcomingQueue,
-                        onRetryLyrics = viewModel::retryLyrics
-                    )
+                // LAYER C: Unified Apple Music Full-Screen Now Playing Sheet (zero double-exit jump!)
+                if (isNowPlayingVisible) {
+                    val sheetTopCorner = ((1f - p) * 34f).dp
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationY = (1f - p) * containerHeightPx
+                                val popScale = 0.94f + (0.06f * p)
+                                scaleX = popScale
+                                scaleY = popScale
+                                alpha = (p * 4.5f).coerceIn(0f, 1f)
+                                shape = RoundedCornerShape(
+                                    topStart = sheetTopCorner,
+                                    topEnd = sheetTopCorner
+                                )
+                                clip = p < 0.995f
+                            }
+                    ) {
+                        NowPlayingScreen(
+                            playerState = playerState,
+                            lyricsState = lyricsState,
+                            audioSpectrum = audioSpectrum,
+                            audioOutputDevice = audioOutputDevice,
+                            snowfallEnabled = visualEffects.snowfallEnabled,
+                            isLiked = playerState.currentTrack?.id in likedTrackIds,
+                            onCollapse = collapsePlayer,
+                            onSheetDragStart = onSheetDragStart,
+                            onSheetDragDelta = onSheetDragDelta,
+                            onSheetDragEnd = onSheetDragEnd,
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                            onSkipNext = viewModel::skipNext,
+                            onSkipPrevious = viewModel::skipPrevious,
+                            onSeekTo = viewModel::seekTo,
+                            onToggleShuffle = viewModel::toggleShuffle,
+                            onCycleRepeat = viewModel::cycleRepeatMode,
+                            onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
+                            onOpenAudioOutput = { viewModel.openAudioOutputSwitcher(context) },
+                            onOpenAddToPlaylist = { trackForPlaylistModal = playerState.currentTrack },
+                            onOpenSleepTimer = { showSleepTimerModal = true },
+                            onOpenPlaybackSpeed = { showSpeedModal = true },
+                            onJumpToQueueIndex = viewModel::jumpToQueueIndex,
+                            onMoveQueueItem = viewModel::moveQueueItem,
+                            onRemoveQueueItem = viewModel::removeFromQueue,
+                            onClearUpcomingQueue = viewModel::clearUpcomingQueue,
+                            onRetryLyrics = viewModel::retryLyrics
+                        )
+                    }
                 }
 
                 // Frosted Liquid Glass Toast Overlay — positioned cleanly below the floating top bar
@@ -468,7 +558,7 @@ private fun AuraMusicAppShell(
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
                         .padding(
-                            top = if (nowPlayingExpanded) 78.dp else 68.dp,
+                            top = if (isNowPlayingMostlyOpen) 78.dp else 68.dp,
                             start = 20.dp,
                             end = 20.dp
                         )
@@ -539,14 +629,32 @@ private fun AuraMusicAppShell(
                     visualEffects = visualEffects,
                     activeRegion = activeRegion,
                     activeInstance = homeState.activeInstance,
+                    appUpdateState = appUpdateState,
                     accentColor = accentColor,
                     onToggleSnowfall = viewModel::setSnowfallEnabled,
                     onToggleLiquidGlass = viewModel::setLiquidGlassEnabled,
                     onToggleFadeTransition = viewModel::setFadeTransitionEnabled,
                     onSelectFadeDurationMs = viewModel::setFadeDurationMs,
+                    onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+                    onCheckUpdatesNow = { repo -> viewModel.checkForAppUpdate(manual = true, repoOverride = repo) },
+                    onSaveGithubRepo = { repo -> viewModel.saveGithubUpdateRepo(repo, checkNow = false) },
+                    onOpenUpdateModal = viewModel::openUpdateDialog,
                     onOpenRegionPicker = { showRegionModal = true },
                     onSave = viewModel::saveServerSettings,
                     onDismiss = { showSettingsModal = false }
+                )
+            }
+
+            val availableUpdate = (appUpdateState.status as? com.example.viewmodel.AppUpdateStatus.Available)?.info
+            if (appUpdateState.showPromptDialog && availableUpdate != null) {
+                AppUpdateModal(
+                    currentVersionName = appUpdateState.currentVersionName,
+                    updateInfo = availableUpdate,
+                    accentColor = accentColor,
+                    onDownloadNow = { viewModel.launchUpdateDownload(context, openReleasePageOnly = false) },
+                    onViewOnGithub = { viewModel.launchUpdateDownload(context, openReleasePageOnly = true) },
+                    onSkipVersion = viewModel::skipCurrentUpdateVersion,
+                    onDismiss = viewModel::dismissUpdatePrompt
                 )
             }
             }
