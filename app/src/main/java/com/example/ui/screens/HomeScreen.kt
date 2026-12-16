@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -75,8 +76,10 @@ import com.example.viewmodel.HomeFeedState
 fun FloatingHomeTopBar(
     selectedMood: MoodCategory,
     activeRegion: MusicRegion,
+    isEqualizerEnabled: Boolean,
     onSelectMood: (MoodCategory) -> Unit,
     onOpenRegionPicker: () -> Unit,
+    onOpenEqualizer: () -> Unit,
     onImportLocalAudio: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -192,13 +195,13 @@ fun FloatingHomeTopBar(
             }
         }
 
-        // Right Dual-Action Liquid Glass Pill (+ Local Audio | Settings Gear) like SimpMusic
+        // Right Action Liquid Glass Pill (EQ | + Local Audio | Settings Gear)
         Row(
             modifier = Modifier
-                .height(46.dp)
+                .height(48.dp)
                 .liquidBackdropGlass(
                     shape = pillShape,
-                    cornerRadius = 23.dp,
+                    cornerRadius = 24.dp,
                     blurRadius = 20.dp,
                     refractionHeight = 13.dp,
                     refractionAmount = 18.dp,
@@ -207,13 +210,37 @@ fun FloatingHomeTopBar(
                     borderHighlightAlpha = 0.44f
                 )
                 .clip(pillShape)
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
+                onClick = onOpenEqualizer,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("home_equalizer_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = stringResource(R.string.equalizer_title),
+                        tint = if (isEqualizerEnabled) AuraCyan else Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    if (isEqualizerEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(AuraCyan)
+                        )
+                    }
+                }
+            }
+            IconButton(
                 onClick = onImportLocalAudio,
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(48.dp)
                     .testTag("home_local_audio_button")
             ) {
                 Icon(
@@ -226,14 +253,14 @@ fun FloatingHomeTopBar(
             IconButton(
                 onClick = onOpenSettings,
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(48.dp)
                     .testTag("open_settings_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.Settings,
                     contentDescription = "Settings",
                     tint = Color.White,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

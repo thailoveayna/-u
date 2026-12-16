@@ -68,6 +68,7 @@ import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppUpdateModal
 import com.example.ui.components.AuraMotion
 import com.example.ui.components.ChristmasSnowfallOverlay
+import com.example.ui.components.EqualizerModal
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.FrostedToastOverlay
@@ -134,6 +135,7 @@ private fun AuraMusicAppShell(
 
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val audioSpectrum by viewModel.audioSpectrum.collectAsStateWithLifecycle()
+    val equalizerSettings by viewModel.equalizerSettings.collectAsStateWithLifecycle()
     val audioOutputDevice by viewModel.audioOutputDevice.collectAsStateWithLifecycle()
     val visualEffects by viewModel.visualEffects.collectAsStateWithLifecycle()
     val activeRegion by viewModel.activeRegion.collectAsStateWithLifecycle()
@@ -172,6 +174,7 @@ private fun AuraMusicAppShell(
     var isDraggingSheet by remember { mutableStateOf(false) }
     var showSleepTimerModal by remember { mutableStateOf(false) }
     var showSpeedModal by remember { mutableStateOf(false) }
+    var showEqualizerModal by remember { mutableStateOf(false) }
     var showSettingsModal by remember { mutableStateOf(false) }
     var showRegionModal by remember { mutableStateOf(false) }
     var trackForPlaylistModal by remember { mutableStateOf<Track?>(null) }
@@ -381,6 +384,7 @@ private fun AuraMusicAppShell(
                                             localTracks = localTracks,
                                             currentTrackId = playerState.currentTrack?.id,
                                             likedTrackIds = likedTrackIds,
+                                            isEqualizerEnabled = equalizerSettings.enabled,
                                             accentColor = accentColor,
                                             bottomContentPadding = bottomContentPadding,
                                             onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
@@ -392,6 +396,7 @@ private fun AuraMusicAppShell(
                                             onDeletePlaylist = viewModel::deletePlaylist,
                                             onRemoveFromPlaylist = viewModel::toggleTrackInPlaylist,
                                             onImportLocalAudio = openLocalAudioPicker,
+                                            onOpenEqualizer = { showEqualizerModal = true },
                                             modifier = Modifier.statusBarsPadding()
                                         )
 
@@ -435,8 +440,10 @@ private fun AuraMusicAppShell(
                     FloatingHomeTopBar(
                         selectedMood = homeState.selectedMood,
                         activeRegion = activeRegion,
+                        isEqualizerEnabled = equalizerSettings.enabled,
                         onSelectMood = viewModel::selectMood,
                         onOpenRegionPicker = { showRegionModal = true },
+                        onOpenEqualizer = { showEqualizerModal = true },
                         onImportLocalAudio = openLocalAudioPicker,
                         onOpenSettings = { showSettingsModal = true }
                     )
@@ -581,6 +588,21 @@ private fun AuraMusicAppShell(
                     accentColor = accentColor,
                     onSelectSpeed = viewModel::setPlaybackSpeed,
                     onDismiss = { showSpeedModal = false }
+                )
+            }
+
+            if (showEqualizerModal) {
+                EqualizerModal(
+                    settings = equalizerSettings,
+                    accentColor = accentColor,
+                    onToggleEnabled = viewModel::setEqualizerEnabled,
+                    onSelectPreset = viewModel::selectEqualizerPreset,
+                    onChangeBandGain = viewModel::setEqualizerBandGain,
+                    onChangeBassBoost = viewModel::setEqualizerBassBoost,
+                    onChangeVirtualizer = viewModel::setEqualizerVirtualizer,
+                    onChangePreampDb = viewModel::setEqualizerPreampDb,
+                    onReset = viewModel::resetEqualizer,
+                    onDismiss = { showEqualizerModal = false }
                 )
             }
 

@@ -34,7 +34,10 @@ import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputMonitor
 import com.example.player.AudioSpectrumBus
 import com.example.player.AudioSpectrumFrame
+import com.example.player.AuraEqualizerBus
 import com.example.player.AuraPlayerController
+import com.example.player.EqualizerPreset
+import com.example.player.EqualizerSettings
 import com.example.player.PlayerState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -118,6 +121,7 @@ class AuraMusicViewModel(
 
     val playerState: StateFlow<PlayerState> = playerController.state
     val audioSpectrum: StateFlow<AudioSpectrumFrame> = AudioSpectrumBus.spectrum
+    val equalizerSettings: StateFlow<EqualizerSettings> = AuraEqualizerBus.settings
     val audioOutputDevice: StateFlow<AudioOutputDevice> = audioOutputMonitor.activeDevice
     val visualEffects: StateFlow<VisualEffectsPrefs> = appPreferences.visualEffects
 
@@ -168,6 +172,88 @@ class AuraMusicViewModel(
     fun setFadeDurationMs(durationMs: Int) {
         appPreferences.setFadeDurationMs(durationMs)
         playerController.fadeDurationMs = durationMs
+    }
+
+    // --- Studio Equalizer Controls ---
+
+    private fun applyAndSaveEqualizer(updated: EqualizerSettings) {
+        AuraEqualizerBus.update(updated)
+        appPreferences.saveEqualizerSettings(AuraEqualizerBus.current)
+    }
+
+    fun setEqualizerEnabled(enabled: Boolean) {
+        applyAndSaveEqualizer(AuraEqualizerBus.current.copy(enabled = enabled))
+    }
+
+    fun selectEqualizerPreset(preset: EqualizerPreset) {
+        applyAndSaveEqualizer(
+            AuraEqualizerBus.current.copy(
+                enabled = true,
+                preset = preset,
+                bandGainsDb = preset.bandsDb,
+                bassBoost = preset.bassBoost,
+                virtualizer = preset.virtualizer,
+                preampDb = preset.preampDb
+            )
+        )
+    }
+
+    fun setEqualizerBandGain(bandIndex: Int, gainDb: Float) {
+        val current = AuraEqualizerBus.current
+        if (bandIndex !in 0..4) return
+        val updatedBands = current.bandGainsDb.toMutableList().apply {
+            this[bandIndex] = gainDb.coerceIn(EqualizerSettings.MIN_GAIN_DB, EqualizerSettings.MAX_GAIN_DB)
+        }
+        applyAndSaveEqualizer(
+            current.copy(
+                enabled = true,
+                preset = EqualizerPreset.CUSTOM,
+                bandGainsDb = updatedBands
+            )
+        )
+    }
+
+    fun setEqualizerBassBoost(value: Float) {
+        val current = AuraEqualizerBus.current
+        applyAndSaveEqualizer(
+            current.copy(
+                enabled = true,
+                preset = EqualizerPreset.CUSTOM,
+                bassBoost = value.coerceIn(0f, 1f)
+            )
+        )
+    }
+
+    fun setEqualizerVirtualizer(value: Float) {
+        val current = AuraEqualizerBus.current
+        applyAndSaveEqualizer(
+            current.copy(
+                enabled = true,
+                preset = EqualizerPreset.CUSTOM,
+                virtualizer = value.coerceIn(0f, 1f)
+            )
+        )
+    }
+
+    fun setEqualizerPreampDb(db: Float) {
+        val current = AuraEqualizerBus.current
+        applyAndSaveEqualizer(
+            current.copy(
+                enabled = true,
+                preset = EqualizerPreset.CUSTOM,
+                preampDb = db.coerceIn(-6f, 6f)
+            )
+        )
+    }
+
+    fun resetEqualizer() {
+        applyAndSaveEqualizer(
+            EqualizerSettings(
+                enabled = AuraEqualizerBus.current.enabled,
+                preset = EqualizerPreset.FLAT
+            )
+        )
+        showToast("Equalizer reset to Flat")
     }
 
     fun dismissLocationPrompt() {
@@ -273,12 +359,19 @@ class AuraMusicViewModel(
         playerController.fadeDurationMs = initialVisual.fadeDurationMs
         youtubeService.activeRegion = _activeRegion.value
 
-        // Pre-warm NewPipeExtractor off the main thread so SoundCloud / fallback is never cold
+        // Hydrate saved Studio Equalizer settings immediately into the live DSP bus
+        AuraEqualizerBus.update(appPreferences.loadEqualizerSettings())
+
+        // Hydrate persisted stream URL cache and hook auto-persistence + pre-warm NewPipe off main thread
+        youtubeService.onStreamCacheUpdated = { snapshot ->
+            appPreferences.savePersistedStreamUrls(snapshot)
+        }
         viewModelScope.launch(Dispatchers.IO) {
+            youtubeService.hydratePersistedStreamCache(appPreferences.loadPersistedStreamUrls())
             runCatching { com.example.data.NewPipeDownloaderImpl.ensureInitialized() }
         }
 
-        // Hydrate Home feed immediately from disk cache (0ms cold start) before live refresh
+        // Hydrate Home feed immediately from disk cache (0ms cold start) & pre-cache top audio heads
         val cachedStartup = appPreferences.loadCachedHomeTracks(_activeRegion.value.code, MoodCategory.ALL.name)
         if (cachedStartup.isNotEmpty()) {
             applyHomeTracks(
@@ -288,6 +381,14 @@ class AuraMusicViewModel(
                 usedFallback = false,
                 stillLoading = false
             )
+            viewModelScope.launch(Dispatchers.IO) {
+                youtubeService.prefetchAudioStreams(
+                    tracks = cachedStartup.take(8),
+                    quality = playerController.audioQuality,
+                    appContext = appContext,
+                    audioBytePreCacheCount = 4
+                )
+            }
         }
 
         if (RegionDetector.hasLocationPermission(appContext) && appPreferences.selectedRegionCode.value.isBlank()) {
@@ -497,7 +598,12 @@ class AuraMusicViewModel(
             if (memCached != null && memCached.tracks.isNotEmpty()) {
                 applyHomeTracks(mood, memCached.tracks, memCached.activeInstance, memCached.usedFallback, stillLoading = false)
                 viewModelScope.launch(Dispatchers.IO) {
-                    youtubeService.prefetchAudioStreams(memCached.tracks.take(4), playerController.audioQuality)
+                    youtubeService.prefetchAudioStreams(
+                        tracks = memCached.tracks.take(8),
+                        quality = playerController.audioQuality,
+                        appContext = appContext,
+                        audioBytePreCacheCount = 4
+                    )
                 }
                 return
             }
@@ -532,7 +638,12 @@ class AuraMusicViewModel(
                         if (!prefetchedInitial) {
                             prefetchedInitial = true
                             viewModelScope.launch(Dispatchers.IO) {
-                                youtubeService.prefetchAudioStreams(partial.tracks.take(4), playerController.audioQuality)
+                                youtubeService.prefetchAudioStreams(
+                                    tracks = partial.tracks.take(8),
+                                    quality = playerController.audioQuality,
+                                    appContext = appContext,
+                                    audioBytePreCacheCount = 4
+                                )
                             }
                         }
                     }
@@ -551,7 +662,12 @@ class AuraMusicViewModel(
                 viewModelScope.launch(Dispatchers.IO) {
                     appPreferences.saveCachedHomeTracks(region.code, mood.name, result.tracks)
                     if (!prefetchedInitial) {
-                        youtubeService.prefetchAudioStreams(result.tracks.take(4), playerController.audioQuality)
+                        youtubeService.prefetchAudioStreams(
+                            tracks = result.tracks.take(8),
+                            quality = playerController.audioQuality,
+                            appContext = appContext,
+                            audioBytePreCacheCount = 4
+                        )
                     }
                 }
             }
@@ -596,7 +712,12 @@ class AuraMusicViewModel(
                         if (!prefetched) {
                             prefetched = true
                             viewModelScope.launch(Dispatchers.IO) {
-                                youtubeService.prefetchAudioStreams(partial.tracks.take(3), playerController.audioQuality)
+                                youtubeService.prefetchAudioStreams(
+                                    tracks = partial.tracks.take(6),
+                                    quality = playerController.audioQuality,
+                                    appContext = appContext,
+                                    audioBytePreCacheCount = 3
+                                )
                             }
                         }
                     }
@@ -612,7 +733,12 @@ class AuraMusicViewModel(
             }
             if (!result.usedFallback && result.tracks.isNotEmpty() && !prefetched) {
                 viewModelScope.launch(Dispatchers.IO) {
-                    youtubeService.prefetchAudioStreams(result.tracks.take(3), playerController.audioQuality)
+                    youtubeService.prefetchAudioStreams(
+                        tracks = result.tracks.take(6),
+                        quality = playerController.audioQuality,
+                        appContext = appContext,
+                        audioBytePreCacheCount = 3
+                    )
                 }
             }
             if (result.usedFallback && !result.notice.isNullOrBlank()) {

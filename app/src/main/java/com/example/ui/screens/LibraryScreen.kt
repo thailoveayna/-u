@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material3.Button
@@ -90,6 +91,7 @@ fun LibraryScreen(
     localTracks: List<Track>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
+    isEqualizerEnabled: Boolean,
     accentColor: Color,
     bottomContentPadding: Dp,
     onPlayTrack: (Track, List<Track>) -> Unit,
@@ -101,6 +103,7 @@ fun LibraryScreen(
     onDeletePlaylist: (String) -> Unit,
     onRemoveFromPlaylist: (UserPlaylist, Track) -> Unit,
     onImportLocalAudio: () -> Unit,
+    onOpenEqualizer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
@@ -198,16 +201,44 @@ fun LibraryScreen(
                         style = MaterialTheme.typography.headlineMedium,
                         color = InkPrimary
                     )
-                    Button(
-                        onClick = { showCreateDialog = true },
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("create_playlist_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.create_playlist), style = MaterialTheme.typography.labelLarge)
+                        GlassSurface(
+                            shape = CircleShape,
+                            containerColor = if (isEqualizerEnabled) AuraCyan.copy(alpha = 0.24f) else GlassFillLight,
+                            borderColor = if (isEqualizerEnabled) AuraCyan.copy(alpha = 0.72f) else GlassBorderSubtle,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            IconButton(
+                                onClick = onOpenEqualizer,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("library_equalizer_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GraphicEq,
+                                    contentDescription = stringResource(R.string.equalizer_title),
+                                    tint = if (isEqualizerEnabled) AuraCyan else InkPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = { showCreateDialog = true },
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("create_playlist_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.create_playlist), style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
             }

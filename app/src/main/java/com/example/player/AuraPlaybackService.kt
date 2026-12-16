@@ -66,7 +66,12 @@ class AuraPlaybackService : MediaSessionService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(ResonanceAudioProcessor()))
+                    .setAudioProcessors(
+                        arrayOf(
+                            AuraEqualizerAudioProcessor(),
+                            ResonanceAudioProcessor()
+                        )
+                    )
                     .build()
             }
         }

@@ -61,4 +61,10 @@
     <string name="update_skip_version">Skip This Build</string>
     <string name="update_whats_new">What\'s New</string>
     <string name="update_up_to_date">You\'re on the latest version</string>
+    <string name="equalizer_title">Equalizer</string>
+    <string name="equalizer_subtitle">5-band studio DSP • Bass &amp; Surround</string>
+    <string name="equalizer_bass_boost">Bass Boost</string>
+    <string name="equalizer_virtualizer">3D Surround</string>
+    <string name="equalizer_preamp">Preamp</string>
+    <string name="equalizer_reset">Reset</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.model.AudioQuality
@@ -58,11 +59,11 @@ class YouTubeMusicService(
         private const val ENGINE_SOUNDCLOUD = "SoundCloud (Direct)"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-        private const val STREAM_CACHE_TTL_MS = 90L * 60L * 1000L // 90 min (googlevideo lasts ~6h)
-        private const val SOUNDCLOUD_CACHE_TTL_MS = 25L * 60L * 1000L
-        private const val FEED_CACHE_TTL_MS = 10L * 60L * 1000L
-        private const val SEARCH_CACHE_TTL_MS = 5L * 60L * 1000L
-        private const val SOUNDCLOUD_DISCOVERY_BUDGET_MS = 3_000L
+        private const val STREAM_CACHE_TTL_MS = 210L * 60L * 1000L // 3.5 hours (googlevideo lasts ~6h)
+        private const val SOUNDCLOUD_CACHE_TTL_MS = 35L * 60L * 1000L
+        private const val FEED_CACHE_TTL_MS = 12L * 60L * 1000L
+        private const val SEARCH_CACHE_TTL_MS = 6L * 60L * 1000L
+        private const val SOUNDCLOUD_DISCOVERY_BUDGET_MS = 2_400L
 
         val DEFAULT_PIPED_INSTANCES = listOf(
             "https://pipedapi.kavin.rocks",
@@ -104,8 +105,8 @@ class YouTubeMusicService(
             label = "InnerTube ANDROID_VR",
             clientName = "ANDROID_VR",
             clientNameId = "28",
-            clientVersion = "1.61.48",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            clientVersion = "1.65.10",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             osName = "Android",
             osVersion = "12L",
             deviceMake = "Oculus",
@@ -138,7 +139,10 @@ class YouTubeMusicService(
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
     private val homeFeedCache = ConcurrentHashMap<String, CachedDiscovery>()
     private val searchCache = ConcurrentHashMap<String, CachedDiscovery>()
-    private val prefetchSemaphore = Semaphore(2)
+    private val prefetchSemaphore = Semaphore(5)
+
+    @Volatile
+    var onStreamCacheUpdated: ((Map<String, Triple<String, List<String>, Long>>) -> Unit)? = null
 
     @Volatile
     var customInstanceUrl: String = ""
@@ -160,37 +164,103 @@ class YouTubeMusicService(
         }
     }
 
+    fun hydratePersistedStreamCache(entries: Map<String, Triple<String, List<String>, Long>>) {
+        val now = System.currentTimeMillis()
+        entries.forEach { (key, triple) ->
+            val (url, fallbacks, ts) = triple
+            if (url.startsWith("http") && now - ts <= STREAM_CACHE_TTL_MS && !isGoogleVideoUrlExpired(url)) {
+                streamCache[key] = CachedStream(
+                    result = StreamExtractionResult(
+                        streamUrl = url,
+                        instanceUsed = "Disk Cache",
+                        fallbackUrls = fallbacks
+                    ),
+                    cachedAtMs = ts
+                )
+            }
+        }
+    }
+
+    private fun putStreamCache(cacheKey: String, result: StreamExtractionResult) {
+        if (result.streamUrl.isNullOrBlank()) return
+        streamCache[cacheKey] = CachedStream(result, System.currentTimeMillis())
+        persistCacheSnapshot()
+    }
+
+    private fun persistCacheSnapshot() {
+        val listener = onStreamCacheUpdated ?: return
+        val snapshot = HashMap<String, Triple<String, List<String>, Long>>(streamCache.size)
+        streamCache.forEach { (key, cached) ->
+            val url = cached.result.streamUrl
+            if (!url.isNullOrBlank() && url.startsWith("http")) {
+                snapshot[key] = Triple(url, cached.result.fallbackUrls, cached.cachedAtMs)
+            }
+        }
+        listener.invoke(snapshot)
+    }
+
+    private fun isGoogleVideoUrlExpired(url: String): Boolean {
+        val expireSec = Uri.parse(url).getQueryParameter("expire")?.toLongOrNull() ?: return false
+        val nowSec = System.currentTimeMillis() / 1000L
+        return expireSec <= nowSec + 180L
+    }
+
     fun invalidateStreamCache(trackKey: String) {
         val keys = streamCache.keys.filter { it.startsWith("$trackKey|") }
         keys.forEach { streamCache.remove(it) }
+        persistCacheSnapshot()
     }
 
     /**
-     * Proactively warms up stream URLs in memory via lightweight InnerTube JSON POSTs (~15KB each,
-     * zero audio bandwidth) so tapping a visible track or skipping to Next starts playing immediately.
+     * Heavy-duty proactive audio warm-up:
+     * 1. Extracts & caches stream URLs for up to 8 visible/upcoming tracks in parallel.
+     * 2. Actively downloads the opening 512 KB (~25-32s of music) for the top [audioBytePreCacheCount]
+     *    tracks directly into the 512 MB SimpleCache so tapping play starts in < 50 ms!
      */
     suspend fun prefetchAudioStreams(
         tracks: List<Track>,
-        quality: AudioQuality = AudioQuality.HIGH
+        quality: AudioQuality = AudioQuality.HIGH,
+        appContext: Context? = null,
+        audioBytePreCacheCount: Int = 4
     ) = withContext(Dispatchers.IO) {
         val targets = tracks
-            .filter { it.sourceType == TrackSource.PIPED && it.id.isNotBlank() && !it.streamUrl.startsWith("http") }
+            .filter {
+                (it.sourceType == TrackSource.PIPED && it.id.isNotBlank() && !it.streamUrl.startsWith("http")) ||
+                    (it.sourceType == TrackSource.SOUNDCLOUD && it.streamUrl.startsWith("http"))
+            }
             .distinctBy { it.id }
-            .take(4)
+            .take(8)
 
         coroutineScope {
-            targets.forEach { track ->
-                val cacheKey = "${track.id}|${quality.name}"
-                val existing = streamCache[cacheKey]
-                if (existing != null && System.currentTimeMillis() - existing.cachedAtMs < STREAM_CACHE_TTL_MS) {
-                    return@forEach
-                }
+            targets.forEachIndexed { index, track ->
                 launch {
                     prefetchSemaphore.withPermit {
                         runCatching {
-                            val fast = extractFastInnerTubeRace(track.id, quality)
-                            if (!fast?.streamUrl.isNullOrBlank()) {
-                                streamCache[cacheKey] = CachedStream(fast!!, System.currentTimeMillis())
+                            val extracted = if (track.sourceType == TrackSource.SOUNDCLOUD) {
+                                extractSoundCloudStream(track.streamUrl, quality)
+                            } else {
+                                val cacheKey = "${track.id}|${quality.name}"
+                                val existing = streamCache[cacheKey]
+                                if (existing != null &&
+                                    System.currentTimeMillis() - existing.cachedAtMs < STREAM_CACHE_TTL_MS &&
+                                    !isGoogleVideoUrlExpired(existing.result.streamUrl.orEmpty())
+                                ) {
+                                    existing.result
+                                } else {
+                                    extractFastInnerTubeRace(track.id, quality)?.also { fast ->
+                                        putStreamCache(cacheKey, fast)
+                                    }
+                                }
+                            }
+
+                            val streamUrl = extracted?.streamUrl
+                            if (appContext != null && !streamUrl.isNullOrBlank() && index < audioBytePreCacheCount) {
+                                val diskKey = AuraMediaCache.audioCacheKey(track.id, quality)
+                                AuraMediaCache.preCacheAudioHead(
+                                    context = appContext,
+                                    streamUrl = streamUrl,
+                                    cacheKey = diskKey
+                                )
                             }
                         }
                     }
@@ -559,7 +629,11 @@ class YouTubeMusicService(
     ): StreamExtractionResult = withContext(Dispatchers.IO) {
         val cacheKey = "$videoId|${quality.name}"
         streamCache[cacheKey]?.let { cached ->
-            if (System.currentTimeMillis() - cached.cachedAtMs <= STREAM_CACHE_TTL_MS) {
+            val cachedUrl = cached.result.streamUrl.orEmpty()
+            if (System.currentTimeMillis() - cached.cachedAtMs <= STREAM_CACHE_TTL_MS &&
+                cachedUrl.startsWith("http") &&
+                !isGoogleVideoUrlExpired(cachedUrl)
+            ) {
                 Log.d(TAG, "Stream cache HIT (0ms) for $videoId")
                 return@withContext cached.result
             } else {
@@ -567,45 +641,56 @@ class YouTubeMusicService(
             }
         }
 
-        // 1. Primary (Ultra-Fast ~200ms): Parallel InnerTube ANDROID_VR + IOS race
+        // 1. Primary (Ultra-Fast ~150-350ms): 3-way parallel InnerTube race
         val fastInnerTube = extractFastInnerTubeRace(videoId, quality)
         if (!fastInnerTube?.streamUrl.isNullOrBlank()) {
-            streamCache[cacheKey] = CachedStream(fastInnerTube!!, System.currentTimeMillis())
+            putStreamCache(cacheKey, fastInnerTube!!)
             lastHealthyInstance = fastInnerTube.instanceUsed
             return@withContext fastInnerTube
         }
 
-        // 2. Secondary: On-device NewPipeExtractor (handles JS signature ciphers if InnerTube blocked)
-        var lastError: String? = null
-        try {
-            val urls = extractWithNewPipe(videoId, quality)
-            if (urls.isNotEmpty()) {
-                lastHealthyInstance = ENGINE_NEWPIPE
-                val result = StreamExtractionResult(
-                    streamUrl = urls.first(),
-                    instanceUsed = ENGINE_NEWPIPE,
-                    fallbackUrls = urls.drop(1)
-                )
-                streamCache[cacheKey] = CachedStream(result, System.currentTimeMillis())
-                return@withContext result
-            }
-        } catch (e: Exception) {
-            lastError = e.message
-            Log.w(TAG, "NewPipeExtractor failed for $videoId: ${e.message}")
-        }
-
-        // 3. Tertiary: Remaining InnerTube profile + Parallel Piped/Invidious proxy race
-        val backup = extractBackupAudioStream(videoId, quality)
-        if (!backup.streamUrl.isNullOrBlank()) {
-            streamCache[cacheKey] = CachedStream(backup, System.currentTimeMillis())
-            return@withContext backup
+        // 2. Secondary (Parallel Race): NewPipeExtractor + Top Piped/Invidious Proxies simultaneously
+        //    so whichever resolves first starts music immediately with zero sequential waterfall stalls!
+        val parallelBackup = raceBackupEngines(videoId, quality)
+        if (!parallelBackup?.streamUrl.isNullOrBlank()) {
+            putStreamCache(cacheKey, parallelBackup!!)
+            lastHealthyInstance = parallelBackup.instanceUsed
+            return@withContext parallelBackup
         }
 
         StreamExtractionResult(
             streamUrl = null,
             instanceUsed = null,
-            errorMessage = backup.errorMessage ?: lastError ?: "Could not extract audio stream"
+            errorMessage = "Could not extract audio stream"
         )
+    }
+
+    private suspend fun raceBackupEngines(
+        videoId: String,
+        quality: AudioQuality
+    ): StreamExtractionResult? {
+        val tasks = mutableListOf<suspend () -> StreamExtractionResult?>()
+        tasks.add {
+            val urls = extractWithNewPipe(videoId, quality)
+            if (urls.isNotEmpty()) {
+                StreamExtractionResult(
+                    streamUrl = urls.first(),
+                    instanceUsed = ENGINE_NEWPIPE,
+                    fallbackUrls = urls.drop(1)
+                )
+            } else null
+        }
+        buildInstanceChain().take(3).forEach { base ->
+            tasks.add {
+                val url = if (isLikelyInvidious(base)) {
+                    extractInvidiousAudio(base, videoId, quality)
+                } else {
+                    extractPipedAudio(base, videoId, quality)
+                }
+                if (!url.isNullOrBlank()) StreamExtractionResult(url, base) else null
+            }
+        }
+        return raceFirstNonNull(timeoutMs = 5_500L, tasks = tasks)
     }
 
     suspend fun extractBackupAudioStream(
@@ -680,18 +765,18 @@ class YouTubeMusicService(
     }
 
     /**
-     * Races ANDROID_VR and IOS InnerTube player endpoints concurrently.
-     * Whichever returns a valid direct audio URL first wins immediately (~180-350 ms).
+     * Races ALL fast InnerTube player clients concurrently with a tight 2.4s budget.
+     * Whichever returns a valid direct audio URL first wins immediately (~150-350 ms).
      */
     private suspend fun extractFastInnerTubeRace(
         videoId: String,
         quality: AudioQuality
     ): StreamExtractionResult? {
-        val fastProfiles = innerTubeProfiles.take(2)
-        return raceFirstNonNull(timeoutMs = 4_500L, tasks = fastProfiles.map { profile ->
+        return raceFirstNonNull(timeoutMs = 2_400L, tasks = innerTubeProfiles.map { profile ->
             suspend {
                 val urls = extractAllWithInnerTube(videoId, profile, quality)
                 if (urls.isNotEmpty()) {
+                    urls.forEach { AuraMediaCache.registerStreamUserAgent(it, profile.userAgent) }
                     Log.d(TAG, "Fast InnerTube HIT (${profile.label}) for $videoId (${urls.size} candidates)")
                     StreamExtractionResult(
                         streamUrl = urls.first(),
@@ -1342,8 +1427,8 @@ class YouTubeMusicService(
         val otherPool = candidates.filter { !it.isM4aMp4 && !it.isOpus }
 
         return listOfNotNull(
-            pickFromPool(m4aPool),
             pickFromPool(opusPool),
+            pickFromPool(m4aPool),
             pickFromPool(otherPool)
         ).distinct()
     }

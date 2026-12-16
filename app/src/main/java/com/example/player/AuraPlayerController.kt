@@ -18,7 +18,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -313,9 +316,23 @@ class AuraPlayerController(
         val dataSourceFactory = AuraMediaCache.buildCacheDataSourceFactory(appContext)
         val loadControl = AuraMediaCache.buildFastLoadControl()
 
+        val renderersFactory = object : DefaultRenderersFactory(appContext) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(AuraEqualizerAudioProcessor()))
+                    .build()
+            }
+        }
+
         // handleAudioFocus = false so both decks overlap simultaneously during synchronized crossfade.
         // Shared SimpleCache ensures preloaded chunks hand off to AuraPlaybackService with 0ms re-buffering.
-        return ExoPlayer.Builder(appContext)
+        return ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, false)
@@ -833,9 +850,16 @@ class AuraPlayerController(
             .setMediaUri(resolvedUri)
             .build()
 
+        val cacheKey = if (!usedDemo && (track.sourceType == TrackSource.PIPED || track.sourceType == TrackSource.SOUNDCLOUD)) {
+            AuraMediaCache.audioCacheKey(track.id, audioQuality)
+        } else {
+            null
+        }
+
         val mediaItem = MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(resolvedUri)
+            .apply { if (cacheKey != null) setCustomCacheKey(cacheKey) }
             .setRequestMetadata(requestMetadata)
             .setMediaMetadata(metadataBuilder.build())
             .build()
@@ -869,23 +893,14 @@ class AuraPlayerController(
         fadeJob?.cancel()
         loadTrackJob = scope.launch {
             try {
-                val shouldFade = fadeTransitionEnabled && overrideUri == null && !forceDemoFallback
-                val fadeOutJob = if (shouldFade) {
-                    launch {
-                        fadeOutCurrentPlayback(durationMs = (fadeDurationMs / 10L).coerceIn(140L, 220L))
-                    }
-                } else {
-                    null
-                }
-
+                // Never stall stream resolution or ExoPlayer.prepare() waiting for an outgoing fade;
+                // resolve & prepare immediately for sub-second tap-to-audio responsiveness!
                 val resolved = resolvePlayableMedia(
                     track = track,
                     forceDemoFallback = forceDemoFallback,
                     useBackupExtractor = useBackupExtractor,
                     overrideUri = overrideUri
                 )
-
-                fadeOutJob?.join()
 
                 if (resolved == null) {
                     withContext(Dispatchers.Main) { controller.volume = 1.0f }
@@ -904,7 +919,7 @@ class AuraPlayerController(
 
                 withContext(Dispatchers.Main) {
                     if (fadeTransitionEnabled) {
-                        controller.volume = 0.03f
+                        controller.volume = 0.08f
                         pendingFadeIn = true
                     } else {
                         controller.volume = 1.0f
@@ -1141,13 +1156,20 @@ class AuraPlayerController(
         peekNextQueueIndex(current)?.let { idx ->
             current.queue.getOrNull(idx)?.let { upcoming.add(it) }
         }
-        val secondIdx = current.currentIndex + 2
-        if (secondIdx in current.queue.indices) {
-            current.queue.getOrNull(secondIdx)?.let { upcoming.add(it) }
+        for (offset in 2..3) {
+            val idx = current.currentIndex + offset
+            if (idx in current.queue.indices) {
+                current.queue.getOrNull(idx)?.let { upcoming.add(it) }
+            }
         }
         if (upcoming.isNotEmpty()) {
             scope.launch(Dispatchers.IO) {
-                youtubeService.prefetchAudioStreams(upcoming, audioQuality)
+                youtubeService.prefetchAudioStreams(
+                    tracks = upcoming,
+                    quality = audioQuality,
+                    appContext = appContext,
+                    audioBytePreCacheCount = 3
+                )
             }
         }
     }

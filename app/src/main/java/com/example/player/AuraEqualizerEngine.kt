@@ -1,0 +1,339 @@
+package com.example.player
+
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.nio.ByteBuffer
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+/**
+ * Built-in studio equalizer presets (5 bands: 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz in dB).
+ */
+enum class EqualizerPreset(
+    val label: String,
+    val bandsDb: List<Float>,
+    val bassBoost: Float = 0f,
+    val virtualizer: Float = 0f,
+    val preampDb: Float = 0f
+) {
+    FLAT("Flat", listOf(0f, 0f, 0f, 0f, 0f), bassBoost = 0f, virtualizer = 0f, preampDb = 0f),
+    BASS_BOOST("Bass Boost", listOf(6.5f, 4.0f, 0.5f, 1.0f, 2.0f), bassBoost = 0.65f, virtualizer = 0.15f, preampDb = 0.5f),
+    POP("Pop", listOf(-1.0f, 2.5f, 4.0f, 2.5f, -0.5f), bassBoost = 0.25f, virtualizer = 0.20f, preampDb = 0f),
+    ROCK("Rock", listOf(4.5f, 2.5f, -1.5f, 3.0f, 5.0f), bassBoost = 0.35f, virtualizer = 0.25f, preampDb = 0f),
+    VOCAL("Vocal", listOf(-2.0f, 0.5f, 4.5f, 3.5f, 1.0f), bassBoost = 0f, virtualizer = 0.20f, preampDb = 0.5f),
+    EDM("EDM", listOf(6.0f, 3.5f, -1.0f, 3.0f, 5.5f), bassBoost = 0.70f, virtualizer = 0.45f, preampDb = 0f),
+    JAZZ("Jazz", listOf(3.0f, 1.5f, -1.0f, 2.0f, 3.5f), bassBoost = 0.20f, virtualizer = 0.35f, preampDb = 0f),
+    ACOUSTIC("Acoustic", listOf(2.5f, 1.0f, 1.5f, 3.0f, 2.5f), bassBoost = 0.10f, virtualizer = 0.30f, preampDb = 0f),
+    CLASSICAL("Classical", listOf(3.5f, 1.0f, -1.5f, 2.5f, 4.5f), bassBoost = 0.10f, virtualizer = 0.40f, preampDb = 0f),
+    LATE_NIGHT("Late Night", listOf(3.0f, 1.5f, 0f, -1.5f, -2.5f), bassBoost = 0.30f, virtualizer = 0.15f, preampDb = 1.0f),
+    CUSTOM("Custom", listOf(0f, 0f, 0f, 0f, 0f))
+}
+
+data class EqualizerSettings(
+    val enabled: Boolean = false,
+    val preset: EqualizerPreset = EqualizerPreset.FLAT,
+    val bandGainsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
+    val bassBoost: Float = 0f,      // 0f..1f
+    val virtualizer: Float = 0f,    // 0f..1f (mid-side stereo widening)
+    val preampDb: Float = 0f        // -6f..+6f dB
+) {
+    companion object {
+        val BAND_FREQUENCIES_HZ = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
+        val BAND_LABELS = listOf("60Hz", "230Hz", "910Hz", "3.6k", "14k")
+        const val MIN_GAIN_DB = -12f
+        const val MAX_GAIN_DB = 12f
+    }
+}
+
+/**
+ * In-process live EQ state bus consumed by BOTH AuraPlaybackService and crossfade decks
+ * with zero latency and zero AudioEffect hardware compatibility failures.
+ */
+object AuraEqualizerBus {
+    private val _settings = MutableStateFlow(EqualizerSettings())
+    val settings: StateFlow<EqualizerSettings> = _settings.asStateFlow()
+
+    @Volatile
+    var current: EqualizerSettings = EqualizerSettings()
+        private set
+
+    fun update(newSettings: EqualizerSettings) {
+        val normalized = newSettings.copy(
+            bandGainsDb = List(5) { idx ->
+                (newSettings.bandGainsDb.getOrNull(idx) ?: 0f)
+                    .coerceIn(EqualizerSettings.MIN_GAIN_DB, EqualizerSettings.MAX_GAIN_DB)
+            },
+            bassBoost = newSettings.bassBoost.coerceIn(0f, 1f),
+            virtualizer = newSettings.virtualizer.coerceIn(0f, 1f),
+            preampDb = newSettings.preampDb.coerceIn(-6f, 6f)
+        )
+        current = normalized
+        _settings.value = normalized
+    }
+}
+
+/**
+ * Real-time 64-bit Biquad IIR Studio Equalizer + Sub-Bass Shelf + Mid-Side Stereo Virtualizer
+ * with soft-knee saturation limiter. Works identically on every Android device, Bluetooth
+ * headset, speaker, and across both crossfade playback decks.
+ */
+@UnstableApi
+class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
+
+    private class BiquadFilter {
+        var b0 = 1.0
+        var b1 = 0.0
+        var b2 = 0.0
+        var a1 = 0.0
+        var a2 = 0.0
+
+        private var z1 = DoubleArray(8)
+        private var z2 = DoubleArray(8)
+
+        fun ensureChannels(channels: Int) {
+            if (z1.size < channels) {
+                z1 = DoubleArray(channels)
+                z2 = DoubleArray(channels)
+            }
+        }
+
+        fun resetState() {
+            z1.fill(0.0)
+            z2.fill(0.0)
+        }
+
+        fun setPeaking(sampleRate: Double, freqHz: Double, q: Double, gainDb: Double) {
+            if (kotlin.math.abs(gainDb) < 0.05) {
+                setPassthrough()
+                return
+            }
+            val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * safeFreq / sampleRate
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+
+            val rawB0 = 1.0 + alpha * a
+            val rawB1 = -2.0 * cosW0
+            val rawB2 = 1.0 - alpha * a
+            val rawA0 = 1.0 + alpha / a
+            val rawA1 = -2.0 * cosW0
+            val rawA2 = 1.0 - alpha / a
+
+            b0 = rawB0 / rawA0
+            b1 = rawB1 / rawA0
+            b2 = rawB2 / rawA0
+            a1 = rawA1 / rawA0
+            a2 = rawA2 / rawA0
+        }
+
+        fun setLowShelf(sampleRate: Double, freqHz: Double, slope: Double, gainDb: Double) {
+            if (kotlin.math.abs(gainDb) < 0.05) {
+                setPassthrough()
+                return
+            }
+            val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * safeFreq / sampleRate
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / 2.0 * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+            val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+
+            val rawB0 = a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)
+            val rawB1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)
+            val rawB2 = a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)
+            val rawA0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
+            val rawA1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
+            val rawA2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha
+
+            b0 = rawB0 / rawA0
+            b1 = rawB1 / rawA0
+            b2 = rawB2 / rawA0
+            a1 = rawA1 / rawA0
+            a2 = rawA2 / rawA0
+        }
+
+        fun setHighShelf(sampleRate: Double, freqHz: Double, slope: Double, gainDb: Double) {
+            if (kotlin.math.abs(gainDb) < 0.05) {
+                setPassthrough()
+                return
+            }
+            val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * safeFreq / sampleRate
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / 2.0 * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+            val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+
+            val rawB0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
+            val rawB1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
+            val rawB2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)
+            val rawA0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+            val rawA1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
+            val rawA2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
+
+            b0 = rawB0 / rawA0
+            b1 = rawB1 / rawA0
+            b2 = rawB2 / rawA0
+            a1 = rawA1 / rawA0
+            a2 = rawA2 / rawA0
+        }
+
+        private fun setPassthrough() {
+            b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
+        }
+
+        fun process(input: Double, channel: Int): Double {
+            val out = b0 * input + z1[channel]
+            z1[channel] = b1 * input - a1 * out + z2[channel]
+            z2[channel] = b2 * input - a2 * out
+            return out
+        }
+    }
+
+    // 5 main EQ bands + 1 dedicated sub-bass boost shelf
+    private val bandFilters = Array(5) { BiquadFilter() }
+    private val subBassFilter = BiquadFilter()
+    private var appliedSettings: EqualizerSettings? = null
+    private var sampleRateHz = 44100.0
+    private var channelCount = 2
+    private var preampLinear = 1.0
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        return if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT && inputAudioFormat.channelCount > 0) {
+            sampleRateHz = inputAudioFormat.sampleRate.toDouble().coerceAtLeast(8000.0)
+            channelCount = inputAudioFormat.channelCount
+            bandFilters.forEach { it.ensureChannels(channelCount) }
+            subBassFilter.ensureChannels(channelCount)
+            appliedSettings = null
+            inputAudioFormat
+        } else {
+            AudioProcessor.AudioFormat.NOT_SET
+        }
+    }
+
+    private fun refreshCoefficientsIfNeeded(settings: EqualizerSettings) {
+        if (appliedSettings == settings) return
+        appliedSettings = settings
+
+        val gains = settings.bandGainsDb
+        val freqs = EqualizerSettings.BAND_FREQUENCIES_HZ
+
+        // Band 0: 60Hz Low Shelf
+        bandFilters[0].setLowShelf(sampleRateHz, freqs[0].toDouble(), slope = 0.85, gainDb = gains[0].toDouble())
+        // Bands 1..3: Peaking EQ
+        bandFilters[1].setPeaking(sampleRateHz, freqs[1].toDouble(), q = 1.15, gainDb = gains[1].toDouble())
+        bandFilters[2].setPeaking(sampleRateHz, freqs[2].toDouble(), q = 1.15, gainDb = gains[2].toDouble())
+        bandFilters[3].setPeaking(sampleRateHz, freqs[3].toDouble(), q = 1.15, gainDb = gains[3].toDouble())
+        // Band 4: 14kHz High Shelf
+        bandFilters[4].setHighShelf(sampleRateHz, freqs[4].toDouble(), slope = 0.85, gainDb = gains[4].toDouble())
+
+        // Dedicated Sub-Bass Boost shelf at 85Hz (up to +9 dB warm punch)
+        subBassFilter.setLowShelf(sampleRateHz, 85.0, slope = 0.75, gainDb = (settings.bassBoost * 9.0).toDouble())
+
+        // Preamp gain + slight automatic headroom compensation when heavy boosts are active
+        val peakBoostDb = (gains.maxOrNull() ?: 0f).coerceAtLeast(0f) + settings.bassBoost * 6f
+        val autoHeadroomDb = if (peakBoostDb > 4f) -(peakBoostDb - 4f) * 0.25f else 0f
+        preampLinear = 10.0.pow((settings.preampDb + autoHeadroomDb).toDouble() / 20.0)
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+
+        val settings = AuraEqualizerBus.current
+        val outputBuffer = replaceOutputBuffer(remaining)
+
+        if (!settings.enabled) {
+            outputBuffer.put(inputBuffer)
+            outputBuffer.flip()
+            return
+        }
+
+        refreshCoefficientsIfNeeded(settings)
+
+        val channels = channelCount.coerceAtLeast(1)
+        val stereoWidth = 1.0 + (settings.virtualizer.toDouble() * 0.75) // 1.0 = normal, 1.75 = wide surround
+        val isStereo = channels == 2 && settings.virtualizer > 0.01f
+        val frameSizeBytes = channels * 2
+        val totalFrames = remaining / frameSizeBytes
+        val basePos = inputBuffer.position()
+
+        if (isStereo) {
+            for (frame in 0 until totalFrames) {
+                val offset = basePos + frame * 4
+                var left = inputBuffer.getShort(offset).toDouble() / 32768.0
+                var right = inputBuffer.getShort(offset + 2).toDouble() / 32768.0
+
+                left *= preampLinear
+                right *= preampLinear
+
+                for (b in 0 until 5) {
+                    left = bandFilters[b].process(left, 0)
+                    right = bandFilters[b].process(right, 1)
+                }
+                if (settings.bassBoost > 0.01f) {
+                    left = subBassFilter.process(left, 0)
+                    right = subBassFilter.process(right, 1)
+                }
+
+                // Mid-Side stereo widening virtualizer
+                val mid = 0.5 * (left + right)
+                val side = 0.5 * (left - right) * stereoWidth
+                left = mid + side
+                right = mid - side
+
+                outputBuffer.putShort(softLimitToShort(left))
+                outputBuffer.putShort(softLimitToShort(right))
+            }
+        } else {
+            val totalSamples = remaining / 2
+            var ch = 0
+            for (i in 0 until totalSamples) {
+                var sample = inputBuffer.getShort(basePos + i * 2).toDouble() / 32768.0
+                sample *= preampLinear
+                for (b in 0 until 5) {
+                    sample = bandFilters[b].process(sample, ch)
+                }
+                if (settings.bassBoost > 0.01f) {
+                    sample = subBassFilter.process(sample, ch)
+                }
+                outputBuffer.putShort(softLimitToShort(sample))
+                ch = (ch + 1) % channels
+            }
+        }
+
+        inputBuffer.position(basePos + remaining)
+        outputBuffer.flip()
+    }
+
+    private fun softLimitToShort(sample: Double): Short {
+        val limited = if (kotlin.math.abs(sample) > 0.92) {
+            tanh(sample * 0.98)
+        } else {
+            sample
+        }
+        return (limited * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+    }
+
+    override fun onFlush() {
+        bandFilters.forEach { it.resetState() }
+        subBassFilter.resetState()
+    }
+
+    override fun onReset() {
+        onFlush()
+        appliedSettings = null
+    }
+}

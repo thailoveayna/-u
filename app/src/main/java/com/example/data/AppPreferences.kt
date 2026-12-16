@@ -1,6 +1,8 @@
 package com.example.data
 
 import android.content.Context
+import com.example.player.EqualizerPreset
+import com.example.player.EqualizerSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -155,6 +157,94 @@ class AppPreferences(context: Context) {
             prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, value).apply()
         }
 
+    // --- Studio Equalizer Persistence ---
+
+    fun loadEqualizerSettings(): EqualizerSettings {
+        val enabled = prefs.getBoolean(KEY_EQ_ENABLED, false)
+        val presetName = prefs.getString(KEY_EQ_PRESET, EqualizerPreset.FLAT.name).orEmpty()
+        val preset = runCatching { EqualizerPreset.valueOf(presetName) }.getOrDefault(EqualizerPreset.FLAT)
+        val rawBands = prefs.getString(KEY_EQ_BANDS, null)
+        val bands = if (!rawBands.isNullOrBlank()) {
+            val parts = rawBands.split(",").mapNotNull { it.toFloatOrNull() }
+            if (parts.size == 5) parts else preset.bandsDb
+        } else {
+            preset.bandsDb
+        }
+        val bassBoost = prefs.getFloat(KEY_EQ_BASS_BOOST, preset.bassBoost).coerceIn(0f, 1f)
+        val virtualizer = prefs.getFloat(KEY_EQ_VIRTUALIZER, preset.virtualizer).coerceIn(0f, 1f)
+        val preampDb = prefs.getFloat(KEY_EQ_PREAMP_DB, preset.preampDb).coerceIn(-6f, 6f)
+        return EqualizerSettings(
+            enabled = enabled,
+            preset = preset,
+            bandGainsDb = bands,
+            bassBoost = bassBoost,
+            virtualizer = virtualizer,
+            preampDb = preampDb
+        )
+    }
+
+    fun saveEqualizerSettings(settings: EqualizerSettings) {
+        prefs.edit()
+            .putBoolean(KEY_EQ_ENABLED, settings.enabled)
+            .putString(KEY_EQ_PRESET, settings.preset.name)
+            .putString(KEY_EQ_BANDS, settings.bandGainsDb.joinToString(","))
+            .putFloat(KEY_EQ_BASS_BOOST, settings.bassBoost)
+            .putFloat(KEY_EQ_VIRTUALIZER, settings.virtualizer)
+            .putFloat(KEY_EQ_PREAMP_DB, settings.preampDb)
+            .apply()
+    }
+
+    // --- Persistent Disk Stream URL Cache (avoids re-extracting fresh YouTube URLs on reopen) ---
+
+    fun loadPersistedStreamUrls(): Map<String, Triple<String, List<String>, Long>> {
+        val raw = prefs.getString(KEY_STREAM_URL_CACHE, null) ?: return emptyMap()
+        return try {
+            val root = org.json.JSONObject(raw)
+            val result = mutableMapOf<String, Triple<String, List<String>, Long>>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val obj = root.optJSONObject(key) ?: continue
+                val url = obj.optString("u", "")
+                val ts = obj.optLong("t", 0L)
+                if (url.isBlank() || ts <= 0L) continue
+                val fbArr = obj.optJSONArray("f")
+                val fallbacks = mutableListOf<String>()
+                if (fbArr != null) {
+                    for (i in 0 until fbArr.length()) {
+                        val fb = fbArr.optString(i, "")
+                        if (fb.isNotBlank()) fallbacks.add(fb)
+                    }
+                }
+                result[key] = Triple(url, fallbacks, ts)
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun savePersistedStreamUrls(entries: Map<String, Triple<String, List<String>, Long>>) {
+        try {
+            val root = org.json.JSONObject()
+            entries.entries
+                .sortedByDescending { it.value.third }
+                .take(80)
+                .forEach { (key, triple) ->
+                    val obj = org.json.JSONObject().apply {
+                        put("u", triple.first)
+                        put("t", triple.third)
+                        val arr = org.json.JSONArray()
+                        triple.second.take(3).forEach { arr.put(it) }
+                        put("f", arr)
+                    }
+                    root.put(key, obj)
+                }
+            prefs.edit().putString(KEY_STREAM_URL_CACHE, root.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "aura_app_prefs"
         private const val KEY_FIRST_LAUNCH_DONE = "has_completed_first_launch"
@@ -169,5 +259,12 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_SKIPPED_UPDATE_SIGNATURE = "skipped_update_signature"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_EQ_ENABLED = "eq_enabled"
+        private const val KEY_EQ_PRESET = "eq_preset"
+        private const val KEY_EQ_BANDS = "eq_bands_db"
+        private const val KEY_EQ_BASS_BOOST = "eq_bass_boost"
+        private const val KEY_EQ_VIRTUALIZER = "eq_virtualizer"
+        private const val KEY_EQ_PREAMP_DB = "eq_preamp_db"
+        private const val KEY_STREAM_URL_CACHE = "persisted_stream_url_cache_v1"
     }
 }
