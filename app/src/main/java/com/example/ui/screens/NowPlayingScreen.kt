@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -51,13 +52,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
@@ -71,7 +72,6 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speaker
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VolumeUp
@@ -105,6 +105,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -143,7 +144,6 @@ import com.example.ui.components.rememberLiquidBackdropState
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
-import com.example.ui.theme.GlassBorderBright
 import com.example.ui.theme.GlassBorderSubtle
 import com.example.ui.theme.GlassFillDark
 import com.example.ui.theme.GlassFillLight
@@ -183,18 +183,23 @@ fun NowPlayingScreen(
     onClearUpcomingQueue: () -> Unit,
     onRetryLyrics: () -> Unit
 ) {
-    BackHandler { onCollapse() }
+    var activeTab by remember { mutableStateOf(PlayerTab.PLAYER) }
+    BackHandler {
+        if (activeTab != PlayerTab.PLAYER) {
+            activeTab = PlayerTab.PLAYER
+        } else {
+            onCollapse()
+        }
+    }
 
     val track = playerState.currentTrack ?: return
     val accent = playerState.ambientPalette.primary
-    var activeTab by remember { mutableStateOf(PlayerTab.PLAYER) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val dismissOffsetY = remember { Animatable(0f) }
 
     val dragProgress = (dismissOffsetY.value / 720f).coerceIn(0f, 1f)
     val sheetCornerRadius = (dragProgress * 36f).dp
-
     val playerBackdrop = rememberLiquidBackdropState()
 
     Box(
@@ -250,7 +255,7 @@ fun NowPlayingScreen(
                 }
             }
     ) {
-        // Dedicated Sibling Backdrop Source for Now Playing glass chrome
+        // Dedicated Sibling Backdrop Source for Now Playing Liquid Glass chrome
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -258,12 +263,28 @@ fun NowPlayingScreen(
         ) {
             AmbientGlowBackground(
                 palette = playerState.ambientPalette,
-                intensity = 1.35f
+                intensity = 1.45f
+            )
+
+            // Soft Apple Music-style bottom vignette so white controls float crisply with zero heavy card
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x28000000),
+                                Color.Transparent,
+                                Color(0x52050609),
+                                Color(0xA6040508)
+                            )
+                        )
+                    )
             )
 
             ChristmasSnowfallOverlay(
                 visible = snowfallEnabled,
-                flakeCount = 46,
+                flakeCount = 42,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -274,10 +295,10 @@ fun NowPlayingScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                    .padding(horizontal = 22.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Subtle swipe-down handle pill (works on all tabs)
+                // Apple Music minimal drag handle pill (swipe down or tap to collapse)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -308,219 +329,177 @@ fun NowPlayingScreen(
                                 }
                             )
                         }
-                        .padding(top = 2.dp, bottom = 8.dp),
+                        .clickable { onCollapse() }
+                        .padding(top = 4.dp, bottom = 10.dp)
+                        .testTag("collapse_now_playing_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(40.dp)
-                            .height(4.dp)
+                            .width(38.dp)
+                            .height(4.5.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.28f))
+                            .background(Color.White.copy(alpha = 0.34f))
                     )
                 }
 
-                // Top Bar: Liquid Glass Circular Collapse + Segmented Glass Tabs + Circular Add-to-Playlist
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 560.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Compact Mini Track Header when browsing Lyrics or Up Next (Apple Music pattern)
+                AnimatedVisibility(
+                    visible = activeTab != PlayerTab.PLAYER,
+                    enter = fadeIn(tween(200)),
+                    exit = fadeOut(tween(150))
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .liquidBackdropGlass(
-                                shape = CircleShape,
-                                cornerRadius = 23.dp,
-                                blurRadius = 18.dp,
-                                refractionHeight = 12.dp,
-                                refractionAmount = 16.dp,
-                                surfaceTint = Color(0x64090B12),
-                                fallbackColor = Color(0xDF12141E),
-                                borderHighlightAlpha = 0.38f
-                            )
-                            .clip(CircleShape)
-                            .tactilePressScale(
-                                pressedScale = 0.90f,
-                                enableHaptic = true,
-                                onClick = onCollapse
-                            )
-                            .testTag("collapse_now_playing_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Minimize player",
-                            tint = InkPrimary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-
-                    val segShape = RoundedCornerShape(50)
                     Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .liquidBackdropGlass(
-                                shape = segShape,
-                                cornerRadius = 24.dp,
-                                blurRadius = 20.dp,
-                                refractionHeight = 12.dp,
-                                refractionAmount = 16.dp,
-                                surfaceTint = Color(0x68090B12),
-                                fallbackColor = Color(0xDF12141E),
-                                borderHighlightAlpha = 0.38f
-                            )
-                            .clip(segShape)
-                            .padding(4.dp)
+                            .fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .padding(bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PlayerTab.entries.forEach { tab ->
-                            val selected = activeTab == tab
-                            val tabBg by animateColorAsState(
-                                targetValue = if (selected) accent.copy(alpha = 0.44f) else Color.Transparent,
-                                animationSpec = tween(220),
-                                label = "player_tab_bg"
+                        TrackArtwork(
+                            track = track,
+                            size = 46.dp,
+                            cornerRadius = 10.dp,
+                            modifier = Modifier
+                                .tactilePressScale(pressedScale = 0.94f, onClick = { activeTab = PlayerTab.PLAYER })
+                                .testTag("player_tab_player")
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { activeTab = PlayerTab.PLAYER }
+                        ) {
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            val tabText by animateColorAsState(
-                                targetValue = if (selected) Color.White else InkSecondary,
-                                animationSpec = tween(220),
-                                label = "player_tab_text"
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.68f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(tabBg)
-                                    .tactilePressScale(
-                                        pressedScale = 0.94f,
-                                        enableHaptic = true,
-                                        onClick = { activeTab = tab }
-                                    )
-                                    .padding(vertical = 9.dp)
-                                    .testTag("player_tab_${tab.name.lowercase()}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = tabText,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTogglePlayPause()
+                            },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { activeTab = PlayerTab.PLAYER },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Back to player",
+                                tint = Color.White.copy(alpha = 0.80f),
+                                modifier = Modifier.size(26.dp)
+                            )
                         }
                     }
+                }
 
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .liquidBackdropGlass(
-                                shape = CircleShape,
-                                cornerRadius = 23.dp,
-                                blurRadius = 18.dp,
-                                refractionHeight = 12.dp,
-                                refractionAmount = 16.dp,
-                                surfaceTint = Color(0x64090B12),
-                                fallbackColor = Color(0xDF12141E),
-                                borderHighlightAlpha = 0.38f
+                // Main Content Area: Player / Lyrics / Up Next
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = activeTab,
+                        transitionSpec = {
+                            (fadeIn(tween(240)) + scaleIn(initialScale = 0.97f, animationSpec = tween(240))) togetherWith
+                                (fadeOut(tween(180)) + scaleOut(targetScale = 0.97f, animationSpec = tween(180)))
+                        },
+                        label = "now_playing_tab_transition"
+                    ) { tab ->
+                        when (tab) {
+                            PlayerTab.PLAYER -> AppleMinimalPlayerContent(
+                                track = track,
+                                playerState = playerState,
+                                audioSpectrum = audioSpectrum,
+                                isLiked = isLiked,
+                                accent = accent,
+                                onTogglePlayPause = onTogglePlayPause,
+                                onSkipNext = onSkipNext,
+                                onSkipPrevious = onSkipPrevious,
+                                onSeekTo = onSeekTo,
+                                onToggleShuffle = onToggleShuffle,
+                                onCycleRepeat = onCycleRepeat,
+                                onToggleLike = onToggleLike,
+                                onOpenAddToPlaylist = onOpenAddToPlaylist
                             )
-                            .clip(CircleShape)
-                            .tactilePressScale(
-                                pressedScale = 0.90f,
-                                enableHaptic = true,
-                                onClick = onOpenAddToPlaylist
+
+                            PlayerTab.UP_NEXT -> QueueTabContent(
+                                queue = playerState.queue,
+                                currentIndex = playerState.currentIndex,
+                                accent = accent,
+                                onJumpTo = onJumpToQueueIndex,
+                                onMoveItem = onMoveQueueItem,
+                                onRemoveItem = onRemoveQueueItem,
+                                onClearUpcoming = onClearUpcomingQueue
                             )
-                            .testTag("now_playing_add_playlist_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlaylistAdd,
-                            contentDescription = "Add to playlist",
-                            tint = InkPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
+
+                            PlayerTab.LYRICS -> LyricsTabContent(
+                                track = track,
+                                lyricsState = lyricsState,
+                                positionMs = playerState.positionMs,
+                                accent = accent,
+                                onSeekTo = onSeekTo,
+                                onRetry = onRetryLyrics
+                            )
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp)
-            ) {
-                AnimatedContent(
-                    targetState = activeTab,
-                    transitionSpec = {
-                        val goingRight = targetState.ordinal > initialState.ordinal
-                        val enterOffset: (Int) -> Int = { if (goingRight) it / 4 else -it / 4 }
-                        val exitOffset: (Int) -> Int = { if (goingRight) -it / 4 else it / 4 }
-                        (slideInHorizontally(
-                            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
-                            initialOffsetX = enterOffset
-                        ) + fadeIn(tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220))) togetherWith
-                            (slideOutHorizontally(
-                                animationSpec = tween(200),
-                                targetOffsetX = exitOffset
-                            ) + fadeOut(tween(170)) + scaleOut(targetScale = 0.97f, animationSpec = tween(170)))
+                // Apple Music Minimal Bottom Utility Dock (Lyrics • Timer • Audio Output Glass Pill • Speed • Queue)
+                AppleBottomUtilityDock(
+                    activeTab = activeTab,
+                    audioOutputDevice = audioOutputDevice,
+                    sleepTimerActive = playerState.sleepTimerMode != SleepTimerMode.OFF,
+                    playbackSpeed = playerState.playbackSpeed,
+                    accent = accent,
+                    onToggleLyrics = {
+                        activeTab = if (activeTab == PlayerTab.LYRICS) PlayerTab.PLAYER else PlayerTab.LYRICS
                     },
-                    label = "now_playing_tab_transition"
-                ) { tab ->
-                    when (tab) {
-                        PlayerTab.PLAYER -> MainPlayerTabContent(
-                            track = track,
-                            playerState = playerState,
-                            audioSpectrum = audioSpectrum,
-                            audioOutputDevice = audioOutputDevice,
-                            isLiked = isLiked,
-                            accent = accent,
-                            onTogglePlayPause = onTogglePlayPause,
-                            onSkipNext = onSkipNext,
-                            onSkipPrevious = onSkipPrevious,
-                            onSeekTo = onSeekTo,
-                            onToggleShuffle = onToggleShuffle,
-                            onCycleRepeat = onCycleRepeat,
-                            onToggleLike = onToggleLike,
-                            onOpenAudioOutput = onOpenAudioOutput,
-                            onOpenSleepTimer = onOpenSleepTimer,
-                            onOpenPlaybackSpeed = onOpenPlaybackSpeed,
-                            onJumpToLyrics = { activeTab = PlayerTab.LYRICS },
-                            onJumpToQueue = { activeTab = PlayerTab.UP_NEXT }
-                        )
-
-                        PlayerTab.UP_NEXT -> QueueTabContent(
-                            queue = playerState.queue,
-                            currentIndex = playerState.currentIndex,
-                            accent = accent,
-                            onJumpTo = onJumpToQueueIndex,
-                            onMoveItem = onMoveQueueItem,
-                            onRemoveItem = onRemoveQueueItem,
-                            onClearUpcoming = onClearUpcomingQueue
-                        )
-
-                        PlayerTab.LYRICS -> LyricsTabContent(
-                            track = track,
-                            lyricsState = lyricsState,
-                            positionMs = playerState.positionMs,
-                            accent = accent,
-                            onSeekTo = onSeekTo,
-                            onRetry = onRetryLyrics
-                        )
-                    }
-                }
+                    onOpenSleepTimer = onOpenSleepTimer,
+                    onOpenAudioOutput = onOpenAudioOutput,
+                    onOpenPlaybackSpeed = onOpenPlaybackSpeed,
+                    onToggleQueue = {
+                        activeTab = if (activeTab == PlayerTab.UP_NEXT) PlayerTab.PLAYER else PlayerTab.UP_NEXT
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                )
             }
-        }
         }
     }
 }
 
 @Composable
-private fun MainPlayerTabContent(
+private fun AppleMinimalPlayerContent(
     track: Track,
     playerState: PlayerState,
     audioSpectrum: AudioSpectrumFrame,
-    audioOutputDevice: AudioOutputDevice,
     isLiked: Boolean,
     accent: Color,
     onTogglePlayPause: () -> Unit,
@@ -530,11 +509,7 @@ private fun MainPlayerTabContent(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
-    onOpenAudioOutput: () -> Unit,
-    onOpenSleepTimer: () -> Unit,
-    onOpenPlaybackSpeed: () -> Unit,
-    onJumpToLyrics: () -> Unit,
-    onJumpToQueue: () -> Unit
+    onOpenAddToPlaylist: () -> Unit
 ) {
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragMs by remember { mutableFloatStateOf(0f) }
@@ -545,23 +520,24 @@ private fun MainPlayerTabContent(
 
     val durationMs = playerState.durationMs.coerceAtLeast(1L)
     val displayedPosMs = if (isDraggingSlider) sliderDragMs.toLong() else playerState.positionMs.coerceIn(0L, durationMs)
+    val remainingMs = (durationMs - displayedPosMs).coerceAtLeast(0L)
 
     val liveBass by animateFloatAsState(
         targetValue = if (playerState.isPlaying) audioSpectrum.bass else 0f,
-        animationSpec = tween(durationMillis = 75),
+        animationSpec = tween(durationMillis = 80),
         label = "live_bass"
     )
     val liveLevel by animateFloatAsState(
         targetValue = if (playerState.isPlaying) audioSpectrum.level else 0f,
-        animationSpec = tween(durationMillis = 75),
+        animationSpec = tween(durationMillis = 80),
         label = "live_level"
     )
 
-    // Apple Music / SimpMusic style breathing scale: expands when playing, settles softly when paused
+    // Apple Music iconic artwork breathing: full proud size while playing, gently settles down when paused
     val playingArtworkScale by animateFloatAsState(
-        targetValue = if (playerState.isPlaying) 1.0f else 0.91f,
+        targetValue = if (playerState.isPlaying) 1.0f else 0.86f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = 0.78f,
             stiffness = Spring.StiffnessLow
         ),
         label = "artwork_playing_scale"
@@ -572,13 +548,57 @@ private fun MainPlayerTabContent(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.SpaceEvenly
     ) {
-        // Large Glowing Artwork with Liquid Glass Optical Refraction + Live Swipe-to-Skip Physics
+        // Subtle Crossfade / 30s Preload Whisper Pill (only shown when preloaded or crossfading)
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.80f)
-                .widthIn(max = 315.dp)
+                .fillMaxWidth()
+                .height(26.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val statusLabel = when {
+                playerState.isCrossfading -> "Sync Crossfading…"
+                !playerState.preloadedNextTrackTitle.isNullOrBlank() -> "Up Next Ready • ${playerState.preloadedNextTrackTitle}"
+                else -> null
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = statusLabel != null,
+                enter = fadeIn(tween(300)),
+                exit = fadeOut(tween(250))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = if (playerState.isCrossfading) AuraCyan else Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = statusLabel.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 240.dp)
+                    )
+                }
+            }
+        }
+
+        // Large Apple Music Hero Album Artwork (crisp, zero distortion, swipe left/right to skip)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.88f)
+                .widthIn(max = 356.dp)
                 .aspectRatio(1f)
                 .pointerInput(track.id) {
                     detectHorizontalDragGestures(
@@ -630,35 +650,14 @@ private fun MainPlayerTabContent(
             contentAlignment = Alignment.Center
         ) {
             val dragFraction = (abs(artworkDragX.value) / 360f).coerceIn(0f, 1f)
-            // Soft luminous audio-reactive halo behind artwork
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val haloScale = playingArtworkScale * (1.06f + liveBass * 0.09f - dragFraction * 0.08f)
-                        scaleX = haloScale
-                        scaleY = haloScale
-                        alpha = if (playerState.isPlaying) (0.85f + liveLevel * 0.15f) else 0.68f
-                    }
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                accent.copy(alpha = 0.54f),
-                                playerState.ambientPalette.secondary.copy(alpha = 0.24f),
-                                Color.Transparent
-                            )
-                        ),
-                        shape = RoundedCornerShape(36.dp)
-                    )
-            )
             AnimatedContent(
                 targetState = track,
                 transitionSpec = {
                     val dir = swipeDirection
                     (slideInHorizontally(
-                        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
-                    ) { dir * (it / 2) } + fadeIn(tween(240)) + scaleIn(initialScale = 0.88f, animationSpec = tween(240))) togetherWith
-                        (slideOutHorizontally(tween(180)) { -dir * (it / 2) } + fadeOut(tween(160)) + scaleOut(targetScale = 0.88f, animationSpec = tween(160)))
+                        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+                    ) { dir * (it / 2) } + fadeIn(tween(240)) + scaleIn(initialScale = 0.90f, animationSpec = tween(240))) togetherWith
+                        (slideOutHorizontally(tween(180)) { -dir * (it / 2) } + fadeOut(tween(160)) + scaleOut(targetScale = 0.90f, animationSpec = tween(160)))
                 },
                 contentKey = { it.id },
                 label = "artwork_track_switch"
@@ -668,375 +667,544 @@ private fun MainPlayerTabContent(
                         .fillMaxSize()
                         .graphicsLayer {
                             translationX = artworkDragX.value
-                            rotationZ = (artworkDragX.value / 34f).coerceIn(-11f, 11f)
-                            val dynamicScale = playingArtworkScale * (1f + liveBass * 0.022f - dragFraction * 0.08f)
+                            rotationZ = (artworkDragX.value / 38f).coerceIn(-10f, 10f)
+                            val dynamicScale = playingArtworkScale * (1f + liveBass * 0.014f - dragFraction * 0.06f)
                             scaleX = dynamicScale
                             scaleY = dynamicScale
-                            alpha = 1f - (dragFraction * 0.35f)
+                            alpha = 1f - (dragFraction * 0.30f)
                         }
                         .shadow(
-                            elevation = if (playerState.isPlaying) 28.dp else 14.dp,
-                            shape = RoundedCornerShape(28.dp),
-                            ambientColor = accent,
-                            spotColor = accent
+                            elevation = if (playerState.isPlaying) 32.dp else 12.dp,
+                            shape = RoundedCornerShape(20.dp),
+                            ambientColor = Color.Black,
+                            spotColor = accent.copy(alpha = 0.65f)
                         )
-                        .clip(RoundedCornerShape(28.dp))
+                        .clip(RoundedCornerShape(20.dp))
                 ) {
-                    // Crisp, razor-sharp album artwork (no self-distortion), framed with subtle specular rim
                     TrackArtwork(
                         track = animatedTrack,
-                        size = 300.dp,
-                        cornerRadius = 28.dp,
+                        size = 340.dp,
+                        cornerRadius = 20.dp,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
-        // True Liquid Glass Control Panel (refracts atmospheric backdrop + snowflakes behind controls)
-        val panelShape = RoundedCornerShape(28.dp)
-        Box(
+        // Floating Apple Music Typography & Minimal Glass Action Buttons (no heavy box!)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidBackdropGlass(
-                    shape = panelShape,
-                    cornerRadius = 28.dp,
-                    blurRadius = 22.dp,
-                    refractionHeight = 16.dp,
-                    refractionAmount = 22.dp,
-                    chromaticAberration = true,
-                    surfaceTint = Color(0x6E090B12),
-                    fallbackColor = Color(0xE611131C),
-                    borderHighlightAlpha = 0.42f,
-                    accentBorderTint = accent
-                )
-                .clip(panelShape)
-                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .padding(horizontal = 4.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // Title, Artist, Source Badge & Like Button
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = InkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = track.artist,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = InkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            TrackSourceBadge(sourceType = track.sourceType, compact = false)
-                        }
-                    }
-                    val heartScale by animateFloatAsState(
-                        targetValue = if (isLiked) 1.18f else 1.0f,
-                        animationSpec = spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium),
-                        label = "now_playing_heart_scale"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 22.sp,
+                            letterSpacing = (-0.3).sp
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleLike()
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("now_playing_like_button")
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = if (isLiked) "Unlike song" else "Like song",
-                            tint = if (isLiked) AuraRose else InkPrimary,
-                            modifier = Modifier
-                                .size(26.dp)
-                                .graphicsLayer {
-                                    scaleX = heartScale
-                                    scaleY = heartScale
-                                }
+                        Text(
+                            text = track.artist,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+                            color = Color.White.copy(alpha = 0.68f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        TrackSourceBadge(sourceType = track.sourceType, compact = true)
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
-                // Interactive Audio-Reactive Resonant Waveform Seek Bar
-                ResonantWaveSeekBar(
-                    positionMs = displayedPosMs,
-                    durationMs = durationMs,
-                    isPlaying = playerState.isPlaying,
-                    audioSpectrum = audioSpectrum,
-                    accentColor = accent,
-                    secondaryColor = playerState.ambientPalette.secondary,
-                    onScrub = { targetMs ->
-                        isDraggingSlider = true
-                        sliderDragMs = targetMs.toFloat()
-                    },
-                    onScrubFinished = { targetMs ->
-                        onSeekTo(targetMs)
-                        isDraggingSlider = false
+                // Compact circular Liquid Glass Heart button
+                val heartScale by animateFloatAsState(
+                    targetValue = if (isLiked) 1.16f else 1.0f,
+                    animationSpec = spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium),
+                    label = "now_playing_heart_scale"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .liquidBackdropGlass(
+                            shape = CircleShape,
+                            cornerRadius = 20.dp,
+                            blurRadius = 16.dp,
+                            refractionHeight = 10.dp,
+                            refractionAmount = 14.dp,
+                            surfaceTint = Color(0x5210121A),
+                            fallbackColor = Color(0x99161924),
+                            borderHighlightAlpha = 0.30f
+                        )
+                        .clip(CircleShape)
+                        .tactilePressScale(
+                            pressedScale = 0.88f,
+                            enableHaptic = true,
+                            onClick = onToggleLike
+                        )
+                        .testTag("now_playing_like_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = if (isLiked) "Unlike song" else "Like song",
+                        tint = if (isLiked) AuraRose else Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer {
+                                scaleX = heartScale
+                                scaleY = heartScale
+                            }
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                // Compact circular Liquid Glass Add-to-Playlist button
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .liquidBackdropGlass(
+                            shape = CircleShape,
+                            cornerRadius = 20.dp,
+                            blurRadius = 16.dp,
+                            refractionHeight = 10.dp,
+                            refractionAmount = 14.dp,
+                            surfaceTint = Color(0x5210121A),
+                            fallbackColor = Color(0x99161924),
+                            borderHighlightAlpha = 0.30f
+                        )
+                        .clip(CircleShape)
+                        .tactilePressScale(
+                            pressedScale = 0.88f,
+                            enableHaptic = true,
+                            onClick = onOpenAddToPlaylist
+                        )
+                        .testTag("now_playing_add_playlist_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlaylistAdd,
+                        contentDescription = "Add to playlist",
+                        tint = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Floating Resonant Waveform Seek Bar (clean & airy directly over canvas)
+            ResonantWaveSeekBar(
+                positionMs = displayedPosMs,
+                durationMs = durationMs,
+                isPlaying = playerState.isPlaying,
+                audioSpectrum = audioSpectrum,
+                accentColor = Color.White,
+                secondaryColor = accent,
+                onScrub = { targetMs ->
+                    isDraggingSlider = true
+                    sliderDragMs = targetMs.toFloat()
+                },
+                onScrubFinished = { targetMs ->
+                    onSeekTo(targetMs)
+                    isDraggingSlider = false
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("now_playing_seek_bar")
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = formatDurationMs(displayedPosMs),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    color = Color.White.copy(alpha = 0.58f)
+                )
+                Text(
+                    text = "-${formatDurationMs(remainingMs)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    color = Color.White.copy(alpha = 0.58f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Iconic Apple Music Airy Transport Row: Shuffle • Prev • Play/Pause Halo • Next • Repeat
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MinimalToggleIcon(
+                    icon = Icons.Default.Shuffle,
+                    contentDescription = "Toggle shuffle",
+                    active = playerState.shuffleEnabled,
+                    onClick = onToggleShuffle,
+                    modifier = Modifier.testTag("shuffle_button")
+                )
+
+                IconButton(
+                    onClick = {
+                        swipeDirection = -1
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSkipPrevious()
                     },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("now_playing_seek_bar")
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .size(56.dp)
+                        .testTag("prev_button")
                 ) {
-                    Text(
-                        text = formatDurationMs(displayedPosMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = InkSecondary
-                    )
-                    Text(
-                        text = formatDurationMs(durationMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = InkSecondary
+                    Icon(
+                        imageVector = Icons.Default.SkipPrevious,
+                        contentDescription = "Previous track",
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-
-                // Transport Controls Row: Shuffle, Prev, Resonant Play/Pause, Next, Repeat
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                // Hero Play/Pause with Refined Resonant Audio Halo + Liquid Glass feel
+                Box(
+                    modifier = Modifier.size(90.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    IconButton(
-                        onClick = onToggleShuffle,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("shuffle_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Shuffle,
-                            contentDescription = "Toggle shuffle",
-                            tint = if (playerState.shuffleEnabled) accent else InkSecondary
-                        )
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val baseRadius = 35.dp.toPx()
+                        val energy = (liveBass * 0.65f + liveLevel * 0.35f).coerceIn(0f, 1f)
+                        if (playerState.isPlaying || energy > 0.02f) {
+                            val outerRadius = baseRadius + 4.dp.toPx() + energy * 9.dp.toPx()
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.16f + energy * 0.18f),
+                                        accent.copy(alpha = 0.14f + energy * 0.16f),
+                                        Color.Transparent
+                                    ),
+                                    center = center,
+                                    radius = outerRadius + 6.dp.toPx()
+                                ),
+                                radius = outerRadius + 6.dp.toPx(),
+                                center = center
+                            )
+                            drawCircle(
+                                brush = Brush.sweepGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.32f + energy * 0.42f),
+                                        accent.copy(alpha = 0.42f + energy * 0.40f),
+                                        AuraCyan.copy(alpha = 0.35f + energy * 0.35f),
+                                        Color.White.copy(alpha = 0.32f + energy * 0.42f)
+                                    ),
+                                    center = center
+                                ),
+                                radius = outerRadius,
+                                center = center,
+                                style = Stroke(width = (1.4f + energy * 2.0f).dp.toPx())
+                            )
+                        }
                     }
 
-                    IconButton(
-                        onClick = {
-                            swipeDirection = -1
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSkipPrevious()
-                        },
-                        modifier = Modifier
-                            .size(52.dp)
-                            .testTag("prev_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SkipPrevious,
-                            contentDescription = "Previous track",
-                            tint = InkPrimary,
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
-
-                    // Play/Pause Button with Audio-Reactive Resonant Halo Ring
                     Box(
-                        modifier = Modifier.size(88.dp),
+                        modifier = Modifier
+                            .size(70.dp)
+                            .graphicsLayer {
+                                val pulse = 1f + liveBass * 0.045f
+                                scaleX = pulse
+                                scaleY = pulse
+                            }
+                            .liquidBackdropGlass(
+                                shape = CircleShape,
+                                cornerRadius = 35.dp,
+                                blurRadius = 20.dp,
+                                refractionHeight = 14.dp,
+                                refractionAmount = 18.dp,
+                                surfaceTint = Color(0x36FFFFFF),
+                                fallbackColor = Color(0xE8F8FAFC),
+                                borderHighlightAlpha = 0.55f
+                            )
+                            .clip(CircleShape)
+                            .tactilePressScale(
+                                pressedScale = 0.88f,
+                                enableHaptic = true,
+                                onClick = onTogglePlayPause
+                            )
+                            .testTag("now_playing_play_pause_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            val baseRadius = 34.dp.toPx()
-                            val energy = (liveBass * 0.65f + liveLevel * 0.35f).coerceIn(0f, 1f)
-                            if (playerState.isPlaying || energy > 0.02f) {
-                                // Outer glowing resonant ripple ring
-                                val outerRadius = baseRadius + 4.dp.toPx() + energy * 10.dp.toPx()
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            accent.copy(alpha = 0.22f + energy * 0.28f),
-                                            playerState.ambientPalette.secondary.copy(alpha = 0.14f + energy * 0.18f),
-                                            Color.Transparent
-                                        ),
-                                        center = center,
-                                        radius = outerRadius + 6.dp.toPx()
-                                    ),
-                                    radius = outerRadius + 6.dp.toPx(),
-                                    center = center
-                                )
-                                drawCircle(
-                                    brush = Brush.sweepGradient(
-                                        colors = listOf(
-                                            accent.copy(alpha = 0.38f + energy * 0.50f),
-                                            AuraCyan.copy(alpha = 0.45f + energy * 0.45f),
-                                            playerState.ambientPalette.secondary.copy(alpha = 0.40f + energy * 0.45f),
-                                            accent.copy(alpha = 0.38f + energy * 0.50f)
-                                        ),
-                                        center = center
-                                    ),
-                                    radius = outerRadius,
-                                    center = center,
-                                    style = Stroke(width = (1.6f + energy * 2.4f).dp.toPx())
-                                )
-                                // Inner secondary resonance wave ring
-                                drawCircle(
-                                    color = Color.White.copy(alpha = 0.16f + energy * 0.28f),
-                                    radius = baseRadius + 2.dp.toPx() + energy * 5.dp.toPx(),
-                                    center = center,
-                                    style = Stroke(width = 1.2.dp.toPx())
+                        if (playerState.isBuffering) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.4.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        } else {
+                            AnimatedContent(
+                                targetState = playerState.isPlaying,
+                                transitionSpec = {
+                                    (scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)) + fadeIn(tween(140))) togetherWith
+                                        (scaleOut(tween(120)) + fadeOut(tween(120)))
+                                },
+                                label = "play_pause_icon_morph"
+                            ) { playing ->
+                                Icon(
+                                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playing) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(38.dp)
                                 )
                             }
                         }
-
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .graphicsLayer {
-                                    val pulse = 1f + liveBass * 0.055f
-                                    scaleX = pulse
-                                    scaleY = pulse
-                                }
-                                .shadow(18.dp, CircleShape, ambientColor = accent, spotColor = accent)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(accent, playerState.ambientPalette.secondary)
-                                    )
-                                )
-                                .border(1.5.dp, GlassBorderBright, CircleShape)
-                                .tactilePressScale(
-                                    pressedScale = 0.88f,
-                                    enableHaptic = true,
-                                    onClick = onTogglePlayPause
-                                )
-                                .testTag("now_playing_play_pause_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (playerState.isBuffering) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            } else {
-                                AnimatedContent(
-                                    targetState = playerState.isPlaying,
-                                    transitionSpec = {
-                                        (scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)) + fadeIn(tween(140))) togetherWith
-                                            (scaleOut(tween(120)) + fadeOut(tween(120)))
-                                    },
-                                    label = "play_pause_icon_morph"
-                                ) { playing ->
-                                    Icon(
-                                        imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = if (playing) "Pause" else "Play",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    IconButton(
-                        onClick = {
-                            swipeDirection = 1
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSkipNext()
-                        },
-                        modifier = Modifier
-                            .size(52.dp)
-                            .testTag("next_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SkipNext,
-                            contentDescription = "Next track",
-                            tint = InkPrimary,
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onCycleRepeat,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("repeat_button")
-                    ) {
-                        Icon(
-                            imageVector = if (playerState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                            contentDescription = "Cycle repeat mode",
-                            tint = if (playerState.repeatMode != RepeatMode.OFF) accent else InkSecondary
-                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Utility Chips Row: Sleep Timer, Speed, Lyrics, Up Next
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    val timerLabel = when {
-                        playerState.sleepTimerMode == SleepTimerMode.END_OF_TRACK -> "End"
-                        playerState.sleepTimerRemainingMs != null -> formatDurationMs(playerState.sleepTimerRemainingMs)
-                        else -> "Timer"
-                    }
-                    UtilityGlassPill(
-                        icon = Icons.Default.Timer,
-                        label = timerLabel,
-                        active = playerState.sleepTimerMode != SleepTimerMode.OFF,
-                        accent = accent,
-                        onClick = onOpenSleepTimer,
-                        modifier = Modifier.testTag("sleep_timer_button")
-                    )
-                    UtilityGlassPill(
-                        icon = Icons.Default.Speed,
-                        label = "${playerState.playbackSpeed}x",
-                        active = playerState.playbackSpeed != 1.0f,
-                        accent = accent,
-                        onClick = onOpenPlaybackSpeed,
-                        modifier = Modifier.testTag("playback_speed_button")
-                    )
-                    UtilityGlassPill(
-                        icon = Icons.Default.Lyrics,
-                        label = "Lyrics",
-                        active = false,
-                        accent = accent,
-                        onClick = onJumpToLyrics
-                    )
-                    UtilityGlassPill(
-                        icon = Icons.Default.QueueMusic,
-                        label = "${playerState.queue.size}",
-                        active = false,
-                        accent = accent,
-                        onClick = onJumpToQueue
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Real-Time Active Audio Output Device Pill (Bluetooth / Headphones / USB / Speaker)
-                AudioOutputDevicePill(
-                    device = audioOutputDevice,
-                    accent = accent,
-                    onClick = onOpenAudioOutput,
+                IconButton(
+                    onClick = {
+                        swipeDirection = 1
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSkipNext()
+                    },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("audio_output_device_pill")
+                        .size(56.dp)
+                        .testTag("next_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SkipNext,
+                        contentDescription = "Next track",
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+
+                MinimalToggleIcon(
+                    icon = if (playerState.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                    contentDescription = "Cycle repeat mode",
+                    active = playerState.repeatMode != RepeatMode.OFF,
+                    onClick = onCycleRepeat,
+                    modifier = Modifier.testTag("repeat_button")
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MinimalToggleIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .tactilePressScale(pressedScale = 0.90f, enableHaptic = true, onClick = onClick),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (active) Color.White else Color.White.copy(alpha = 0.48f),
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .size(4.dp)
+                .clip(CircleShape)
+                .background(if (active) Color.White else Color.Transparent)
+        )
+    }
+}
+
+/**
+ * Single airy Apple Music-style bottom utility row:
+ * Lyrics • Sleep Timer • Compact Liquid Glass Audio Output Pill • Speed • Up Next Queue
+ */
+@Composable
+private fun AppleBottomUtilityDock(
+    activeTab: PlayerTab,
+    audioOutputDevice: AudioOutputDevice,
+    sleepTimerActive: Boolean,
+    playbackSpeed: Float,
+    accent: Color,
+    onToggleLyrics: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onOpenAudioOutput: () -> Unit,
+    onOpenPlaybackSpeed: () -> Unit,
+    onToggleQueue: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val deviceIcon = when (audioOutputDevice.type) {
+        AudioOutputType.BLUETOOTH -> Icons.Default.BluetoothAudio
+        AudioOutputType.WIRED_HEADSET -> Icons.Default.Headphones
+        AudioOutputType.USB_AUDIO -> Icons.Default.Usb
+        AudioOutputType.EXTERNAL_OTHER -> Icons.Default.Speaker
+        AudioOutputType.SPEAKER -> Icons.Default.VolumeUp
+    }
+    val isExternalDevice = audioOutputDevice.type != AudioOutputType.SPEAKER
+    val pillShape = RoundedCornerShape(50)
+
+    Row(
+        modifier = modifier.padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Lyrics button
+        DockMinimalCircleButton(
+            active = activeTab == PlayerTab.LYRICS,
+            onClick = onToggleLyrics,
+            modifier = Modifier.testTag("player_tab_lyrics")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Lyrics,
+                contentDescription = "Lyrics",
+                tint = if (activeTab == PlayerTab.LYRICS) Color.White else Color.White.copy(alpha = 0.68f),
+                modifier = Modifier.size(21.dp)
+            )
+        }
+
+        // Sleep Timer button
+        DockMinimalCircleButton(
+            active = sleepTimerActive,
+            onClick = onOpenSleepTimer,
+            modifier = Modifier.testTag("sleep_timer_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Timer,
+                contentDescription = "Sleep Timer",
+                tint = if (sleepTimerActive) AuraCyan else Color.White.copy(alpha = 0.68f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        // Center Compact Apple AirPlay-style Liquid Glass Audio Output Pill
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(horizontal = 8.dp)
+                .height(38.dp)
+                .liquidBackdropGlass(
+                    shape = pillShape,
+                    cornerRadius = 19.dp,
+                    blurRadius = 18.dp,
+                    refractionHeight = 10.dp,
+                    refractionAmount = 14.dp,
+                    surfaceTint = if (isExternalDevice) accent.copy(alpha = 0.24f) else Color(0x540B0D14),
+                    fallbackColor = Color(0xB8141722),
+                    borderHighlightAlpha = 0.34f,
+                    accentBorderTint = if (isExternalDevice) AuraCyan else null
+                )
+                .clip(pillShape)
+                .tactilePressScale(pressedScale = 0.94f, enableHaptic = true, onClick = onOpenAudioOutput)
+                .padding(horizontal = 13.dp)
+                .testTag("audio_output_device_pill")
+        ) {
+            Icon(
+                imageVector = deviceIcon,
+                contentDescription = stringResource(R.string.audio_output_label),
+                tint = if (isExternalDevice) AuraCyan else Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = audioOutputDevice.name,
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.90f),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 126.dp)
+            )
+        }
+
+        // Playback Speed minimal pill button
+        DockMinimalCircleButton(
+            active = playbackSpeed != 1.0f,
+            onClick = onOpenPlaybackSpeed,
+            modifier = Modifier.testTag("playback_speed_button")
+        ) {
+            Text(
+                text = "${playbackSpeed}x",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (playbackSpeed != 1.0f) AuraCyan else Color.White.copy(alpha = 0.72f),
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        // Up Next Queue button
+        DockMinimalCircleButton(
+            active = activeTab == PlayerTab.UP_NEXT,
+            onClick = onToggleQueue,
+            modifier = Modifier.testTag("player_tab_up_next")
+        ) {
+            Icon(
+                imageVector = Icons.Default.QueueMusic,
+                contentDescription = "Up Next Queue",
+                tint = if (activeTab == PlayerTab.UP_NEXT) Color.White else Color.White.copy(alpha = 0.68f),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DockMinimalCircleButton(
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .then(
+                if (active) {
+                    Modifier
+                        .liquidBackdropGlass(
+                            shape = CircleShape,
+                            cornerRadius = 22.dp,
+                            blurRadius = 16.dp,
+                            refractionHeight = 10.dp,
+                            refractionAmount = 14.dp,
+                            surfaceTint = Color(0x40FFFFFF),
+                            fallbackColor = Color(0x55FFFFFF),
+                            borderHighlightAlpha = 0.45f
+                        )
+                        .clip(CircleShape)
+                } else {
+                    Modifier.clip(CircleShape)
+                }
+            )
+            .tactilePressScale(pressedScale = 0.88f, enableHaptic = true, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
     }
 }
 
@@ -1085,7 +1253,7 @@ private fun ResonantWaveSeekBar(
 
     Box(
         modifier = modifier
-            .height(48.dp)
+            .height(44.dp)
             .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(durationMs) {
                 detectTapGestures { offset ->
@@ -1119,18 +1287,18 @@ private fun ResonantWaveSeekBar(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cy = size.height / 2f
-            val pad = 8.dp.toPx()
+            val pad = 6.dp.toPx()
             val usableWidth = (size.width - pad * 2f).coerceAtLeast(1f)
             val startX = pad
             val endX = size.width - pad
             val thumbX = startX + usableWidth * fraction
 
-            // Inactive frosted track
+            // Clean Apple Music translucent inactive track
             drawLine(
-                color = Color.White.copy(alpha = 0.20f),
+                color = Color.White.copy(alpha = 0.22f),
                 start = Offset(thumbX, cy),
                 end = Offset(endX, cy),
-                strokeWidth = 3.2.dp.toPx(),
+                strokeWidth = 3.dp.toPx(),
                 cap = StrokeCap.Round
             )
 
@@ -1139,64 +1307,62 @@ private fun ResonantWaveSeekBar(
             if (activeWidth > 1f) {
                 val path = Path()
                 val steps = (activeWidth / 4f).toInt().coerceIn(24, 140)
-                val maxAmp = (2.2.dp.toPx() + smoothEnergy * 8.2.dp.toPx()) * waveActivity
+                val maxAmp = (1.8.dp.toPx() + smoothEnergy * 6.5.dp.toPx()) * waveActivity
                 val bands = audioSpectrum.bands
 
                 for (i in 0..steps) {
                     val t = i.toFloat() / steps.toFloat()
                     val x = startX + activeWidth * t
-                    // Taper smoothly at start & thumb ends
                     val envelope = sin(t * PI).toFloat().coerceIn(0f, 1f)
                     val bandIdx = ((t * (bands.size - 1)).toInt()).coerceIn(0, bands.lastIndex)
-                    val bandBoost = 0.55f + (bands[bandIdx] * 0.75f)
+                    val bandBoost = 0.55f + (bands[bandIdx] * 0.70f)
                     val primaryWave = sin(x * 0.055f - wavePhase * 2.0f)
-                    val harmonicWave = 0.42f * sin(x * 0.115f + wavePhase * 2.8f)
+                    val harmonicWave = 0.38f * sin(x * 0.115f + wavePhase * 2.6f)
                     val y = cy + (primaryWave + harmonicWave) * maxAmp * envelope * bandBoost
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
 
-                // Soft luminous under-glow
+                // Soft under-glow
                 drawPath(
                     path = path,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            accentColor.copy(alpha = 0.35f),
-                            secondaryColor.copy(alpha = 0.40f),
-                            AuraCyan.copy(alpha = 0.35f)
+                            secondaryColor.copy(alpha = 0.30f),
+                            accentColor.copy(alpha = 0.34f)
                         ),
                         startX = startX,
                         endX = thumbX.coerceAtLeast(startX + 1f)
                     ),
                     style = Stroke(
-                        width = (6.5f + smoothEnergy * 3.0f).dp.toPx(),
+                        width = (5.5f + smoothEnergy * 2.4f).dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
                 )
 
-                // Crisp liquid-light core wave
+                // Crisp pure-white resonant wave line
                 drawPath(
                     path = path,
                     brush = Brush.horizontalGradient(
-                        colors = listOf(accentColor, secondaryColor, Color.White),
+                        colors = listOf(Color.White.copy(alpha = 0.85f), Color.White),
                         startX = startX,
                         endX = thumbX.coerceAtLeast(startX + 1f)
                     ),
                     style = Stroke(
-                        width = 3.2.dp.toPx(),
+                        width = 3.0.dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
                 )
             }
 
-            // Glowing liquid orb thumb
-            val haloRadius = (10.5f + smoothEnergy * 5.0f).dp.toPx()
+            // Minimalist glowing thumb dot
+            val haloRadius = (7.5f + smoothEnergy * 4.5f).dp.toPx()
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.52f),
-                        accentColor.copy(alpha = 0.32f),
+                        Color.White.copy(alpha = 0.45f),
+                        secondaryColor.copy(alpha = 0.20f),
                         Color.Transparent
                     ),
                     center = Offset(thumbX, cy),
@@ -1207,122 +1373,8 @@ private fun ResonantWaveSeekBar(
             )
             drawCircle(
                 color = Color.White,
-                radius = 6.2.dp.toPx(),
+                radius = 5.5.dp.toPx(),
                 center = Offset(thumbX, cy)
-            )
-            drawCircle(
-                color = accentColor.copy(alpha = 0.75f),
-                radius = 6.2.dp.toPx(),
-                center = Offset(thumbX, cy),
-                style = Stroke(width = 1.4.dp.toPx())
-            )
-        }
-    }
-}
-
-@Composable
-private fun AudioOutputDevicePill(
-    device: AudioOutputDevice,
-    accent: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val icon = when (device.type) {
-        AudioOutputType.BLUETOOTH -> Icons.Default.BluetoothAudio
-        AudioOutputType.WIRED_HEADSET -> Icons.Default.Headphones
-        AudioOutputType.USB_AUDIO -> Icons.Default.Usb
-        AudioOutputType.EXTERNAL_OTHER -> Icons.Default.Speaker
-        AudioOutputType.SPEAKER -> Icons.Default.VolumeUp
-    }
-    val isExternal = device.type != AudioOutputType.SPEAKER
-
-    GlassSurface(
-        shape = RoundedCornerShape(18.dp),
-        containerColor = if (isExternal) accent.copy(alpha = 0.20f) else GlassFillLight,
-        borderColor = if (isExternal) accent.copy(alpha = 0.60f) else GlassBorderSubtle,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        modifier = modifier.tactilePressScale(
-            pressedScale = 0.96f,
-            enableHaptic = true,
-            onClick = onClick
-        )
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(if (isExternal) accent.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = stringResource(R.string.audio_output_label),
-                    tint = if (isExternal) Color.White else AuraCyan,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.audio_output_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = InkMuted
-                )
-                Text(
-                    text = device.name,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = InkPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Switch audio output",
-                tint = InkSecondary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun UtilityGlassPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    active: Boolean,
-    accent: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    GlassSurface(
-        shape = RoundedCornerShape(50),
-        containerColor = if (active) accent.copy(alpha = 0.30f) else GlassFillLight,
-        borderColor = if (active) accent.copy(alpha = 0.8f) else GlassBorderSubtle,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        modifier = modifier.tactilePressScale(
-            pressedScale = 0.92f,
-            enableHaptic = true,
-            onClick = onClick
-        )
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (active) Color.White else InkSecondary,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (active) Color.White else InkSecondary
             )
         }
     }
@@ -1338,86 +1390,79 @@ private fun QueueTabContent(
     onRemoveItem: (Int) -> Unit,
     onClearUpcoming: () -> Unit
 ) {
-    GlassSurface(
-        shape = RoundedCornerShape(28.dp),
-        containerColor = GlassFillDark,
-        borderColor = GlassBorderSubtle,
-        contentPadding = PaddingValues(14.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Up Next (${queue.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = InkPrimary
-                )
-                if (queue.size > 1) {
-                    TextButton(onClick = onClearUpcoming) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = InkSecondary, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Clear Upcoming", color = InkSecondary)
-                    }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Playing Next (${queue.size})",
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White,
+                fontWeight = FontWeight.Bold
+            )
+            if (queue.size > 1) {
+                TextButton(onClick = onClearUpcoming) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = InkSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Clear", color = InkSecondary)
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            if (queue.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.empty_queue), color = InkSecondary)
-                }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    itemsIndexed(queue, key = { idx, t -> "${idx}_${t.id}" }) { index, track ->
-                        val isCurrent = index == currentIndex
-                        GlassSurface(
-                            shape = RoundedCornerShape(16.dp),
-                            containerColor = if (isCurrent) accent.copy(alpha = 0.28f) else GlassFillLight,
-                            borderColor = if (isCurrent) accent.copy(alpha = 0.8f) else GlassBorderSubtle,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onJumpTo(index) }
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TrackArtwork(track = track, size = 44.dp, cornerRadius = 10.dp)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = track.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = if (isCurrent) Color.White else InkPrimary,
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = if (isCurrent) "Now Playing • ${track.artist}" else track.artist,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isCurrent) AuraCyan else InkSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        if (queue.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.empty_queue), color = InkSecondary)
+            }
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                itemsIndexed(queue, key = { idx, t -> "${idx}_${t.id}" }) { index, track ->
+                    val isCurrent = index == currentIndex
+                    GlassSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = if (isCurrent) accent.copy(alpha = 0.24f) else GlassFillLight,
+                        borderColor = if (isCurrent) accent.copy(alpha = 0.72f) else GlassBorderSubtle,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onJumpTo(index) }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TrackArtwork(track = track, size = 44.dp, cornerRadius = 10.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isCurrent) Color.White else InkPrimary,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isCurrent) "Now Playing • ${track.artist}" else track.artist,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isCurrent) AuraCyan else InkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (index > 0) {
+                                IconButton(onClick = { onMoveItem(index, index - 1) }, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", tint = InkSecondary, modifier = Modifier.size(18.dp))
                                 }
-                                if (index > 0) {
-                                    IconButton(onClick = { onMoveItem(index, index - 1) }, modifier = Modifier.size(36.dp)) {
-                                        Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", tint = InkSecondary, modifier = Modifier.size(18.dp))
-                                    }
+                            }
+                            if (index < queue.lastIndex) {
+                                IconButton(onClick = { onMoveItem(index, index + 1) }, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move down", tint = InkSecondary, modifier = Modifier.size(18.dp))
                                 }
-                                if (index < queue.lastIndex) {
-                                    IconButton(onClick = { onMoveItem(index, index + 1) }, modifier = Modifier.size(36.dp)) {
-                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Move down", tint = InkSecondary, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                                IconButton(onClick = { onRemoveItem(index) }, modifier = Modifier.size(36.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Remove from queue", tint = InkMuted, modifier = Modifier.size(18.dp))
-                                }
+                            }
+                            IconButton(onClick = { onRemoveItem(index) }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Remove from queue", tint = InkMuted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -1436,20 +1481,14 @@ private fun LyricsTabContent(
     onSeekTo: (Long) -> Unit,
     onRetry: () -> Unit
 ) {
-    GlassSurface(
-        shape = RoundedCornerShape(28.dp),
-        containerColor = GlassFillDark,
-        borderColor = GlassBorderSubtle,
-        contentPadding = PaddingValues(18.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         when (lyricsState) {
             LyricsState.Idle, LyricsState.Loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = accent)
+                        CircularProgressIndicator(color = Color.White)
                         Spacer(modifier = Modifier.height(12.dp))
-                        Text("Fetching synced lyrics from LRCLIB…", color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
+                        Text("Loading synced lyrics…", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -1469,13 +1508,16 @@ private fun LyricsTabContent(
                     Text(
                         text = "${track.title} • ${lyricsState.source}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = AuraCyan
+                        color = Color.White.copy(alpha = 0.62f)
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = lyricsState.text,
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 28.sp),
-                        color = InkPrimary,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            lineHeight = 34.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color.White.copy(alpha = 0.90f),
                         modifier = Modifier
                             .weight(1f)
                             .verticalScroll(rememberScrollState())
@@ -1489,18 +1531,18 @@ private fun LyricsTabContent(
                         Icon(
                             imageVector = Icons.Default.Lyrics,
                             contentDescription = null,
-                            tint = InkMuted,
+                            tint = Color.White.copy(alpha = 0.45f),
                             modifier = Modifier.size(44.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = stringResource(R.string.empty_lyrics),
-                            color = InkSecondary,
+                            color = Color.White.copy(alpha = 0.70f),
                             textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         TextButton(onClick = onRetry) {
-                            Text("Retry LRCLIB Lookup", color = AuraCyan)
+                            Text("Retry Lyrics", color = AuraCyan)
                         }
                     }
                 }
@@ -1531,45 +1573,44 @@ private fun SyncedLyricsScroller(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
-            text = "Synced Lyrics • $sourceLabel (tap any line to seek)",
-            style = MaterialTheme.typography.labelMedium,
-            color = AuraCyan
+            text = "Synced Lyrics • $sourceLabel",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.54f)
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         LazyColumn(
             state = listState,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            contentPadding = PaddingValues(vertical = 28.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             itemsIndexed(lines) { index, line ->
                 val isCurrent = index == activeIndex
                 val textColor by animateColorAsState(
-                    targetValue = if (isCurrent) Color.White else InkMuted.copy(alpha = 0.65f),
-                    animationSpec = tween(250),
+                    targetValue = if (isCurrent) Color.White else Color.White.copy(alpha = 0.36f),
+                    animationSpec = tween(260),
                     label = "lyric_color"
                 )
                 val scale by animateFloatAsState(
-                    targetValue = if (isCurrent) 1.03f else 0.97f,
-                    animationSpec = tween(250),
+                    targetValue = if (isCurrent) 1.04f else 0.98f,
+                    animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
                     label = "lyric_scale"
                 )
 
                 Text(
                     text = line.text,
-                    style = if (isCurrent) {
-                        MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                    } else {
-                        MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium)
-                    },
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (isCurrent) 25.sp else 22.sp,
+                        lineHeight = 32.sp
+                    ),
                     color = textColor,
                     modifier = Modifier
                         .fillMaxWidth()
                         .scale(scale)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (isCurrent) accent.copy(alpha = 0.16f) else Color.Transparent)
                         .clickable { onSeekTo(line.timeMs) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 )
             }
         }

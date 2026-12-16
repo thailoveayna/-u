@@ -941,7 +941,7 @@ fun ServerSettingsModal(
                                     .padding(start = 30.dp, bottom = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                val durations = listOf(1200 to "1.2s", 1800 to "1.8s", 2800 to "2.8s")
+                                val durations = listOf(1800 to "1.8s", 3000 to "3.0s", 5000 to "5.0s")
                                 durations.forEach { (ms, label) ->
                                     val selected = visualEffects.fadeDurationMs == ms
                                     GlassSurface(

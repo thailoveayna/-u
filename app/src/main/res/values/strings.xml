@@ -39,8 +39,8 @@
     <string name="liquid_glass_toggle_title">Liquid Glass Refraction</string>
     <string name="liquid_glass_toggle_subtitle">GPU optical distortion &amp; prism lens edges</string>
     <string name="audio_output_label">Audio Output</string>
-    <string name="fade_toggle_title">Smooth Track Fade</string>
-    <string name="fade_toggle_subtitle">Fade out &amp; fade in smoothly when switching songs</string>
+    <string name="fade_toggle_title">Sync Crossfade</string>
+    <string name="fade_toggle_subtitle">Preload next song at 30s left &amp; crossfade smoothly</string>
     <string name="region_section_title">Music Region</string>
     <string name="location_prompt_title">Music For Your Country</string>
     <string name="location_prompt_body">Allow approximate location so AuraMusic can recommend trending songs and charts in your country. You can also pick any country manually anytime.</string>

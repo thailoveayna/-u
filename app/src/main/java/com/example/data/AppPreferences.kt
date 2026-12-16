@@ -10,7 +10,7 @@ data class VisualEffectsPrefs(
     val snowfallEnabled: Boolean = true,
     val liquidGlassEnabled: Boolean = true,
     val fadeTransitionEnabled: Boolean = true,
-    val fadeDurationMs: Int = 1800
+    val fadeDurationMs: Int = 3000
 )
 
 class AppPreferences(context: Context) {
@@ -24,7 +24,7 @@ class AppPreferences(context: Context) {
             snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, true),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
             fadeTransitionEnabled = prefs.getBoolean(KEY_FADE_ENABLED, true),
-            fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 1800).coerceIn(600, 4000)
+            fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 3000).coerceIn(600, 6000)
         )
     )
     val visualEffects: StateFlow<VisualEffectsPrefs> = _visualEffects.asStateFlow()
@@ -62,7 +62,7 @@ class AppPreferences(context: Context) {
     }
 
     fun setFadeDurationMs(durationMs: Int) {
-        val clamped = durationMs.coerceIn(600, 4000)
+        val clamped = durationMs.coerceIn(600, 6000)
         prefs.edit().putInt(KEY_FADE_DURATION_MS, clamped).apply()
         _visualEffects.update { it.copy(fadeDurationMs = clamped) }
     }

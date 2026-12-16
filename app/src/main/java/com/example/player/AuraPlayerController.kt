@@ -7,13 +7,21 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.palette.graphics.Palette
@@ -42,6 +50,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 data class PlayerState(
     val currentTrack: Track? = null,
@@ -57,7 +68,26 @@ data class PlayerState(
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
     val sleepTimerRemainingMs: Long? = null,
     val ambientPalette: AmbientPalette = AmbientPalette(),
+    val preloadedNextTrackTitle: String? = null,
+    val isCrossfading: Boolean = false,
     val lastError: String? = null
+)
+
+private data class ResolvedTrackMedia(
+    val uri: Uri,
+    val fallbackUrls: List<String>,
+    val mediaItem: MediaItem,
+    val usedDemoFallback: Boolean = false,
+    val notice: String? = null
+)
+
+private data class PreloadedDeck(
+    val track: Track,
+    val queueIndex: Int,
+    val mediaItem: MediaItem,
+    val fallbackUrls: List<String>,
+    val player: ExoPlayer,
+    @Volatile var isReady: Boolean = false
 )
 
 class AuraPlayerController(
@@ -69,6 +99,9 @@ class AuraPlayerController(
 ) {
     companion object {
         private const val TAG = "AuraPlayerController"
+        private const val PRELOAD_LEAD_TIME_MS = 30_000L
+        private const val HTTP_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     }
 
     private val _state = MutableStateFlow(PlayerState())
@@ -80,8 +113,16 @@ class AuraPlayerController(
     private var sleepTimerJob: Job? = null
     private var loadTrackJob: Job? = null
     private var fadeJob: Job? = null
+    private var preloadJob: Job? = null
+    private var crossfadeJob: Job? = null
+
     private var pendingFadeIn: Boolean = false
     private var isFadingOutForSwitch: Boolean = false
+    @Volatile private var isCrossfadingActive: Boolean = false
+    @Volatile private var plannedShuffleNextIndex: Int? = null
+    @Volatile private var preloadedDeck: PreloadedDeck? = null
+    @Volatile private var preloadingTrackId: String? = null
+
     private var pendingTrack: Track? = null
     private var fallbackAttemptedTrackId: String? = null
     private var backupEngineAttemptedTrackId: String? = null
@@ -94,15 +135,16 @@ class AuraPlayerController(
     var fadeTransitionEnabled: Boolean = true
 
     @Volatile
-    var fadeDurationMs: Int = 1800
+    var fadeDurationMs: Int = 3000
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isCrossfadingActive) return
             _state.update { it.copy(isPlaying = isPlaying) }
             if (isPlaying && pendingFadeIn) {
                 pendingFadeIn = false
                 if (fadeTransitionEnabled) {
-                    startVolumeFadeIn(fadeDurationMs.toLong())
+                    startVolumeFadeIn(fadeDurationMs.toLong().coerceAtMost(2400L))
                 } else {
                     mediaController?.volume = 1.0f
                 }
@@ -113,6 +155,7 @@ class AuraPlayerController(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (isCrossfadingActive) return
             val buffering = playbackState == Player.STATE_BUFFERING
             _state.update { it.copy(isBuffering = buffering) }
             if (playbackState == Player.STATE_READY) {
@@ -128,6 +171,7 @@ class AuraPlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (isCrossfadingActive) return
             Log.e(TAG, "ExoPlayer error: ${error.message}", error)
             val active = _state.value.currentTrack
             if (active != null && (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)) {
@@ -189,29 +233,355 @@ class AuraPlayerController(
         progressJob = scope.launch {
             while (isActive) {
                 val ctrl = mediaController
-                if (ctrl != null && ctrl.isPlaying) {
+                if (ctrl != null && ctrl.isPlaying && !isCrossfadingActive) {
                     val pos = ctrl.currentPosition.coerceAtLeast(0L)
                     val dur = ctrl.duration.takeIf { it > 0L }
                         ?: ((_state.value.currentTrack?.durationSec ?: 0) * 1000L)
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
 
-                    // Smooth automatic end-of-track fade-out before switching to next track
-                    val fadeMs = fadeDurationMs.toLong()
-                    if (fadeTransitionEnabled && !isFadingOutForSwitch && fadeJob?.isActive != true &&
-                        dur > fadeMs * 2L && _state.value.repeatMode != RepeatMode.ONE
-                    ) {
+                    val currentState = _state.value
+                    val canAutoAdvance = dur > 10_000L &&
+                        currentState.repeatMode != RepeatMode.ONE &&
+                        currentState.sleepTimerMode != SleepTimerMode.END_OF_TRACK
+
+                    if (canAutoAdvance) {
                         val remaining = dur - pos
-                        if (remaining in 1L..fadeMs) {
-                            val linear = (remaining.toFloat() / fadeMs.toFloat()).coerceIn(0f, 1f)
-                            val curved = linear * linear
-                            ctrl.volume = curved.coerceIn(0.02f, 1.0f)
-                        } else if (ctrl.volume < 0.99f && !pendingFadeIn) {
+
+                        // 1. Preload & pre-buffer next track automatically when 30 seconds remain
+                        if (remaining in 1L..PRELOAD_LEAD_TIME_MS) {
+                            maybePreloadNextTrack(currentState)
+                        }
+
+                        // 2. Launch true dual-track synchronized crossfade like SimpMusic
+                        val crossfadeWindowMs = fadeDurationMs.toLong().coerceIn(1200L, 6000L)
+                        if (fadeTransitionEnabled && !isFadingOutForSwitch && fadeJob?.isActive != true &&
+                            dur > crossfadeWindowMs + 2500L && remaining in 1L..crossfadeWindowMs
+                        ) {
+                            val readyDeck = preloadedDeck
+                            if (readyDeck != null && readyDeck.isReady) {
+                                preloadedDeck = null
+                                preloadingTrackId = null
+                                startSynchronizedCrossfade(
+                                    deck = readyDeck,
+                                    crossfadeMs = remaining.coerceIn(900L, crossfadeWindowMs)
+                                )
+                            } else {
+                                // Fallback smooth tail fade if track wasn't preloaded in time (e.g. direct scrub to end)
+                                val linear = (remaining.toFloat() / crossfadeWindowMs.toFloat()).coerceIn(0f, 1f)
+                                ctrl.volume = (linear * linear).coerceIn(0.02f, 1.0f)
+                            }
+                        } else if (ctrl.volume < 0.99f && !pendingFadeIn && !isFadingOutForSwitch && fadeJob?.isActive != true) {
                             ctrl.volume = 1.0f
                         }
                     }
                 }
                 delay(120L)
             }
+        }
+    }
+
+    private fun peekNextQueueIndex(current: PlayerState): Int? {
+        if (current.queue.size <= 1) {
+            return if (current.repeatMode == RepeatMode.ALL && current.queue.size == 1) 0 else null
+        }
+        return when {
+            current.shuffleEnabled -> {
+                val pinned = plannedShuffleNextIndex
+                if (pinned != null && pinned in current.queue.indices && pinned != current.currentIndex) {
+                    pinned
+                } else {
+                    var randomIdx = current.queue.indices.random()
+                    if (randomIdx == current.currentIndex) {
+                        randomIdx = (randomIdx + 1) % current.queue.size
+                    }
+                    plannedShuffleNextIndex = randomIdx
+                    randomIdx
+                }
+            }
+            current.currentIndex + 1 < current.queue.size -> current.currentIndex + 1
+            current.repeatMode == RepeatMode.ALL -> 0
+            else -> null
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun buildCrossfadeDeckPlayer(): ExoPlayer {
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(HTTP_USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(12_000)
+
+        val dataSourceFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
+
+        // handleAudioFocus = false so both decks overlap simultaneously during synchronized crossfade
+        return ExoPlayer.Builder(appContext)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setAudioAttributes(audioAttributes, false)
+            .build()
+    }
+
+    private fun maybePreloadNextTrack(currentState: PlayerState) {
+        val nextIndex = peekNextQueueIndex(currentState) ?: return
+        val nextTrack = currentState.queue.getOrNull(nextIndex) ?: return
+
+        if (preloadedDeck?.track?.id == nextTrack.id || preloadingTrackId == nextTrack.id) {
+            return
+        }
+
+        releasePreloadedDeck()
+        preloadingTrackId = nextTrack.id
+        preloadJob?.cancel()
+        preloadJob = scope.launch {
+            try {
+                Log.d(TAG, "30s window reached — preloading next track: ${nextTrack.title}")
+                val resolved = resolvePlayableMedia(
+                    track = nextTrack,
+                    forceDemoFallback = false,
+                    useBackupExtractor = false,
+                    overrideUri = null
+                ) ?: return@launch
+
+                if (!isActive || preloadingTrackId != nextTrack.id) return@launch
+
+                withContext(Dispatchers.Main) {
+                    if (!isActive || preloadingTrackId != nextTrack.id) return@withContext
+                    val deckPlayer = buildCrossfadeDeckPlayer()
+                    val deck = PreloadedDeck(
+                        track = nextTrack,
+                        queueIndex = nextIndex,
+                        mediaItem = resolved.mediaItem,
+                        fallbackUrls = resolved.fallbackUrls,
+                        player = deckPlayer,
+                        isReady = false
+                    )
+                    deckPlayer.volume = 0f
+                    deckPlayer.playWhenReady = false
+                    deckPlayer.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+                    deckPlayer.addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_READY) {
+                                deck.isReady = true
+                                if (preloadedDeck === deck) {
+                                    _state.update { it.copy(preloadedNextTrackTitle = nextTrack.title) }
+                                }
+                                Log.d(TAG, "Preloaded deck READY in RAM: ${nextTrack.title}")
+                            }
+                        }
+
+                        override fun onPlayerError(error: PlaybackException) {
+                            Log.w(TAG, "Preload deck error for ${nextTrack.title}: ${error.message}")
+                            if (preloadedDeck === deck) {
+                                releasePreloadedDeck()
+                            }
+                        }
+                    })
+                    deckPlayer.setMediaItem(resolved.mediaItem)
+                    deckPlayer.prepare()
+                    preloadedDeck = deck
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Preload failed silently for ${nextTrack.title}: ${e.message}")
+                if (preloadingTrackId == nextTrack.id) {
+                    preloadingTrackId = null
+                }
+            }
+        }
+    }
+
+    /**
+     * SimpMusic-style dual-deck synchronized equal-power crossfade:
+     * 1. Plays the pre-buffered incoming deck simultaneously alongside the outgoing MediaSession deck.
+     * 2. Applies an equal-power cos/sin gain law so total perceived loudness stays steady through the mix.
+     * 3. Flips Now Playing metadata smoothly at the midpoint (45%).
+     * 4. Seamlessly hands off playback to AuraPlaybackService's MediaSession with a 120ms micro-blend
+     *    so Lock Screen controls & live ResonanceAudioProcessor stay uninterrupted.
+     */
+    private fun startSynchronizedCrossfade(
+        deck: PreloadedDeck,
+        crossfadeMs: Long
+    ) {
+        val ctrl = mediaController ?: run {
+            deck.player.release()
+            return
+        }
+        crossfadeJob?.cancel()
+        fadeJob?.cancel()
+        loadTrackJob?.cancel()
+        isCrossfadingActive = true
+        plannedShuffleNextIndex = null
+
+        _state.update {
+            it.copy(
+                isCrossfading = true,
+                preloadedNextTrackTitle = deck.track.title
+            )
+        }
+
+        crossfadeJob = scope.launch(Dispatchers.Main) {
+            val nextPlayer = deck.player
+            var uiFlipped = false
+            try {
+                val safeDurationMs = crossfadeMs.coerceIn(700L, 6000L)
+                val stepMs = 25L
+                val steps = (safeDurationMs / stepMs).toInt().coerceIn(20, 240)
+                val initialOutVol = ctrl.volume.coerceIn(0.15f, 1.0f)
+
+                nextPlayer.volume = 0f
+                nextPlayer.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+                nextPlayer.seekTo(0L)
+                nextPlayer.playWhenReady = true
+                nextPlayer.play()
+
+                for (i in 1..steps) {
+                    if (!isActive || !isCrossfadingActive) return@launch
+                    val t = i.toFloat() / steps.toFloat()
+                    // Equal-power trigonometric crossfade curve (prevents mid-transition dip)
+                    val outGain = (initialOutVol * cos(t * PI * 0.5).toFloat()).coerceIn(0f, 1f)
+                    val inGain = sin(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
+
+                    ctrl.volume = outGain
+                    nextPlayer.volume = inGain
+
+                    if (!uiFlipped && t >= 0.45f) {
+                        uiFlipped = true
+                        val liveDur = nextPlayer.duration.takeIf { it > 0L }
+                            ?: (deck.track.durationSec * 1000L)
+                        _state.update {
+                            it.copy(
+                                currentTrack = deck.track,
+                                currentIndex = deck.queueIndex,
+                                positionMs = nextPlayer.currentPosition.coerceAtLeast(0L),
+                                durationMs = liveDur,
+                                isPlaying = true,
+                                isBuffering = false,
+                                lastError = null
+                            )
+                        }
+                        onTrackChanged(deck.track)
+                        updateAmbientPalette(deck.track)
+                    } else if (uiFlipped) {
+                        _state.update {
+                            it.copy(positionMs = nextPlayer.currentPosition.coerceAtLeast(0L))
+                        }
+                    }
+
+                    delay(stepMs)
+                }
+
+                if (!uiFlipped) {
+                    val liveDur = nextPlayer.duration.takeIf { it > 0L }
+                        ?: (deck.track.durationSec * 1000L)
+                    _state.update {
+                        it.copy(
+                            currentTrack = deck.track,
+                            currentIndex = deck.queueIndex,
+                            positionMs = nextPlayer.currentPosition.coerceAtLeast(0L),
+                            durationMs = liveDur,
+                            isPlaying = true,
+                            isBuffering = false,
+                            lastError = null
+                        )
+                    }
+                    onTrackChanged(deck.track)
+                    updateAmbientPalette(deck.track)
+                }
+
+                // Track A is now completely faded out; hand Track B cleanly into primary MediaSession player
+                ctrl.volume = 0f
+                ctrl.pause()
+                remainingCandidateUrls.clear()
+                remainingCandidateUrls.addAll(deck.fallbackUrls)
+                fallbackAttemptedTrackId = null
+                backupEngineAttemptedTrackId = null
+                pendingFadeIn = false
+
+                val handoffTargetPos = (nextPlayer.currentPosition + 140L).coerceAtLeast(0L)
+                ctrl.setMediaItem(deck.mediaItem, handoffTargetPos)
+                ctrl.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+                ctrl.playWhenReady = true
+                ctrl.prepare()
+
+                // Wait briefly for primary player to reach STATE_READY while nextPlayer keeps playing seamlessly
+                var waitedMs = 0L
+                while (isActive && ctrl.playbackState != Player.STATE_READY && waitedMs < 1800L) {
+                    _state.update { it.copy(positionMs = nextPlayer.currentPosition.coerceAtLeast(0L)) }
+                    delay(25L)
+                    waitedMs += 25L
+                }
+
+                if (ctrl.playbackState == Player.STATE_READY) {
+                    // Align playhead tightly and perform a 120ms inaudible micro-blend
+                    val syncedPos = nextPlayer.currentPosition.coerceAtLeast(0L)
+                    if (kotlin.math.abs(ctrl.currentPosition - syncedPos) > 120L) {
+                        ctrl.seekTo(syncedPos)
+                    }
+                    ctrl.play()
+                    val blendSteps = 6
+                    for (b in 1..blendSteps) {
+                        val ratio = b.toFloat() / blendSteps.toFloat()
+                        ctrl.volume = ratio
+                        nextPlayer.volume = (1f - ratio).coerceIn(0f, 1f)
+                        delay(20L)
+                    }
+                    ctrl.volume = 1.0f
+                } else {
+                    ctrl.volume = 1.0f
+                    ctrl.play()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Crossfade handoff error", e)
+                ctrl.volume = 1.0f
+            } finally {
+                try {
+                    nextPlayer.stop()
+                    nextPlayer.release()
+                } catch (_: Exception) {
+                }
+                isCrossfadingActive = false
+                _state.update {
+                    it.copy(
+                        isCrossfading = false,
+                        preloadedNextTrackTitle = null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun releasePreloadedDeck() {
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadingTrackId = null
+        val deck = preloadedDeck
+        preloadedDeck = null
+        if (deck != null) {
+            scope.launch(Dispatchers.Main) {
+                try {
+                    deck.player.stop()
+                    deck.player.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        _state.update { it.copy(preloadedNextTrackTitle = null) }
+    }
+
+    private fun cancelActiveCrossfade() {
+        if (isCrossfadingActive || crossfadeJob?.isActive == true) {
+            isCrossfadingActive = false
+            crossfadeJob?.cancel()
+            crossfadeJob = null
+            _state.update { it.copy(isCrossfading = false) }
         }
     }
 
@@ -227,7 +597,6 @@ class AuraPlayerController(
             val stepDelay = (durationMs / steps).coerceAtLeast(16L)
             for (i in 1..steps) {
                 val progress = i.toFloat() / steps.toFloat()
-                // Smooth quadratic ease-out curve
                 val eased = (1f - progress) * (1f - progress)
                 withContext(Dispatchers.Main) {
                     ctrl.volume = (startVol * eased).coerceIn(0f, 1f)
@@ -250,7 +619,6 @@ class AuraPlayerController(
             for (i in 1..steps) {
                 if (!isActive || !ctrl.isPlaying) break
                 val t = i.toFloat() / steps.toFloat()
-                // Smooth Hermite S-curve for natural audio rise
                 val sCurve = t * t * (3f - 2f * t)
                 ctrl.volume = (startVol + (1.0f - startVol) * sCurve).coerceIn(0.02f, 1.0f)
                 delay(stepDelay)
@@ -262,6 +630,10 @@ class AuraPlayerController(
     }
 
     fun playTrack(track: Track, newQueue: List<Track>? = null) {
+        cancelActiveCrossfade()
+        releasePreloadedDeck()
+        plannedShuffleNextIndex = null
+
         val queueToUse = if (!newQueue.isNullOrEmpty()) {
             newQueue
         } else {
@@ -301,6 +673,25 @@ class AuraPlayerController(
         val current = _state.value
         if (index !in current.queue.indices) return
         val target = current.queue[index]
+
+        // If user skips into a track that was ALREADY preloaded during the 30s window, do an instant sync crossfade!
+        val readyDeck = preloadedDeck
+        if (readyDeck != null && readyDeck.isReady && readyDeck.track.id == target.id &&
+            fadeTransitionEnabled && mediaController?.isPlaying == true && !isCrossfadingActive
+        ) {
+            preloadedDeck = null
+            preloadingTrackId = null
+            startSynchronizedCrossfade(
+                deck = readyDeck.copy(queueIndex = index),
+                crossfadeMs = fadeDurationMs.toLong().coerceIn(900L, 1800L)
+            )
+            return
+        }
+
+        cancelActiveCrossfade()
+        releasePreloadedDeck()
+        plannedShuffleNextIndex = null
+
         _state.update {
             it.copy(
                 currentTrack = target,
@@ -324,6 +715,8 @@ class AuraPlayerController(
         val newCurrentIdx = current.currentTrack?.let { active ->
             mutable.indexOfFirst { it.id == active.id }
         } ?: current.currentIndex
+        releasePreloadedDeck()
+        plannedShuffleNextIndex = null
         _state.update { it.copy(queue = mutable, currentIndex = newCurrentIdx) }
     }
 
@@ -343,6 +736,8 @@ class AuraPlayerController(
             index < current.currentIndex -> current.currentIndex - 1
             else -> current.currentIndex
         }
+        releasePreloadedDeck()
+        plannedShuffleNextIndex = null
         _state.update { it.copy(queue = mutable, currentIndex = nextIndex) }
         if (wasActive) {
             jumpToQueueIndex(nextIndex)
@@ -352,8 +747,110 @@ class AuraPlayerController(
     fun clearUpcomingQueue() {
         val current = _state.value
         val active = current.currentTrack ?: return
+        releasePreloadedDeck()
+        plannedShuffleNextIndex = null
         _state.update { it.copy(queue = listOf(active), currentIndex = 0) }
         onToast("Cleared upcoming tracks")
+    }
+
+    private suspend fun resolvePlayableMedia(
+        track: Track,
+        forceDemoFallback: Boolean,
+        useBackupExtractor: Boolean,
+        overrideUri: Uri?
+    ): ResolvedTrackMedia? {
+        var fallbacks: List<String> = emptyList()
+        var usedDemo = false
+        var notice: String? = null
+
+        val resolvedUri: Uri? = when {
+            overrideUri != null -> overrideUri
+            forceDemoFallback -> {
+                usedDemo = true
+                val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+            }
+            useBackupExtractor -> {
+                val result = youtubeService.extractBackupAudioStream(track.id, audioQuality)
+                if (!result.streamUrl.isNullOrBlank()) {
+                    fallbacks = result.fallbackUrls
+                    Uri.parse(result.streamUrl)
+                } else {
+                    usedDemo = true
+                    notice = "Stream unavailable — playing AuraMusic ambient fallback"
+                    val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                    DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                }
+            }
+            else -> when (track.sourceType) {
+                TrackSource.LOCAL -> Uri.parse(track.streamUrl)
+                TrackSource.DEMO -> DemoCatalog.ensurePlayableDemoUri(appContext, track)
+                TrackSource.SOUNDCLOUD -> {
+                    val result = youtubeService.extractSoundCloudStream(track.streamUrl, audioQuality)
+                    if (!result.streamUrl.isNullOrBlank()) {
+                        fallbacks = result.fallbackUrls
+                        Uri.parse(result.streamUrl)
+                    } else {
+                        usedDemo = true
+                        notice = "SoundCloud stream unavailable — playing AuraMusic ambient fallback"
+                        val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                        DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                    }
+                }
+                TrackSource.PIPED -> {
+                    if (track.streamUrl.startsWith("http")) {
+                        Uri.parse(track.streamUrl)
+                    } else {
+                        val result = youtubeService.extractAudioStream(track.id, audioQuality)
+                        if (!result.streamUrl.isNullOrBlank()) {
+                            fallbacks = result.fallbackUrls
+                            Uri.parse(result.streamUrl)
+                        } else {
+                            usedDemo = true
+                            notice = "Stream unavailable — playing AuraMusic ambient fallback"
+                            val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                            DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (resolvedUri == null) return null
+
+        val metadataBuilder = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setDisplayTitle(track.title)
+
+        val demoRes = DemoCatalog.drawableResForKey(track.thumbnailUrl)
+        if (demoRes != null) {
+            val bytes = withContext(Dispatchers.IO) { decodeDrawableToJpeg(demoRes) }
+            if (bytes != null) {
+                metadataBuilder.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }
+        } else if (track.thumbnailUrl.startsWith("http")) {
+            metadataBuilder.setArtworkUri(Uri.parse(track.thumbnailUrl))
+        }
+
+        val requestMetadata = MediaItem.RequestMetadata.Builder()
+            .setMediaUri(resolvedUri)
+            .build()
+
+        val mediaItem = MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(resolvedUri)
+            .setRequestMetadata(requestMetadata)
+            .setMediaMetadata(metadataBuilder.build())
+            .build()
+
+        return ResolvedTrackMedia(
+            uri = resolvedUri,
+            fallbackUrls = fallbacks,
+            mediaItem = mediaItem,
+            usedDemoFallback = usedDemo,
+            notice = notice
+        )
     }
 
     private fun loadAndPlayTrack(
@@ -376,106 +873,38 @@ class AuraPlayerController(
         fadeJob?.cancel()
         loadTrackJob = scope.launch {
             try {
-                // Fade out the currently playing track softly before switching to the new track
                 val shouldFade = fadeTransitionEnabled && overrideUri == null && !forceDemoFallback
                 val fadeOutJob = if (shouldFade) {
                     launch {
-                        fadeOutCurrentPlayback(durationMs = (fadeDurationMs / 3L).coerceIn(280L, 560L))
+                        fadeOutCurrentPlayback(durationMs = (fadeDurationMs / 4L).coerceIn(260L, 520L))
                     }
                 } else {
                     null
                 }
 
-                val resolvedUri: Uri? = when {
-                    overrideUri != null -> overrideUri
-                    forceDemoFallback -> {
-                        val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
-                        DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
-                    }
-                    useBackupExtractor -> {
-                        val result = youtubeService.extractBackupAudioStream(track.id, audioQuality)
-                        if (!result.streamUrl.isNullOrBlank()) {
-                            remainingCandidateUrls.addAll(result.fallbackUrls)
-                            Uri.parse(result.streamUrl)
-                        } else {
-                            fallbackAttemptedTrackId = track.id
-                            onToast("Stream unavailable — playing AuraMusic ambient fallback")
-                            val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
-                            DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
-                        }
-                    }
-                    else -> when (track.sourceType) {
-                        TrackSource.LOCAL -> Uri.parse(track.streamUrl)
-                        TrackSource.DEMO -> DemoCatalog.ensurePlayableDemoUri(appContext, track)
-                        TrackSource.SOUNDCLOUD -> {
-                            val result = youtubeService.extractSoundCloudStream(track.streamUrl, audioQuality)
-                            if (!result.streamUrl.isNullOrBlank()) {
-                                remainingCandidateUrls.clear()
-                                remainingCandidateUrls.addAll(result.fallbackUrls)
-                                Uri.parse(result.streamUrl)
-                            } else {
-                                fallbackAttemptedTrackId = track.id
-                                onToast("SoundCloud stream unavailable — playing AuraMusic ambient fallback")
-                                val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
-                                DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
-                            }
-                        }
-                        TrackSource.PIPED -> {
-                            if (track.streamUrl.startsWith("http")) {
-                                Uri.parse(track.streamUrl)
-                            } else {
-                                val result = youtubeService.extractAudioStream(track.id, audioQuality)
-                                if (!result.streamUrl.isNullOrBlank()) {
-                                    remainingCandidateUrls.clear()
-                                    remainingCandidateUrls.addAll(result.fallbackUrls)
-                                    Uri.parse(result.streamUrl)
-                                } else {
-                                    fallbackAttemptedTrackId = track.id
-                                    backupEngineAttemptedTrackId = track.id
-                                    onToast("Stream unavailable — playing AuraMusic ambient fallback")
-                                    val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
-                                    DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
-                                }
-                            }
-                        }
-                    }
-                }
+                val resolved = resolvePlayableMedia(
+                    track = track,
+                    forceDemoFallback = forceDemoFallback,
+                    useBackupExtractor = useBackupExtractor,
+                    overrideUri = overrideUri
+                )
 
-                // Wait for the smooth fade-out to complete before swapping audio source
                 fadeOutJob?.join()
 
-                if (resolvedUri == null) {
+                if (resolved == null) {
                     withContext(Dispatchers.Main) { controller.volume = 1.0f }
                     _state.update { it.copy(isBuffering = false, isPlaying = false) }
                     return@launch
                 }
 
-                val metadataBuilder = MediaMetadata.Builder()
-                    .setTitle(track.title)
-                    .setArtist(track.artist)
-                    .setDisplayTitle(track.title)
-
-                // Attach artwork for Android Lock Screen & Notification Shade
-                val demoRes = DemoCatalog.drawableResForKey(track.thumbnailUrl)
-                if (demoRes != null) {
-                    val bytes = withContext(Dispatchers.IO) { decodeDrawableToJpeg(demoRes) }
-                    if (bytes != null) {
-                        metadataBuilder.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                    }
-                } else if (track.thumbnailUrl.startsWith("http")) {
-                    metadataBuilder.setArtworkUri(Uri.parse(track.thumbnailUrl))
+                if (resolved.usedDemoFallback) {
+                    fallbackAttemptedTrackId = track.id
+                    if (!useBackupExtractor) backupEngineAttemptedTrackId = track.id
+                    resolved.notice?.let(onToast)
+                } else if (resolved.fallbackUrls.isNotEmpty()) {
+                    remainingCandidateUrls.clear()
+                    remainingCandidateUrls.addAll(resolved.fallbackUrls)
                 }
-
-                val requestMetadata = MediaItem.RequestMetadata.Builder()
-                    .setMediaUri(resolvedUri)
-                    .build()
-
-                val mediaItem = MediaItem.Builder()
-                    .setMediaId(track.id)
-                    .setUri(resolvedUri)
-                    .setRequestMetadata(requestMetadata)
-                    .setMediaMetadata(metadataBuilder.build())
-                    .build()
 
                 withContext(Dispatchers.Main) {
                     if (fadeTransitionEnabled) {
@@ -485,7 +914,7 @@ class AuraPlayerController(
                         controller.volume = 1.0f
                         pendingFadeIn = false
                     }
-                    controller.setMediaItem(mediaItem)
+                    controller.setMediaItem(resolved.mediaItem)
                     controller.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
                     controller.playWhenReady = true
                     controller.prepare()
@@ -504,6 +933,13 @@ class AuraPlayerController(
 
     fun togglePlayPause() {
         val ctrl = mediaController ?: return
+        if (isCrossfadingActive) {
+            cancelActiveCrossfade()
+            ctrl.pause()
+            ctrl.volume = 1.0f
+            _state.update { it.copy(isPlaying = false) }
+            return
+        }
         if (ctrl.isPlaying) {
             if (fadeTransitionEnabled) {
                 fadeJob?.cancel()
@@ -539,6 +975,9 @@ class AuraPlayerController(
     }
 
     fun seekTo(positionMs: Long) {
+        if (isCrossfadingActive) {
+            cancelActiveCrossfade()
+        }
         val target = positionMs.coerceAtLeast(0L)
         _state.update { it.copy(positionMs = target) }
         mediaController?.seekTo(target)
@@ -547,16 +986,7 @@ class AuraPlayerController(
     fun skipNext() {
         val current = _state.value
         if (current.queue.isEmpty()) return
-        val nextIndex = when {
-            current.shuffleEnabled && current.queue.size > 1 -> {
-                var randomIdx = (current.queue.indices).random()
-                if (randomIdx == current.currentIndex) randomIdx = (randomIdx + 1) % current.queue.size
-                randomIdx
-            }
-            current.currentIndex + 1 < current.queue.size -> current.currentIndex + 1
-            current.repeatMode == RepeatMode.ALL -> 0
-            else -> 0
-        }
+        val nextIndex = peekNextQueueIndex(current) ?: 0
         jumpToQueueIndex(nextIndex)
     }
 
@@ -577,6 +1007,8 @@ class AuraPlayerController(
     }
 
     fun toggleShuffle() {
+        plannedShuffleNextIndex = null
+        releasePreloadedDeck()
         _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
     }
 
@@ -595,6 +1027,7 @@ class AuraPlayerController(
         val clamped = speed.coerceIn(0.5f, 2.0f)
         _state.update { it.copy(playbackSpeed = clamped) }
         mediaController?.playbackParameters = PlaybackParameters(clamped)
+        preloadedDeck?.player?.playbackParameters = PlaybackParameters(clamped)
     }
 
     fun setSleepTimer(mode: SleepTimerMode) {
@@ -605,6 +1038,7 @@ class AuraPlayerController(
             return
         }
         if (mode == SleepTimerMode.END_OF_TRACK) {
+            releasePreloadedDeck()
             _state.update { it.copy(sleepTimerMode = SleepTimerMode.END_OF_TRACK, sleepTimerRemainingMs = null) }
             onToast("Playback will pause after this track")
             return
@@ -621,6 +1055,7 @@ class AuraPlayerController(
             }
             if (isActive) {
                 withContext(Dispatchers.Main) {
+                    cancelActiveCrossfade()
                     mediaController?.pause()
                 }
                 _state.update { it.copy(sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingMs = null) }
@@ -714,6 +1149,8 @@ class AuraPlayerController(
     }
 
     fun stopPlayback() {
+        cancelActiveCrossfade()
+        releasePreloadedDeck()
         loadTrackJob?.cancel()
         fadeJob?.cancel()
         sleepTimerJob?.cancel()
@@ -726,6 +1163,8 @@ class AuraPlayerController(
     }
 
     fun release() {
+        cancelActiveCrossfade()
+        releasePreloadedDeck()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         loadTrackJob?.cancel()
