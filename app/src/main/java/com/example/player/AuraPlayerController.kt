@@ -1125,8 +1125,22 @@ class AuraPlayerController(
             if (bytes != null) {
                 metadataBuilder.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
             }
-        } else if (track.thumbnailUrl.startsWith("http")) {
-            metadataBuilder.setArtworkUri(Uri.parse(track.thumbnailUrl))
+        } else if (track.thumbnailUrl.startsWith("/")) {
+            val localFile = java.io.File(track.thumbnailUrl)
+            if (localFile.exists()) {
+                val bytes = withContext(Dispatchers.IO) { runCatching { localFile.readBytes() }.getOrNull() }
+                if (bytes != null) {
+                    metadataBuilder.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
+            }
+        } else {
+            val hdArt = com.example.ui.components.ArtworkUrlResolver
+                .buildCandidateUrls(track, isHero = true)
+                .firstOrNull { it.startsWith("http") }
+                ?: track.thumbnailUrl.takeIf { it.startsWith("http") }
+            if (!hdArt.isNullOrBlank()) {
+                metadataBuilder.setArtworkUri(Uri.parse(hdArt))
+            }
         }
 
         val requestMetadata = MediaItem.RequestMetadata.Builder()
@@ -1392,17 +1406,27 @@ class AuraPlayerController(
             try {
                 val bitmap: Bitmap? = DemoCatalog.drawableResForKey(track.thumbnailUrl)?.let { resId ->
                     BitmapFactory.decodeResource(appContext.resources, resId)
-                } ?: if (track.thumbnailUrl.startsWith("http")) {
-                    val loader = Coil.imageLoader(appContext)
-                    val request = ImageRequest.Builder(appContext)
-                        .data(track.thumbnailUrl)
-                        .allowHardware(false)
-                        .size(160)
-                        .build()
-                    val result = loader.execute(request)
-                    ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                } ?: if (track.thumbnailUrl.startsWith("/")) {
+                    val file = java.io.File(track.thumbnailUrl)
+                    if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
                 } else {
-                    null
+                    val candidates = com.example.ui.components.ArtworkUrlResolver.buildCandidateUrls(track, isHero = false)
+                    val loader = Coil.imageLoader(appContext)
+                    var resolvedBitmap: Bitmap? = null
+                    for (url in candidates) {
+                        val request = ImageRequest.Builder(appContext)
+                            .data(url)
+                            .allowHardware(false)
+                            .size(200)
+                            .build()
+                        val result = loader.execute(request)
+                        val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                        if (bmp != null && !com.example.ui.components.ArtworkUrlResolver.isYouTubePlaceholderDimensions(bmp.width, bmp.height)) {
+                            resolvedBitmap = bmp
+                            break
+                        }
+                    }
+                    resolvedBitmap
                 }
 
                 if (bitmap != null) {

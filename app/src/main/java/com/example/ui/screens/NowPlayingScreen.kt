@@ -86,6 +86,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -142,8 +143,10 @@ import com.example.player.AudioOutputType
 import com.example.player.AudioSpectrumFrame
 import com.example.player.PlayerState
 import com.example.ui.components.AmbientGlowBackground
+import com.example.ui.components.AppleMusicLyricsStage
 import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.GlassSurface
+import com.example.ui.components.LiveLyricsRibbon
 import com.example.ui.components.LocalLiquidBackdropState
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
@@ -344,67 +347,92 @@ fun NowPlayingScreen(
                     enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { -it / 3 },
                     exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it / 3 }
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 560.dp)
-                            .padding(bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(bottom = 10.dp)
                     ) {
-                        TrackArtwork(
-                            track = track,
-                            size = 46.dp,
-                            cornerRadius = 10.dp,
-                            modifier = Modifier
-                                .tactilePressScale(pressedScale = 0.94f, onClick = { activeTab = PlayerTab.PLAYER })
-                                .testTag("player_tab_player")
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { activeTab = PlayerTab.PLAYER }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            TrackArtwork(
+                                track = track,
+                                size = 48.dp,
+                                cornerRadius = 10.dp,
+                                modifier = Modifier
+                                    .tactilePressScale(pressedScale = 0.94f, onClick = { activeTab = PlayerTab.PLAYER })
+                                    .testTag("player_tab_player")
                             )
-                            Text(
-                                text = track.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.68f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { activeTab = PlayerTab.PLAYER }
+                            ) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = track.artist,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTogglePlayPause()
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { activeTab = PlayerTab.PLAYER },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Back to player",
+                                    tint = Color.White.copy(alpha = 0.80f),
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
                         }
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTogglePlayPause()
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { activeTab = PlayerTab.PLAYER },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = "Back to player",
-                                tint = Color.White.copy(alpha = 0.80f),
-                                modifier = Modifier.size(26.dp)
-                            )
+
+                        if (activeTab == PlayerTab.LYRICS) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val headerProgress = (playerState.positionMs.toFloat() / playerState.durationMs.coerceAtLeast(1L).toFloat())
+                                .coerceIn(0f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(headerProgress)
+                                        .height(2.5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.88f))
+                                )
+                            }
                         }
                     }
                 }
@@ -434,6 +462,7 @@ fun NowPlayingScreen(
                             PlayerTab.PLAYER -> AppleMinimalPlayerContent(
                                 track = track,
                                 playerState = playerState,
+                                lyricsState = lyricsState,
                                 audioSpectrum = audioSpectrum,
                                 isLiked = isLiked,
                                 accent = accent,
@@ -444,7 +473,8 @@ fun NowPlayingScreen(
                                 onToggleShuffle = onToggleShuffle,
                                 onCycleRepeat = onCycleRepeat,
                                 onToggleLike = onToggleLike,
-                                onOpenAddToPlaylist = onOpenAddToPlaylist
+                                onOpenAddToPlaylist = onOpenAddToPlaylist,
+                                onOpenLyrics = { activeTab = PlayerTab.LYRICS }
                             )
 
                             PlayerTab.UP_NEXT -> QueueTabContent(
@@ -461,7 +491,7 @@ fun NowPlayingScreen(
                                 onRefreshRelated = onRefreshRelatedQueue
                             )
 
-                            PlayerTab.LYRICS -> LyricsTabContent(
+                            PlayerTab.LYRICS -> AppleMusicLyricsStage(
                                 track = track,
                                 lyricsState = lyricsState,
                                 positionMs = playerState.positionMs,
@@ -504,6 +534,7 @@ fun NowPlayingScreen(
 private fun AppleMinimalPlayerContent(
     track: Track,
     playerState: PlayerState,
+    lyricsState: LyricsState,
     audioSpectrum: AudioSpectrumFrame,
     isLiked: Boolean,
     accent: Color,
@@ -514,7 +545,8 @@ private fun AppleMinimalPlayerContent(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
-    onOpenAddToPlaylist: () -> Unit
+    onOpenAddToPlaylist: () -> Unit,
+    onOpenLyrics: () -> Unit
 ) {
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragMs by remember { mutableFloatStateOf(0f) }
@@ -526,6 +558,18 @@ private fun AppleMinimalPlayerContent(
     val durationMs = playerState.durationMs.coerceAtLeast(1L)
     val displayedPosMs = if (isDraggingSlider) sliderDragMs.toLong() else playerState.positionMs.coerceIn(0L, durationMs)
     val remainingMs = (durationMs - displayedPosMs).coerceAtLeast(0L)
+
+    val hasInlineLyrics = when (lyricsState) {
+        is LyricsState.Synced -> lyricsState.lines.isNotEmpty()
+        is LyricsState.Plain -> lyricsState.text.isNotBlank()
+        LyricsState.Loading -> true
+        else -> false
+    }
+    val artworkWidthFraction by animateFloatAsState(
+        targetValue = if (hasInlineLyrics) 0.78f else 0.88f,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+        label = "artwork_width_fraction"
+    )
 
     val liveBass by animateFloatAsState(
         targetValue = if (playerState.isPlaying) audioSpectrum.bass else 0f,
@@ -540,7 +584,7 @@ private fun AppleMinimalPlayerContent(
 
     // Apple Music iconic artwork breathing: full proud size while playing, gently settles down when paused
     val playingArtworkScale by animateFloatAsState(
-        targetValue = if (playerState.isPlaying) 1.0f else 0.86f,
+        targetValue = if (playerState.isPlaying) 1.0f else 0.88f,
         animationSpec = spring(
             dampingRatio = 0.78f,
             stiffness = Spring.StiffnessLow
@@ -599,11 +643,11 @@ private fun AppleMinimalPlayerContent(
             }
         }
 
-        // Large Apple Music Hero Album Artwork (crisp, zero distortion, swipe left/right to skip)
+        // Large Apple Music Hero Album Artwork (crisp HD, black-bar trimmed, swipe left/right to skip)
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.88f)
-                .widthIn(max = 356.dp)
+                .fillMaxWidth(artworkWidthFraction)
+                .widthIn(max = if (hasInlineLyrics) 308.dp else 356.dp)
                 .aspectRatio(1f)
                 .pointerInput(track.id) {
                     detectHorizontalDragGestures(
@@ -690,13 +734,25 @@ private fun AppleMinimalPlayerContent(
                         track = animatedTrack,
                         size = 340.dp,
                         cornerRadius = 20.dp,
+                        isHero = true,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        // Apple Music Live Synced Lyrics Ribbon directly inside Now Playing (tap to open full screen)
+        LiveLyricsRibbon(
+            lyricsState = lyricsState,
+            positionMs = displayedPosMs,
+            accent = accent,
+            onExpandLyrics = onOpenLyrics,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp, bottom = 4.dp)
+        )
+
+        Spacer(modifier = Modifier.height(if (hasInlineLyrics) 6.dp else 16.dp))
 
         // Floating Apple Music Typography & Minimal Glass Action Buttons (no heavy box!)
         Column(
@@ -747,6 +803,7 @@ private fun AppleMinimalPlayerContent(
                 )
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(40.dp)
                         .liquidBackdropGlass(
                             shape = CircleShape,
@@ -780,11 +837,12 @@ private fun AppleMinimalPlayerContent(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
                 // Compact circular Liquid Glass Add-to-Playlist button
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(40.dp)
                         .liquidBackdropGlass(
                             shape = CircleShape,
@@ -1656,151 +1714,6 @@ private fun QueueTabContent(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LyricsTabContent(
-    track: Track,
-    lyricsState: LyricsState,
-    positionMs: Long,
-    accent: Color,
-    onSeekTo: (Long) -> Unit,
-    onRetry: () -> Unit
-) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        when (lyricsState) {
-            LyricsState.Idle, LyricsState.Loading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = Color.White)
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text("Loading synced lyrics…", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-
-            is LyricsState.Synced -> {
-                SyncedLyricsScroller(
-                    lines = lyricsState.lines,
-                    sourceLabel = lyricsState.source,
-                    positionMs = positionMs,
-                    accent = accent,
-                    onSeekTo = onSeekTo
-                )
-            }
-
-            is LyricsState.Plain -> {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Text(
-                        text = "${track.title} • ${lyricsState.source}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.62f)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = lyricsState.text,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            lineHeight = 34.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = Color.White.copy(alpha = 0.90f),
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState())
-                    )
-                }
-            }
-
-            LyricsState.Unavailable -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.Lyrics,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.45f),
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = stringResource(R.string.empty_lyrics),
-                            color = Color.White.copy(alpha = 0.70f),
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        TextButton(onClick = onRetry) {
-                            Text("Retry Lyrics", color = AuraCyan)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SyncedLyricsScroller(
-    lines: List<LyricsLine>,
-    sourceLabel: String,
-    positionMs: Long,
-    accent: Color,
-    onSeekTo: (Long) -> Unit
-) {
-    val listState = rememberLazyListState()
-    val activeIndex = remember(lines, positionMs) {
-        lines.indexOfLast { it.timeMs <= positionMs + 250L }.coerceAtLeast(0)
-    }
-
-    LaunchedEffect(activeIndex) {
-        if (lines.isNotEmpty()) {
-            val target = (activeIndex - 2).coerceAtLeast(0)
-            listState.animateScrollToItem(target)
-        }
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = "Synced Lyrics • $sourceLabel",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.54f)
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        LazyColumn(
-            state = listState,
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            contentPadding = PaddingValues(vertical = 28.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            itemsIndexed(lines) { index, line ->
-                val isCurrent = index == activeIndex
-                val textColor by animateColorAsState(
-                    targetValue = if (isCurrent) Color.White else Color.White.copy(alpha = 0.36f),
-                    animationSpec = tween(260),
-                    label = "lyric_color"
-                )
-                val scale by animateFloatAsState(
-                    targetValue = if (isCurrent) 1.04f else 0.98f,
-                    animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
-                    label = "lyric_scale"
-                )
-
-                Text(
-                    text = line.text,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = if (isCurrent) 25.sp else 22.sp,
-                        lineHeight = 32.sp
-                    ),
-                    color = textColor,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .scale(scale)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSeekTo(line.timeMs) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
             }
         }
     }

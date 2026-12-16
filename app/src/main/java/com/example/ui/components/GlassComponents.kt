@@ -54,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,10 +65,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -76,7 +79,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Size
 import com.example.data.DemoCatalog
+import java.io.File
 import com.example.model.AmbientPalette
 import com.example.model.Track
 import com.example.model.TrackSource
@@ -277,12 +284,21 @@ fun TrackArtwork(
     track: Track,
     size: Dp,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 14.dp
+    cornerRadius: Dp = 14.dp,
+    isHero: Boolean = false
 ) {
+    val context = LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
     val demoDrawable = remember(track.thumbnailUrl) {
         DemoCatalog.drawableResForKey(track.thumbnailUrl)
     }
+    val candidateUrls = remember(track.id, track.thumbnailUrl, track.sourceType, isHero) {
+        if (demoDrawable != null) emptyList() else ArtworkUrlResolver.buildCandidateUrls(track, isHero)
+    }
+    var candidateIndex by remember(track.id, track.thumbnailUrl, isHero) {
+        mutableIntStateOf(0)
+    }
+    val activeUrl = candidateUrls.getOrNull(candidateIndex)
 
     Box(
         modifier = modifier
@@ -308,11 +324,51 @@ fun TrackArtwork(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            track.thumbnailUrl.startsWith("http") -> {
+            !activeUrl.isNullOrBlank() -> {
+                val imageRequest = remember(activeUrl, isHero) {
+                    val dataModel: Any = when {
+                        activeUrl.startsWith("/") -> File(activeUrl)
+                        else -> activeUrl
+                    }
+                    val needsTrim = ArtworkUrlResolver.needsLetterboxTrimCheck(activeUrl)
+                    ImageRequest.Builder(context)
+                        .data(dataModel)
+                        .crossfade(if (isHero) 240 else 160)
+                        .precision(Precision.EXACT)
+                        .apply {
+                            if (isHero) {
+                                size(Size.ORIGINAL)
+                            } else {
+                                size(544, 544)
+                            }
+                            if (needsTrim) {
+                                allowHardware(false)
+                                transformations(YouTubeLetterboxTrimTransformation)
+                            } else {
+                                allowHardware(true)
+                            }
+                        }
+                        .build()
+                }
+
                 AsyncImage(
-                    model = track.thumbnailUrl,
+                    model = imageRequest,
                     contentDescription = "${track.title} album art",
                     contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
+                    onSuccess = { success ->
+                        val d = success.result.drawable
+                        if (ArtworkUrlResolver.isYouTubePlaceholderDimensions(d.intrinsicWidth, d.intrinsicHeight) &&
+                            candidateIndex + 1 < candidateUrls.size
+                        ) {
+                            candidateIndex++
+                        }
+                    },
+                    onError = {
+                        if (candidateIndex + 1 < candidateUrls.size) {
+                            candidateIndex++
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }

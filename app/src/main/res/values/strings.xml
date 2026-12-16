@@ -73,4 +73,10 @@
     <string name="related_vibe_refresh">Làm mới gợi ý cùng gu</string>
     <string name="related_vibe_loading">Đang tìm bài cùng thể loại…</string>
     <string name="up_next_clear">Xoá</string>
+    <string name="lyrics_loading">Đang tải lời bài hát…</string>
+    <string name="lyrics_synced_badge">Lời đồng bộ</string>
+    <string name="lyrics_plain_hint">Chạm để xem toàn bộ lời</string>
+    <string name="lyrics_expand_cd">Mở lời bài hát toàn màn hình</string>
+    <string name="lyrics_back_to_current">Về dòng đang hát</string>
+    <string name="lyrics_retry">Thử tải lại lời</string>
 </resources>

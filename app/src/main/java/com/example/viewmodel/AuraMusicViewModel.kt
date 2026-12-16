@@ -758,16 +758,16 @@ class AuraMusicViewModel(
 
     // --- Lyrics ---
 
-    private fun loadLyricsForTrack(track: Track) {
+    private fun loadLyricsForTrack(track: Track, forceRefresh: Boolean = false) {
         lyricsJob?.cancel()
         _lyricsState.value = LyricsState.Loading
         lyricsJob = viewModelScope.launch {
-            _lyricsState.value = lyricsService.fetchLyrics(track)
+            _lyricsState.value = lyricsService.fetchLyrics(track, forceRefresh = forceRefresh)
         }
     }
 
     fun retryLyrics() {
-        playerState.value.currentTrack?.let(::loadLyricsForTrack)
+        playerState.value.currentTrack?.let { loadLyricsForTrack(it, forceRefresh = true) }
     }
 
     // --- Playback Actions ---
@@ -921,6 +921,7 @@ class AuraMusicViewModel(
         var title: String? = null
         var artist: String? = null
         var durationSec = 0
+        var embeddedArtBytes: ByteArray? = null
 
         try {
             val retriever = MediaMetadataRetriever()
@@ -929,6 +930,7 @@ class AuraMusicViewModel(
             artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
             val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             durationSec = (durMs / 1000L).toInt().coerceAtLeast(0)
+            embeddedArtBytes = retriever.embeddedPicture
             retriever.release()
         } catch (_: Exception) {
             // Fall back to display name from ContentResolver
@@ -952,11 +954,23 @@ class AuraMusicViewModel(
         val finalArtist = artist?.trim().orEmpty().ifBlank { "On This Device" }
         val id = sanitizeFirestoreId("local_${uri.toString().hashCode().toUInt()}")
 
+        var localCoverPath = ""
+        if (embeddedArtBytes != null && embeddedArtBytes.isNotEmpty()) {
+            try {
+                val coversDir = java.io.File(appContext.cacheDir, "local_covers")
+                if (!coversDir.exists()) coversDir.mkdirs()
+                val coverFile = java.io.File(coversDir, "$id.jpg")
+                coverFile.writeBytes(embeddedArtBytes)
+                localCoverPath = coverFile.absolutePath
+            } catch (_: Exception) {
+            }
+        }
+
         return Track(
             id = id,
             title = finalTitle,
             artist = finalArtist,
-            thumbnailUrl = "",
+            thumbnailUrl = localCoverPath,
             durationSec = durationSec,
             sourceType = TrackSource.LOCAL,
             streamUrl = uri.toString()

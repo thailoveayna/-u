@@ -947,12 +947,11 @@ class YouTubeMusicService(
         if (thumbs != null && thumbs.length() > 0) {
             thumbUrl = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "").orEmpty()
         }
-        if (!thumbUrl.startsWith("http")) {
-            thumbUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-        } else if (thumbUrl.contains("lh3.googleusercontent.com")) {
-            // Upgrade tiny 60x60 thumbnails to crisp 544x544 artwork
-            thumbUrl = thumbUrl.replace(Regex("w\\d+-h\\d+"), "w544-h544")
-        }
+        thumbUrl = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+            rawUrl = thumbUrl,
+            videoId = videoId,
+            preferHeroResolution = true
+        )
 
         return Track(
             id = videoId,
@@ -1029,8 +1028,11 @@ class YouTubeMusicService(
                                 id = videoId,
                                 title = title,
                                 artist = artist,
-                                thumbnailUrl = thumbUrl.takeIf { it.startsWith("http") }
-                                    ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                                thumbnailUrl = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                                    rawUrl = thumbUrl,
+                                    videoId = videoId,
+                                    preferHeroResolution = true
+                                ),
                                 durationSec = durationSec,
                                 sourceType = TrackSource.PIPED
                             )
@@ -1357,11 +1359,11 @@ class YouTubeMusicService(
         var thumbUrl = if (thumbs != null && thumbs.length() > 0) {
             thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "").orEmpty()
         } else ""
-        if (!thumbUrl.startsWith("http")) {
-            thumbUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-        } else if (thumbUrl.contains("lh3.googleusercontent.com")) {
-            thumbUrl = thumbUrl.replace(Regex("w\\d+-h\\d+"), "w544-h544")
-        }
+        thumbUrl = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+            rawUrl = thumbUrl,
+            videoId = videoId,
+            preferHeroResolution = true
+        )
 
         return Track(
             id = videoId,
@@ -1404,8 +1406,11 @@ class YouTubeMusicService(
                                 id = videoId,
                                 title = title,
                                 artist = artist,
-                                thumbnailUrl = thumbUrl.takeIf { it.startsWith("http") }
-                                    ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                                thumbnailUrl = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                                    rawUrl = thumbUrl,
+                                    videoId = videoId,
+                                    preferHeroResolution = true
+                                ),
                                 durationSec = durationSec,
                                 sourceType = TrackSource.PIPED
                             )
@@ -1441,9 +1446,11 @@ class YouTubeMusicService(
                     .replace(" - Topic", "")
                     .trim()
                     .ifBlank { "Unknown Artist" }
-                val thumb = item.thumbnails.maxByOrNull { it.width }?.url
-                    ?.takeIf { it.startsWith("http") }
-                    ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                val thumb = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                    rawUrl = item.thumbnails.maxByOrNull { it.width }?.url.orEmpty(),
+                    videoId = id,
+                    preferHeroResolution = true
+                )
                 Track(
                     id = id,
                     title = title,
@@ -1468,9 +1475,10 @@ class YouTubeMusicService(
                 val title = item.name?.trim().orEmpty()
                 if (url.isBlank() || title.isBlank()) return@mapNotNull null
                 val artist = (item.uploaderName ?: "SoundCloud Artist").trim().ifBlank { "SoundCloud Artist" }
-                val thumb = item.thumbnails.maxByOrNull { it.width }?.url
-                    ?.takeIf { it.startsWith("http") }
-                    .orEmpty()
+                val thumb = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                    rawUrl = item.thumbnails.maxByOrNull { it.width }?.url.orEmpty(),
+                    preferHeroResolution = true
+                )
                 val duration = item.duration.toInt().coerceAtLeast(0)
                 val stableId = "sc_${url.hashCode().toUInt()}"
                 Track(
@@ -1510,11 +1518,11 @@ class YouTubeMusicService(
                             .replace(" - Topic", "")
                             .trim()
                             .ifBlank { "Unknown Artist" }
-                        val thumb = item.thumbnails
-                            .maxByOrNull { it.width }
-                            ?.url
-                            ?.takeIf { it.startsWith("http") }
-                            ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                        val thumb = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                            rawUrl = item.thumbnails.maxByOrNull { it.width }?.url.orEmpty(),
+                            videoId = videoId,
+                            preferHeroResolution = true
+                        )
                         val duration = item.duration.toInt().coerceAtLeast(0)
                         Track(
                             id = videoId,
@@ -1552,11 +1560,10 @@ class YouTubeMusicService(
                         val title = item.name?.trim().orEmpty()
                         if (trackUrl.isBlank() || title.isBlank()) return@mapNotNull null
                         val artist = (item.uploaderName ?: "SoundCloud Artist").trim().ifBlank { "SoundCloud Artist" }
-                        val thumb = item.thumbnails
-                            .maxByOrNull { it.width }
-                            ?.url
-                            ?.takeIf { it.startsWith("http") }
-                            .orEmpty()
+                        val thumb = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                            rawUrl = item.thumbnails.maxByOrNull { it.width }?.url.orEmpty(),
+                            preferHeroResolution = true
+                        )
                         val duration = item.duration.toInt().coerceAtLeast(0)
                         val stableId = "sc_${trackUrl.hashCode().toUInt()}"
                         Track(
@@ -1714,7 +1721,11 @@ class YouTubeMusicService(
                 .ifBlank { obj.optString("uploader", "Unknown Artist") }
                 .replace(" - Topic", "")
                 .trim()
-            val thumbnail = obj.optString("thumbnail", "")
+            val thumbnail = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                rawUrl = obj.optString("thumbnail", ""),
+                videoId = videoId,
+                preferHeroResolution = true
+            )
             val duration = obj.optInt("duration", 0).coerceAtLeast(0)
             results.add(
                 Track(
@@ -1769,11 +1780,16 @@ class YouTubeMusicService(
             val artist = obj.optString("author", "Unknown Artist").replace(" - Topic", "").trim()
             val duration = obj.optInt("lengthSeconds", 0).coerceAtLeast(0)
             val thumbs = obj.optJSONArray("videoThumbnails")
-            val thumbUrl = if (thumbs != null && thumbs.length() > 0) {
+            val rawThumb = if (thumbs != null && thumbs.length() > 0) {
                 thumbs.optJSONObject(0)?.optString("url", "") ?: ""
             } else {
-                "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                ""
             }
+            val thumbUrl = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                rawUrl = rawThumb,
+                videoId = videoId,
+                preferHeroResolution = true
+            )
             results.add(
                 Track(
                     id = videoId,
