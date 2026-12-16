@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.MusicRegion
 import com.example.model.MoodCategory
 import com.example.model.Track
 import com.example.model.formatDuration
@@ -54,6 +56,7 @@ import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
 import com.example.ui.components.tactilePressScale
+import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraEmerald
 import com.example.ui.theme.GlassBorderBright
 import com.example.ui.theme.GlassBorderSubtle
@@ -66,12 +69,14 @@ import com.example.viewmodel.HomeFeedState
 @Composable
 fun HomeScreen(
     homeState: HomeFeedState,
+    activeRegion: MusicRegion,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
     accentColor: Color,
     bottomContentPadding: Dp,
     onSelectMood: (MoodCategory) -> Unit,
     onRefresh: () -> Unit,
+    onOpenRegionPicker: () -> Unit,
     onOpenSettings: () -> Unit,
     onImportLocalAudio: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
@@ -162,12 +167,44 @@ fun HomeScreen(
             }
         }
 
-        // Mood Chips Row
+        // Mood & Country Region Chips Row
         item {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                item {
+                    GlassSurface(
+                        shape = RoundedCornerShape(50),
+                        containerColor = AuraCyan.copy(alpha = 0.20f),
+                        borderColor = AuraCyan.copy(alpha = 0.65f),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .tactilePressScale(
+                                pressedScale = 0.93f,
+                                enableHaptic = true,
+                                onClick = onOpenRegionPicker
+                            )
+                            .testTag("home_region_chip")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = "Change music region",
+                                tint = AuraCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "${activeRegion.flag} ${activeRegion.name}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
                 items(MoodCategory.entries) { mood ->
                     GlassMoodChip(
                         label = mood.label,
@@ -243,7 +280,11 @@ fun HomeScreen(
         item {
             Column {
                 Text(
-                    text = stringResource(R.string.trending_now),
+                    text = if (activeRegion.code == "GLOBAL") {
+                        stringResource(R.string.trending_now)
+                    } else {
+                        "Trending in ${activeRegion.name} ${activeRegion.flag}"
+                    },
                     style = MaterialTheme.typography.headlineSmall,
                     color = InkPrimary,
                     modifier = Modifier.padding(horizontal = 16.dp)

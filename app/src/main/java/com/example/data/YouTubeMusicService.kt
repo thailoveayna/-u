@@ -120,6 +120,9 @@ class YouTubeMusicService(
     @Volatile
     var lastHealthyInstance: String? = ENGINE_NEWPIPE
 
+    @Volatile
+    var activeRegion: MusicRegion = RegionCatalog.GLOBAL
+
     private fun buildInstanceChain(): List<String> {
         val list = mutableListOf<String>()
         val custom = customInstanceUrl.trim().trimEnd('/')
@@ -141,23 +144,41 @@ class YouTubeMusicService(
         return lower.contains("invidious") || lower.contains("yewtu.be") || lower.contains("nadeko.net")
     }
 
-    suspend fun fetchHomeFeed(mood: MoodCategory): DiscoveryResult = withContext(Dispatchers.IO) {
+    suspend fun fetchHomeFeed(
+        mood: MoodCategory,
+        region: MusicRegion = activeRegion
+    ): DiscoveryResult = withContext(Dispatchers.IO) {
+        activeRegion = region
         val custom = customInstanceUrl.trim().trimEnd('/')
         val hasCustomInstance = custom.startsWith("http://") || custom.startsWith("https://")
-        val query = if (mood == MoodCategory.ALL) "trending music official audio" else mood.searchQuery
-        val scQuery = if (mood == MoodCategory.ALL) "trending electronic pop remix" else mood.searchQuery
+        val regionTag = region.moodRegionTag.trim()
+        val query = if (mood == MoodCategory.ALL) {
+            region.ytTrendingQuery
+        } else if (regionTag.isNotEmpty()) {
+            "${mood.searchQuery} $regionTag"
+        } else {
+            mood.searchQuery
+        }
+        val scQuery = if (mood == MoodCategory.ALL) {
+            region.scTrendingQuery
+        } else if (regionTag.isNotEmpty()) {
+            "${mood.searchQuery} $regionTag"
+        } else {
+            mood.searchQuery
+        }
+        val isoRegion = if (region.code == "GLOBAL") "US" else region.code
 
         // 1. Primary: Run YouTube + SoundCloud discovery IN PARALLEL and interleave results
         val (ytTracks, scTracks, activeLabel) = coroutineScope {
             val soundCloudDeferred = async {
                 runCatching { searchSoundCloudWithNewPipe(scQuery) }
-                    .onFailure { Log.w(TAG, "SoundCloud home feed failed (${mood.label}): ${it.message}") }
+                    .onFailure { Log.w(TAG, "SoundCloud home feed failed (${mood.label}/${region.code}): ${it.message}") }
                     .getOrDefault(emptyList())
             }
             val youtubeDeferred = async {
                 if (!hasCustomInstance) {
                     val direct = runCatching { searchWithNewPipe(query) }
-                        .onFailure { Log.w(TAG, "NewPipe YT home feed failed (${mood.label}): ${it.message}") }
+                        .onFailure { Log.w(TAG, "NewPipe YT home feed failed (${mood.label}/${region.code}): ${it.message}") }
                         .getOrDefault(emptyList())
                     if (direct.isNotEmpty()) {
                         return@async direct to "YouTube"
@@ -167,11 +188,11 @@ class YouTubeMusicService(
                 for (base in instances) {
                     try {
                         val tracks = if (mood == MoodCategory.ALL) {
-                            if (isLikelyInvidious(base)) fetchInvidiousTrending(base)
-                            else fetchPipedTrending(base).ifEmpty { fetchPipedSearch(base, mood.searchQuery) }
+                            if (isLikelyInvidious(base)) fetchInvidiousTrending(base, isoRegion)
+                            else fetchPipedTrending(base, isoRegion).ifEmpty { fetchPipedSearch(base, query) }
                         } else {
-                            if (isLikelyInvidious(base)) fetchInvidiousSearch(base, mood.searchQuery)
-                            else fetchPipedSearch(base, mood.searchQuery)
+                            if (isLikelyInvidious(base)) fetchInvidiousSearch(base, query)
+                            else fetchPipedSearch(base, query)
                         }
                         if (tracks.isNotEmpty()) return@async tracks to base
                     } catch (e: Exception) {
@@ -606,11 +627,12 @@ class YouTubeMusicService(
         profile: InnerTubeClientProfile,
         quality: AudioQuality
     ): String? {
+        val glCode = if (activeRegion.code == "GLOBAL") "US" else activeRegion.code
         val clientJson = JSONObject().apply {
             put("clientName", profile.clientName)
             put("clientVersion", profile.clientVersion)
             put("hl", "en")
-            put("gl", "US")
+            put("gl", glCode)
             put("osName", profile.osName)
             put("osVersion", profile.osVersion)
             profile.deviceMake?.let { put("deviceMake", it) }
@@ -666,8 +688,8 @@ class YouTubeMusicService(
         return parsePipedItems(items)
     }
 
-    private fun fetchPipedTrending(baseUrl: String): List<Track> {
-        val body = executeGet("$baseUrl/trending?region=US")
+    private fun fetchPipedTrending(baseUrl: String, regionCode: String = "US"): List<Track> {
+        val body = executeGet("$baseUrl/trending?region=$regionCode")
         val items = JSONArray(body)
         return parsePipedItems(items).take(20)
     }
@@ -723,8 +745,8 @@ class YouTubeMusicService(
         return parseInvidiousItems(items)
     }
 
-    private fun fetchInvidiousTrending(baseUrl: String): List<Track> {
-        val body = executeGet("$baseUrl/api/v1/trending?type=Music&region=US")
+    private fun fetchInvidiousTrending(baseUrl: String, regionCode: String = "US"): List<Track> {
+        val body = executeGet("$baseUrl/api/v1/trending?type=Music&region=$regionCode")
         val items = JSONArray(body)
         return parseInvidiousItems(items).take(20)
     }

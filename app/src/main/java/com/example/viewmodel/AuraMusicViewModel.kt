@@ -10,6 +10,9 @@ import com.example.data.AppPreferences
 import com.example.data.DemoCatalog
 import com.example.data.LibraryRepository
 import com.example.data.LyricsService
+import com.example.data.MusicRegion
+import com.example.data.RegionCatalog
+import com.example.data.RegionDetector
 import com.example.data.VisualEffectsPrefs
 import com.example.data.YouTubeMusicService
 import com.example.model.AudioQuality
@@ -96,12 +99,81 @@ class AuraMusicViewModel(
     val audioOutputDevice: StateFlow<AudioOutputDevice> = audioOutputMonitor.activeDevice
     val visualEffects: StateFlow<VisualEffectsPrefs> = appPreferences.visualEffects
 
+    private val _activeRegion = MutableStateFlow(
+        appPreferences.selectedRegionCode.value
+            .takeIf { it.isNotBlank() }
+            ?.let { RegionCatalog.fromCode(it) }
+            ?: RegionCatalog.defaultDeviceRegion(appContext)
+    )
+    val activeRegion: StateFlow<MusicRegion> = _activeRegion.asStateFlow()
+
+    private val _isDetectingRegion = MutableStateFlow(false)
+    val isDetectingRegion: StateFlow<Boolean> = _isDetectingRegion.asStateFlow()
+
+    private val _showLocationPrompt = MutableStateFlow(
+        !appPreferences.hasPromptedLocation && !RegionDetector.hasLocationPermission(appContext)
+    )
+    val showLocationPrompt: StateFlow<Boolean> = _showLocationPrompt.asStateFlow()
+
     fun setSnowfallEnabled(enabled: Boolean) {
         appPreferences.setSnowfallEnabled(enabled)
     }
 
     fun setLiquidGlassEnabled(enabled: Boolean) {
         appPreferences.setLiquidGlassEnabled(enabled)
+    }
+
+    fun setFadeTransitionEnabled(enabled: Boolean) {
+        appPreferences.setFadeTransitionEnabled(enabled)
+        playerController.fadeTransitionEnabled = enabled
+    }
+
+    fun setFadeDurationMs(durationMs: Int) {
+        appPreferences.setFadeDurationMs(durationMs)
+        playerController.fadeDurationMs = durationMs
+    }
+
+    fun dismissLocationPrompt() {
+        appPreferences.hasPromptedLocation = true
+        _showLocationPrompt.value = false
+    }
+
+    fun onLocationPermissionResult(granted: Boolean) {
+        appPreferences.hasPromptedLocation = true
+        _showLocationPrompt.value = false
+        if (granted) {
+            detectRegionViaLocation()
+        } else {
+            val fallback = _activeRegion.value
+            showToast("Location declined — recommending ${fallback.flag} ${fallback.name}")
+        }
+    }
+
+    fun detectRegionViaLocation() {
+        if (_isDetectingRegion.value) return
+        viewModelScope.launch {
+            _isDetectingRegion.value = true
+            try {
+                val result = RegionDetector.detectRegionFromLocation(appContext)
+                appPreferences.setSelectedRegionCode(result.region.code)
+                _activeRegion.value = result.region
+                youtubeService.activeRegion = result.region
+                showToast(result.message)
+                loadHomeFeed(_homeState.value.selectedMood, result.region)
+            } finally {
+                _isDetectingRegion.value = false
+            }
+        }
+    }
+
+    fun selectRegion(region: MusicRegion) {
+        appPreferences.hasPromptedLocation = true
+        _showLocationPrompt.value = false
+        appPreferences.setSelectedRegionCode(region.code)
+        _activeRegion.value = region
+        youtubeService.activeRegion = region
+        showToast("Recommendations set to ${region.flag} ${region.name}")
+        loadHomeFeed(_homeState.value.selectedMood, region)
     }
 
     fun openAudioOutputSwitcher(uiContext: Context) {
@@ -159,7 +231,15 @@ class AuraMusicViewModel(
     private var searchJob: Job? = null
 
     init {
-        loadHomeFeed(MoodCategory.ALL)
+        val initialVisual = appPreferences.visualEffects.value
+        playerController.fadeTransitionEnabled = initialVisual.fadeTransitionEnabled
+        playerController.fadeDurationMs = initialVisual.fadeDurationMs
+        youtubeService.activeRegion = _activeRegion.value
+        if (RegionDetector.hasLocationPermission(appContext) && appPreferences.selectedRegionCode.value.isBlank()) {
+            detectRegionViaLocation()
+        } else {
+            loadHomeFeed(MoodCategory.ALL, _activeRegion.value)
+        }
     }
 
     fun showToast(message: String) {
@@ -180,18 +260,18 @@ class AuraMusicViewModel(
 
     fun selectMood(mood: MoodCategory) {
         if (_homeState.value.selectedMood == mood && !_homeState.value.isLoading) return
-        loadHomeFeed(mood)
+        loadHomeFeed(mood, _activeRegion.value)
     }
 
     fun refreshHomeFeed() {
-        loadHomeFeed(_homeState.value.selectedMood)
+        loadHomeFeed(_homeState.value.selectedMood, _activeRegion.value)
     }
 
-    private fun loadHomeFeed(mood: MoodCategory) {
+    private fun loadHomeFeed(mood: MoodCategory, region: MusicRegion = _activeRegion.value) {
         homeJob?.cancel()
         _homeState.update { it.copy(selectedMood = mood, isLoading = true) }
         homeJob = viewModelScope.launch {
-            val result = youtubeService.fetchHomeFeed(mood)
+            val result = youtubeService.fetchHomeFeed(mood, region)
             val allTracks = result.tracks
             val quickPicks = allTracks.take(4)
             val trending = if (allTracks.size > 4) allTracks.drop(4) + allTracks.take(4) else allTracks

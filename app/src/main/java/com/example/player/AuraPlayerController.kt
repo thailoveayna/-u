@@ -79,6 +79,9 @@ class AuraPlayerController(
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var loadTrackJob: Job? = null
+    private var fadeJob: Job? = null
+    private var pendingFadeIn: Boolean = false
+    private var isFadingOutForSwitch: Boolean = false
     private var pendingTrack: Track? = null
     private var fallbackAttemptedTrackId: String? = null
     private var backupEngineAttemptedTrackId: String? = null
@@ -87,9 +90,23 @@ class AuraPlayerController(
     @Volatile
     var audioQuality: AudioQuality = AudioQuality.HIGH
 
+    @Volatile
+    var fadeTransitionEnabled: Boolean = true
+
+    @Volatile
+    var fadeDurationMs: Int = 1800
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
+            if (isPlaying && pendingFadeIn) {
+                pendingFadeIn = false
+                if (fadeTransitionEnabled) {
+                    startVolumeFadeIn(fadeDurationMs.toLong())
+                } else {
+                    mediaController?.volume = 1.0f
+                }
+            }
             if (!isPlaying) {
                 AudioSpectrumBus.reset()
             }
@@ -177,8 +194,69 @@ class AuraPlayerController(
                     val dur = ctrl.duration.takeIf { it > 0L }
                         ?: ((_state.value.currentTrack?.durationSec ?: 0) * 1000L)
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
+
+                    // Smooth automatic end-of-track fade-out before switching to next track
+                    val fadeMs = fadeDurationMs.toLong()
+                    if (fadeTransitionEnabled && !isFadingOutForSwitch && fadeJob?.isActive != true &&
+                        dur > fadeMs * 2L && _state.value.repeatMode != RepeatMode.ONE
+                    ) {
+                        val remaining = dur - pos
+                        if (remaining in 1L..fadeMs) {
+                            val linear = (remaining.toFloat() / fadeMs.toFloat()).coerceIn(0f, 1f)
+                            val curved = linear * linear
+                            ctrl.volume = curved.coerceIn(0.02f, 1.0f)
+                        } else if (ctrl.volume < 0.99f && !pendingFadeIn) {
+                            ctrl.volume = 1.0f
+                        }
+                    }
                 }
-                delay(250L)
+                delay(120L)
+            }
+        }
+    }
+
+    private suspend fun fadeOutCurrentPlayback(durationMs: Long) {
+        val ctrl = mediaController ?: return
+        if (!fadeTransitionEnabled || !ctrl.isPlaying) return
+        isFadingOutForSwitch = true
+        fadeJob?.cancel()
+        try {
+            val startVol = withContext(Dispatchers.Main) { ctrl.volume.coerceIn(0f, 1f) }
+            if (startVol <= 0.03f) return
+            val steps = (durationMs / 24L).toInt().coerceIn(6, 28)
+            val stepDelay = (durationMs / steps).coerceAtLeast(16L)
+            for (i in 1..steps) {
+                val progress = i.toFloat() / steps.toFloat()
+                // Smooth quadratic ease-out curve
+                val eased = (1f - progress) * (1f - progress)
+                withContext(Dispatchers.Main) {
+                    ctrl.volume = (startVol * eased).coerceIn(0f, 1f)
+                }
+                delay(stepDelay)
+            }
+        } finally {
+            isFadingOutForSwitch = false
+        }
+    }
+
+    private fun startVolumeFadeIn(durationMs: Long) {
+        val ctrl = mediaController ?: return
+        fadeJob?.cancel()
+        fadeJob = scope.launch(Dispatchers.Main) {
+            val clampedMs = durationMs.coerceIn(350L, 4000L)
+            val steps = (clampedMs / 28L).toInt().coerceIn(10, 80)
+            val stepDelay = (clampedMs / steps).coerceAtLeast(16L)
+            val startVol = ctrl.volume.coerceIn(0.02f, 0.25f)
+            for (i in 1..steps) {
+                if (!isActive || !ctrl.isPlaying) break
+                val t = i.toFloat() / steps.toFloat()
+                // Smooth Hermite S-curve for natural audio rise
+                val sCurve = t * t * (3f - 2f * t)
+                ctrl.volume = (startVol + (1.0f - startVol) * sCurve).coerceIn(0.02f, 1.0f)
+                delay(stepDelay)
+            }
+            if (isActive && ctrl.isPlaying) {
+                ctrl.volume = 1.0f
             }
         }
     }
@@ -295,8 +373,19 @@ class AuraPlayerController(
             remainingCandidateUrls.clear()
         }
         loadTrackJob?.cancel()
+        fadeJob?.cancel()
         loadTrackJob = scope.launch {
             try {
+                // Fade out the currently playing track softly before switching to the new track
+                val shouldFade = fadeTransitionEnabled && overrideUri == null && !forceDemoFallback
+                val fadeOutJob = if (shouldFade) {
+                    launch {
+                        fadeOutCurrentPlayback(durationMs = (fadeDurationMs / 3L).coerceIn(280L, 560L))
+                    }
+                } else {
+                    null
+                }
+
                 val resolvedUri: Uri? = when {
                     overrideUri != null -> overrideUri
                     forceDemoFallback -> {
@@ -352,7 +441,11 @@ class AuraPlayerController(
                     }
                 }
 
+                // Wait for the smooth fade-out to complete before swapping audio source
+                fadeOutJob?.join()
+
                 if (resolvedUri == null) {
+                    withContext(Dispatchers.Main) { controller.volume = 1.0f }
                     _state.update { it.copy(isBuffering = false, isPlaying = false) }
                     return@launch
                 }
@@ -385,7 +478,13 @@ class AuraPlayerController(
                     .build()
 
                 withContext(Dispatchers.Main) {
-                    controller.volume = 1.0f
+                    if (fadeTransitionEnabled) {
+                        controller.volume = 0.03f
+                        pendingFadeIn = true
+                    } else {
+                        controller.volume = 1.0f
+                        pendingFadeIn = false
+                    }
                     controller.setMediaItem(mediaItem)
                     controller.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
                     controller.playWhenReady = true
@@ -396,6 +495,7 @@ class AuraPlayerController(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load track ${track.id}", e)
+                withContext(Dispatchers.Main) { controller.volume = 1.0f }
                 _state.update { it.copy(isBuffering = false, isPlaying = false, lastError = e.localizedMessage) }
                 onToast("Could not start playback: ${e.localizedMessage ?: "Unknown error"}")
             }
@@ -405,12 +505,35 @@ class AuraPlayerController(
     fun togglePlayPause() {
         val ctrl = mediaController ?: return
         if (ctrl.isPlaying) {
-            ctrl.pause()
+            if (fadeTransitionEnabled) {
+                fadeJob?.cancel()
+                fadeJob = scope.launch(Dispatchers.Main) {
+                    val startVol = ctrl.volume.coerceIn(0f, 1f)
+                    val steps = 6
+                    for (i in 1..steps) {
+                        val ratio = 1f - (i.toFloat() / steps.toFloat())
+                        ctrl.volume = (startVol * ratio).coerceIn(0f, 1f)
+                        delay(22L)
+                    }
+                    ctrl.pause()
+                    ctrl.volume = 1.0f
+                }
+            } else {
+                ctrl.pause()
+            }
         } else {
             if (ctrl.mediaItemCount == 0 && _state.value.currentTrack != null) {
                 loadAndPlayTrack(_state.value.currentTrack!!)
             } else {
-                ctrl.play()
+                if (fadeTransitionEnabled) {
+                    ctrl.volume = 0.05f
+                    pendingFadeIn = false
+                    ctrl.play()
+                    startVolumeFadeIn(durationMs = 420L)
+                } else {
+                    ctrl.volume = 1.0f
+                    ctrl.play()
+                }
             }
         }
     }
@@ -592,8 +715,13 @@ class AuraPlayerController(
 
     fun stopPlayback() {
         loadTrackJob?.cancel()
+        fadeJob?.cancel()
         sleepTimerJob?.cancel()
+        pendingFadeIn = false
+        isFadingOutForSwitch = false
+        mediaController?.volume = 1.0f
         mediaController?.stop()
+        AudioSpectrumBus.reset()
         _state.update { it.copy(isPlaying = false, isBuffering = false, sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingMs = null) }
     }
 
@@ -601,6 +729,7 @@ class AuraPlayerController(
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         loadTrackJob?.cancel()
+        fadeJob?.cancel()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null

@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AcUnit
@@ -45,10 +46,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
@@ -95,6 +100,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import com.example.R
 import com.example.auth.onGoogleSignInClicked
+import com.example.data.MusicRegion
+import com.example.data.RegionCatalog
 import com.example.data.VisualEffectsPrefs
 import com.example.data.YouTubeMusicService
 import com.example.model.AudioQuality
@@ -720,10 +727,14 @@ fun ServerSettingsModal(
     userEmail: String?,
     settings: UserSettings,
     visualEffects: VisualEffectsPrefs,
+    activeRegion: MusicRegion,
     activeInstance: String?,
     accentColor: Color,
     onToggleSnowfall: (Boolean) -> Unit,
     onToggleLiquidGlass: (Boolean) -> Unit,
+    onToggleFadeTransition: (Boolean) -> Unit,
+    onSelectFadeDurationMs: (Int) -> Unit,
+    onOpenRegionPicker: () -> Unit,
     onSave: (String, AudioQuality) -> Unit,
     onGoogleSignInSuccess: () -> Unit,
     onSignOut: () -> Unit,
@@ -783,8 +794,54 @@ fun ServerSettingsModal(
                     }
                 }
 
-                // Visual Effects Toggles: Christmas Snowfall & Liquid Glass Refraction
-                Text("Visual Effects", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                // Music Region Row (Opens Country Picker / Location Detection)
+                Text(stringResource(R.string.region_section_title), style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                GlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = GlassFillLight,
+                    borderColor = AuraCyan.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDismiss()
+                            onOpenRegionPicker()
+                        }
+                        .testTag("settings_region_row")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = null,
+                            tint = AuraCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${activeRegion.flag} ${activeRegion.name}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = InkPrimary
+                            )
+                            Text(
+                                text = "Tap to detect via location or switch country",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Change country",
+                            tint = InkSecondary
+                        )
+                    }
+                }
+
+                // Visual & Audio Effects Toggles: Snowfall, Liquid Glass, Smooth Track Fade
+                Text("Effects & Playback", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
                 GlassSurface(
                     shape = RoundedCornerShape(16.dp),
                     containerColor = GlassFillLight,
@@ -792,6 +849,69 @@ fun ServerSettingsModal(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GraphicEq,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.fade_toggle_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkPrimary
+                                )
+                                Text(
+                                    text = stringResource(R.string.fade_toggle_subtitle),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary
+                                )
+                            }
+                            Switch(
+                                checked = visualEffects.fadeTransitionEnabled,
+                                onCheckedChange = onToggleFadeTransition,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = accentColor
+                                ),
+                                modifier = Modifier.testTag("fade_toggle_switch")
+                            )
+                        }
+
+                        if (visualEffects.fadeTransitionEnabled) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 30.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val durations = listOf(1200 to "1.2s", 1800 to "1.8s", 2800 to "2.8s")
+                                durations.forEach { (ms, label) ->
+                                    val selected = visualEffects.fadeDurationMs == ms
+                                    GlassSurface(
+                                        shape = RoundedCornerShape(50),
+                                        containerColor = if (selected) accentColor.copy(alpha = 0.34f) else GlassFillDark,
+                                        borderColor = if (selected) accentColor else GlassBorderSubtle,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                        modifier = Modifier.clickable { onSelectFadeDurationMs(ms) }
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) Color.White else InkSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = GlassBorderSubtle)
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -1010,6 +1130,187 @@ fun ServerSettingsModal(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel", color = InkMuted)
+            }
+        }
+    )
+}
+
+@Composable
+fun LocationPermissionPromptModal(
+    accentColor: Color,
+    onAllowLocation: () -> Unit,
+    onChooseManually: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF131524),
+        icon = {
+            Icon(
+                imageVector = Icons.Default.LocationOn,
+                contentDescription = null,
+                tint = AuraCyan,
+                modifier = Modifier.size(34.dp)
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.location_prompt_title),
+                color = InkPrimary
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.location_prompt_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = InkSecondary
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onAllowLocation,
+                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                modifier = Modifier.testTag("allow_location_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MyLocation,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.allow_location_button))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onChooseManually,
+                modifier = Modifier.testTag("choose_region_manually_button")
+            ) {
+                Text(stringResource(R.string.choose_region_manually), color = AuraCyan)
+            }
+        }
+    )
+}
+
+@Composable
+fun RegionPickerModal(
+    activeRegion: MusicRegion,
+    isDetecting: Boolean,
+    accentColor: Color,
+    onDetectViaLocation: () -> Unit,
+    onSelectRegion: (MusicRegion) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF131524),
+        title = {
+            Column {
+                Text(stringResource(R.string.region_section_title), color = InkPrimary)
+                Text(
+                    text = "Tailors YouTube & SoundCloud trending picks to your country",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkSecondary
+                )
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                GlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = AuraCyan.copy(alpha = 0.22f),
+                    borderColor = AuraCyan.copy(alpha = 0.72f),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isDetecting) { onDetectViaLocation() }
+                        .testTag("detect_region_location_button")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (isDetecting) {
+                            CircularProgressIndicator(
+                                color = AuraCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Detecting country…", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.MyLocation,
+                                contentDescription = null,
+                                tint = AuraCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.detect_location_action),
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = GlassBorderSubtle)
+
+                val allOptions = remember(activeRegion) {
+                    if (RegionCatalog.presets.any { it.code == activeRegion.code }) {
+                        RegionCatalog.presets
+                    } else {
+                        listOf(activeRegion) + RegionCatalog.presets
+                    }
+                }
+
+                allOptions.forEach { region ->
+                    val selected = region.code == activeRegion.code
+                    GlassSurface(
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = if (selected) accentColor.copy(alpha = 0.28f) else GlassFillLight,
+                        borderColor = if (selected) accentColor else GlassBorderSubtle,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelectRegion(region)
+                                onDismiss()
+                            }
+                            .testTag("region_option_${region.code.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${region.flag}  ${region.name}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (selected) Color.White else InkPrimary
+                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Selected",
+                                    tint = AuraCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = InkSecondary)
             }
         }
     )

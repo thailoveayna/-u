@@ -1,5 +1,6 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -55,6 +56,7 @@ import com.example.auth.signOutUser
 import com.example.data.AppPreferences
 import com.example.data.CloudLibraryRepository
 import com.example.data.LocalGuestLibraryRepository
+import com.example.data.RegionDetector
 import com.example.model.Track
 import com.example.model.UiState
 import com.example.model.UserSettings
@@ -66,8 +68,10 @@ import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.FrostedToastOverlay
 import com.example.ui.components.GlassNavigationRail
 import com.example.ui.components.LocalLiquidGlassEnabled
+import com.example.ui.components.LocationPermissionPromptModal
 import com.example.ui.components.MainNavTab
 import com.example.ui.components.PlaybackSpeedModal
+import com.example.ui.components.RegionPickerModal
 import com.example.ui.components.ServerSettingsModal
 import com.example.ui.components.SleepTimerModal
 import com.example.ui.screens.AuthScreen
@@ -183,6 +187,9 @@ private fun AuraMusicAppShell(
     val audioSpectrum by viewModel.audioSpectrum.collectAsStateWithLifecycle()
     val audioOutputDevice by viewModel.audioOutputDevice.collectAsStateWithLifecycle()
     val visualEffects by viewModel.visualEffects.collectAsStateWithLifecycle()
+    val activeRegion by viewModel.activeRegion.collectAsStateWithLifecycle()
+    val isDetectingRegion by viewModel.isDetectingRegion.collectAsStateWithLifecycle()
+    val showLocationPrompt by viewModel.showLocationPrompt.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
@@ -217,7 +224,23 @@ private fun AuraMusicAppShell(
     var showSleepTimerModal by remember { mutableStateOf(false) }
     var showSpeedModal by remember { mutableStateOf(false) }
     var showSettingsModal by remember { mutableStateOf(false) }
+    var showRegionModal by remember { mutableStateOf(false) }
     var trackForPlaylistModal by remember { mutableStateOf<Track?>(null) }
+
+    // Runtime coarse location permission launcher for country-based music recommendations
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onLocationPermissionResult(granted)
+    }
+
+    val requestLocationForRegion: () -> Unit = {
+        if (RegionDetector.hasLocationPermission(context)) {
+            viewModel.detectRegionViaLocation()
+        } else {
+            locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
 
     // Zero-permission Storage Access Framework launcher for local .mp3/.m4a/.wav/.flac files
     val localAudioPicker = rememberLauncherForActivityResult(
@@ -322,12 +345,14 @@ private fun AuraMusicAppShell(
                             when (MainNavTab.entries[page]) {
                                 MainNavTab.HOME -> HomeScreen(
                                     homeState = homeState,
+                                    activeRegion = activeRegion,
                                     currentTrackId = playerState.currentTrack?.id,
                                     likedTrackIds = likedTrackIds,
                                     accentColor = accentColor,
                                     bottomContentPadding = bottomContentPadding,
                                     onSelectMood = viewModel::selectMood,
                                     onRefresh = viewModel::refreshHomeFeed,
+                                    onOpenRegionPicker = { showRegionModal = true },
                                     onOpenSettings = { showSettingsModal = true },
                                     onImportLocalAudio = openLocalAudioPicker,
                                     onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
@@ -495,16 +520,48 @@ private fun AuraMusicAppShell(
                 )
             }
 
+            if (showLocationPrompt && !showRegionModal && !showSettingsModal) {
+                LocationPermissionPromptModal(
+                    accentColor = accentColor,
+                    onAllowLocation = {
+                        viewModel.dismissLocationPrompt()
+                        requestLocationForRegion()
+                    },
+                    onChooseManually = {
+                        viewModel.dismissLocationPrompt()
+                        showRegionModal = true
+                    },
+                    onDismiss = viewModel::dismissLocationPrompt
+                )
+            }
+
+            if (showRegionModal) {
+                RegionPickerModal(
+                    activeRegion = activeRegion,
+                    isDetecting = isDetectingRegion,
+                    accentColor = accentColor,
+                    onDetectViaLocation = {
+                        requestLocationForRegion()
+                    },
+                    onSelectRegion = viewModel::selectRegion,
+                    onDismiss = { showRegionModal = false }
+                )
+            }
+
             if (showSettingsModal) {
                 ServerSettingsModal(
                     isGuest = isGuest,
                     userEmail = userEmail,
                     settings = userSettings,
                     visualEffects = visualEffects,
+                    activeRegion = activeRegion,
                     activeInstance = homeState.activeInstance,
                     accentColor = accentColor,
                     onToggleSnowfall = viewModel::setSnowfallEnabled,
                     onToggleLiquidGlass = viewModel::setLiquidGlassEnabled,
+                    onToggleFadeTransition = viewModel::setFadeTransitionEnabled,
+                    onSelectFadeDurationMs = viewModel::setFadeDurationMs,
+                    onOpenRegionPicker = { showRegionModal = true },
                     onSave = viewModel::saveServerSettings,
                     onGoogleSignInSuccess = {
                         viewModel.prepareForSignOut()
