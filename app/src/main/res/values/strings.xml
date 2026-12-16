@@ -67,4 +67,10 @@
     <string name="equalizer_virtualizer">3D Surround</string>
     <string name="equalizer_preamp">Preamp</string>
     <string name="equalizer_reset">Reset</string>
+    <string name="up_next_title">Tiếp theo</string>
+    <string name="related_vibe_section">Gợi ý cùng gu</string>
+    <string name="related_vibe_chip">Cùng gu</string>
+    <string name="related_vibe_refresh">Làm mới gợi ý cùng gu</string>
+    <string name="related_vibe_loading">Đang tìm bài cùng thể loại…</string>
+    <string name="up_next_clear">Xoá</string>
 </resources>

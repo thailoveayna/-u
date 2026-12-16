@@ -39,6 +39,7 @@ import com.example.player.AuraPlayerController
 import com.example.player.EqualizerPreset
 import com.example.player.EqualizerSettings
 import com.example.player.PlayerState
+import com.example.player.QueueContext
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -771,8 +772,12 @@ class AuraMusicViewModel(
 
     // --- Playback Actions ---
 
-    fun playTrack(track: Track, queueContext: List<Track>? = null) {
-        playerController.playTrack(track, queueContext)
+    fun playTrack(
+        track: Track,
+        queueContext: List<Track>? = null,
+        origin: QueueContext = QueueContext.DISCOVERY
+    ) {
+        playerController.playTrack(track, queueContext, origin)
     }
 
     fun addToQueue(track: Track) {
@@ -791,6 +796,7 @@ class AuraMusicViewModel(
     fun moveQueueItem(from: Int, to: Int) = playerController.moveQueueItem(from, to)
     fun removeFromQueue(index: Int) = playerController.removeFromQueue(index)
     fun clearUpcomingQueue() = playerController.clearUpcomingQueue()
+    fun refreshRelatedQueue() = playerController.refreshRelatedQueue()
 
     // --- Cloud Library Mutations ---
 
@@ -906,7 +912,7 @@ class AuraMusicViewModel(
                 (listOf(track) + existing.filterNot { it.id == track.id }).take(30)
             }
             val queue = _localTracks.value
-            playerController.playTrack(track, queue)
+            playerController.playTrack(track, queue, QueueContext.LIBRARY_PLAYLIST)
             showToast("Playing local file: ${track.title}")
         }
     }

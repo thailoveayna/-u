@@ -55,10 +55,21 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+enum class QueueContext {
+    /** Playing from Home or Search: play the current list first, then auto-append same-genre related tracks. */
+    DISCOVERY,
+    /** Playing from Liked Songs, a personal Playlist, or Local audio: prioritize same-genre tracks immediately after the active track. */
+    LIBRARY_PLAYLIST
+}
+
 data class PlayerState(
     val currentTrack: Track? = null,
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,
+    val queueContext: QueueContext = QueueContext.DISCOVERY,
+    val relatedTrackIds: Set<String> = emptySet(),
+    val isLoadingRelated: Boolean = false,
+    val relatedSeedTitle: String? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
@@ -116,6 +127,8 @@ class AuraPlayerController(
     private var fadeJob: Job? = null
     private var preloadJob: Job? = null
     private var crossfadeJob: Job? = null
+    private var relatedQueueJob: Job? = null
+    private val sessionPlayedIds = LinkedHashSet<String>()
 
     private var pendingFadeIn: Boolean = false
     private var isFadingOutForSwitch: Boolean = false
@@ -480,6 +493,8 @@ class AuraPlayerController(
                         }
                         onTrackChanged(deck.track)
                         updateAmbientPalette(deck.track)
+                        recordSessionPlayed(deck.track.id)
+                        maybeAutoExtendRelatedQueue()
                     } else if (uiFlipped) {
                         _state.update {
                             it.copy(positionMs = nextPlayer.currentPosition.coerceAtLeast(0L))
@@ -505,6 +520,8 @@ class AuraPlayerController(
                     }
                     onTrackChanged(deck.track)
                     updateAmbientPalette(deck.track)
+                    recordSessionPlayed(deck.track.id)
+                    maybeAutoExtendRelatedQueue()
                 }
 
                 // Track A is now completely faded out; hand Track B cleanly into primary MediaSession player
@@ -642,23 +659,77 @@ class AuraPlayerController(
         }
     }
 
-    fun playTrack(track: Track, newQueue: List<Track>? = null) {
+    private fun recordSessionPlayed(trackId: String) {
+        sessionPlayedIds.remove(trackId)
+        sessionPlayedIds.add(trackId)
+        if (sessionPlayedIds.size > 120) {
+            val iter = sessionPlayedIds.iterator()
+            if (iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            }
+        }
+    }
+
+    private fun prioritizeSameGenreUpcoming(seed: Track, upcoming: List<Track>): List<Track> {
+        if (upcoming.size <= 1) return upcoming
+        val seedArtist = seed.artist.trim().lowercase()
+        val seedMood = seed.moodTag
+        val matching = mutableListOf<Track>()
+        val rest = mutableListOf<Track>()
+        for (item in upcoming) {
+            val itemArtist = item.artist.trim().lowercase()
+            val artistMatch = seedArtist.isNotBlank() && itemArtist.isNotBlank() &&
+                (itemArtist.contains(seedArtist) || seedArtist.contains(itemArtist))
+            val moodMatch = seedMood != com.example.model.MoodCategory.ALL && item.moodTag == seedMood
+            if (artistMatch || moodMatch) {
+                matching.add(item)
+            } else {
+                rest.add(item)
+            }
+        }
+        return matching + rest
+    }
+
+    fun playTrack(
+        track: Track,
+        newQueue: List<Track>? = null,
+        context: QueueContext = QueueContext.DISCOVERY
+    ) {
         cancelActiveCrossfade()
         releasePreloadedDeck()
+        relatedQueueJob?.cancel()
         plannedShuffleNextIndex = null
+        recordSessionPlayed(track.id)
 
-        val queueToUse = if (!newQueue.isNullOrEmpty()) {
-            newQueue
+        val rawQueue = if (!newQueue.isNullOrEmpty()) {
+            val dedup = newQueue.distinctBy { it.id }
+            if (dedup.any { it.id == track.id }) dedup else listOf(track) + dedup
         } else {
             val currentQueue = _state.value.queue
             if (currentQueue.any { it.id == track.id }) currentQueue else listOf(track) + currentQueue
         }
-        val idx = queueToUse.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val idx = rawQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val queueToUse = if (context == QueueContext.LIBRARY_PLAYLIST && idx + 1 < rawQueue.size) {
+            val prefix = rawQueue.subList(0, idx + 1)
+            val prioritizedUpcoming = prioritizeSameGenreUpcoming(
+                seed = track,
+                upcoming = rawQueue.subList(idx + 1, rawQueue.size)
+            )
+            prefix + prioritizedUpcoming
+        } else {
+            rawQueue
+        }
+
         _state.update {
             it.copy(
                 currentTrack = track,
                 queue = queueToUse,
                 currentIndex = idx,
+                queueContext = context,
+                relatedTrackIds = emptySet(),
+                isLoadingRelated = true,
+                relatedSeedTitle = track.title,
                 positionMs = 0L,
                 durationMs = track.durationSec * 1000L,
                 isBuffering = true,
@@ -668,6 +739,193 @@ class AuraPlayerController(
         onTrackChanged(track)
         updateAmbientPalette(track)
         loadAndPlayTrack(track)
+
+        fetchAndMergeRelatedTracks(
+            seed = track,
+            insertAfterCurrent = context == QueueContext.LIBRARY_PLAYLIST,
+            replaceExistingRelated = true,
+            forceRefresh = false
+        )
+    }
+
+    fun refreshRelatedQueue() {
+        val current = _state.value
+        val seed = current.currentTrack ?: return
+        val currentIdx = current.currentIndex.coerceIn(0, current.queue.lastIndex.coerceAtLeast(0))
+        val prefix = if (current.queue.isNotEmpty()) current.queue.subList(0, currentIdx + 1) else listOf(seed)
+        val upcoming = if (currentIdx + 1 < current.queue.size) {
+            current.queue.subList(currentIdx + 1, current.queue.size)
+        } else {
+            emptyList()
+        }
+        val removedRelatedIds = upcoming
+            .filter { it.id in current.relatedTrackIds }
+            .map { it.id }
+            .toSet()
+        val keptUpcoming = upcoming.filterNot { it.id in current.relatedTrackIds }
+
+        if (current.queueContext == QueueContext.LIBRARY_PLAYLIST) {
+            releasePreloadedDeck()
+            plannedShuffleNextIndex = null
+        }
+
+        _state.update {
+            it.copy(
+                queue = prefix + keptUpcoming,
+                currentIndex = currentIdx,
+                relatedTrackIds = it.relatedTrackIds - removedRelatedIds,
+                isLoadingRelated = true,
+                relatedSeedTitle = seed.title
+            )
+        }
+
+        fetchAndMergeRelatedTracks(
+            seed = seed,
+            insertAfterCurrent = current.queueContext == QueueContext.LIBRARY_PLAYLIST,
+            replaceExistingRelated = true,
+            forceRefresh = true,
+            extraExcludeIds = removedRelatedIds,
+            showRefreshToast = true
+        )
+    }
+
+    private fun maybeAutoExtendRelatedQueue() {
+        val current = _state.value
+        val seed = current.currentTrack ?: return
+        if (current.repeatMode == RepeatMode.ONE) return
+        if (current.isLoadingRelated || relatedQueueJob?.isActive == true) return
+        val remainingAhead = current.queue.lastIndex - current.currentIndex
+        if (remainingAhead <= 3) {
+            fetchAndMergeRelatedTracks(
+                seed = seed,
+                insertAfterCurrent = false,
+                replaceExistingRelated = false,
+                forceRefresh = false
+            )
+        }
+    }
+
+    private fun fetchAndMergeRelatedTracks(
+        seed: Track,
+        insertAfterCurrent: Boolean,
+        replaceExistingRelated: Boolean,
+        forceRefresh: Boolean,
+        extraExcludeIds: Set<String> = emptySet(),
+        showRefreshToast: Boolean = false
+    ) {
+        relatedQueueJob?.cancel()
+        _state.update { it.copy(isLoadingRelated = true, relatedSeedTitle = seed.title) }
+        relatedQueueJob = scope.launch {
+            try {
+                val snapshot = _state.value
+                val currentQueueIds = snapshot.queue.map { it.id }.toSet()
+                val excludeIds = buildSet {
+                    add(seed.id)
+                    addAll(currentQueueIds)
+                    addAll(sessionPlayedIds)
+                    addAll(extraExcludeIds)
+                }
+
+                var fetched = youtubeService.fetchRelatedTracks(
+                    seedTrack = seed,
+                    excludeIds = excludeIds,
+                    forceRefresh = forceRefresh,
+                    desiredCount = 12
+                )
+                // If user refreshed a narrow catalog and excluding previous suggestions left nothing, relax exclusion
+                if (fetched.isEmpty() && extraExcludeIds.isNotEmpty()) {
+                    val relaxedExclude = buildSet {
+                        add(seed.id)
+                        addAll(currentQueueIds)
+                    }
+                    fetched = youtubeService.fetchRelatedTracks(
+                        seedTrack = seed,
+                        excludeIds = relaxedExclude,
+                        forceRefresh = true,
+                        desiredCount = 12
+                    )
+                }
+
+                if (!isActive) return@launch
+
+                val latest = _state.value
+                if (latest.currentTrack?.id != seed.id) {
+                    _state.update { it.copy(isLoadingRelated = false) }
+                    return@launch
+                }
+
+                val currentIdx = latest.currentIndex.coerceIn(0, latest.queue.lastIndex.coerceAtLeast(0))
+                val prefix = if (latest.queue.isNotEmpty()) latest.queue.subList(0, currentIdx + 1) else listOf(seed)
+                val rawUpcoming = if (currentIdx + 1 < latest.queue.size) {
+                    latest.queue.subList(currentIdx + 1, latest.queue.size)
+                } else {
+                    emptyList()
+                }
+
+                val keptUpcoming = if (replaceExistingRelated) {
+                    rawUpcoming.filterNot { it.id in latest.relatedTrackIds }
+                } else {
+                    rawUpcoming
+                }
+
+                val existingIds = (prefix + keptUpcoming).map { it.id }.toSet()
+                val freshRelated = fetched.filter { it.id !in existingIds }
+
+                val mergedUpcoming = if (insertAfterCurrent) {
+                    freshRelated + keptUpcoming
+                } else {
+                    keptUpcoming + freshRelated
+                }
+
+                val finalQueue = prefix + mergedUpcoming
+                val retainedRelatedIds = if (replaceExistingRelated) {
+                    emptySet()
+                } else {
+                    latest.relatedTrackIds.filterTo(mutableSetOf()) { id -> finalQueue.any { it.id == id } }
+                }
+                val updatedRelatedIds = retainedRelatedIds + freshRelated.map { it.id }
+
+                if (insertAfterCurrent && freshRelated.isNotEmpty()) {
+                    releasePreloadedDeck()
+                    plannedShuffleNextIndex = null
+                }
+
+                _state.update {
+                    it.copy(
+                        queue = finalQueue,
+                        currentIndex = currentIdx,
+                        relatedTrackIds = updatedRelatedIds,
+                        isLoadingRelated = false,
+                        relatedSeedTitle = seed.title
+                    )
+                }
+
+                if (freshRelated.isNotEmpty()) {
+                    prefetchUpcomingQueueStreams()
+                    scope.launch(Dispatchers.IO) {
+                        youtubeService.prefetchAudioStreams(
+                            tracks = freshRelated.take(4),
+                            quality = audioQuality,
+                            appContext = appContext,
+                            audioBytePreCacheCount = 3
+                        )
+                    }
+                    if (showRefreshToast) {
+                        onToast("Đã làm mới ${freshRelated.size} bài gợi ý cùng gu")
+                    }
+                } else if (showRefreshToast) {
+                    onToast("Chưa tìm thấy thêm bài mới cùng thể loại")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "fetchAndMergeRelatedTracks failed: ${e.message}")
+                _state.update { it.copy(isLoadingRelated = false) }
+                if (showRefreshToast) {
+                    onToast("Không thể làm mới gợi ý lúc này")
+                }
+            }
+        }
     }
 
     fun addToQueue(track: Track) {
@@ -686,6 +944,7 @@ class AuraPlayerController(
         val current = _state.value
         if (index !in current.queue.indices) return
         val target = current.queue[index]
+        recordSessionPlayed(target.id)
 
         // If user skips into a track that was ALREADY preloaded during the 30s window, do an instant sync crossfade!
         val readyDeck = preloadedDeck
@@ -717,6 +976,7 @@ class AuraPlayerController(
         onTrackChanged(target)
         updateAmbientPalette(target)
         loadAndPlayTrack(target)
+        maybeAutoExtendRelatedQueue()
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
@@ -740,7 +1000,16 @@ class AuraPlayerController(
         val removed = mutable.removeAt(index)
         if (mutable.isEmpty()) {
             stopPlayback()
-            _state.update { it.copy(queue = emptyList(), currentIndex = -1, currentTrack = null) }
+            _state.update {
+                it.copy(
+                    queue = emptyList(),
+                    currentIndex = -1,
+                    currentTrack = null,
+                    relatedTrackIds = emptySet(),
+                    isLoadingRelated = false,
+                    relatedSeedTitle = null
+                )
+            }
             return
         }
         val wasActive = removed.id == current.currentTrack?.id
@@ -751,7 +1020,13 @@ class AuraPlayerController(
         }
         releasePreloadedDeck()
         plannedShuffleNextIndex = null
-        _state.update { it.copy(queue = mutable, currentIndex = nextIndex) }
+        _state.update {
+            it.copy(
+                queue = mutable,
+                currentIndex = nextIndex,
+                relatedTrackIds = it.relatedTrackIds - removed.id
+            )
+        }
         if (wasActive) {
             jumpToQueueIndex(nextIndex)
         }
@@ -760,9 +1035,17 @@ class AuraPlayerController(
     fun clearUpcomingQueue() {
         val current = _state.value
         val active = current.currentTrack ?: return
+        relatedQueueJob?.cancel()
         releasePreloadedDeck()
         plannedShuffleNextIndex = null
-        _state.update { it.copy(queue = listOf(active), currentIndex = 0) }
+        _state.update {
+            it.copy(
+                queue = listOf(active),
+                currentIndex = 0,
+                relatedTrackIds = emptySet(),
+                isLoadingRelated = false
+            )
+        }
         onToast("Cleared upcoming tracks")
     }
 
@@ -1188,6 +1471,7 @@ class AuraPlayerController(
     fun stopPlayback() {
         cancelActiveCrossfade()
         releasePreloadedDeck()
+        relatedQueueJob?.cancel()
         loadTrackJob?.cancel()
         fadeJob?.cancel()
         sleepTimerJob?.cancel()
@@ -1196,12 +1480,21 @@ class AuraPlayerController(
         mediaController?.volume = 1.0f
         mediaController?.stop()
         AudioSpectrumBus.reset()
-        _state.update { it.copy(isPlaying = false, isBuffering = false, sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingMs = null) }
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                isLoadingRelated = false,
+                sleepTimerMode = SleepTimerMode.OFF,
+                sleepTimerRemainingMs = null
+            )
+        }
     }
 
     fun release() {
         cancelActiveCrossfade()
         releasePreloadedDeck()
+        relatedQueueJob?.cancel()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         loadTrackJob?.cancel()

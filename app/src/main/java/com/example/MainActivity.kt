@@ -63,6 +63,7 @@ import com.example.data.RegionDetector
 import com.example.model.Track
 import com.example.model.UiState
 import com.example.model.UserSettings
+import com.example.player.QueueContext
 import com.example.ui.components.AddToPlaylistModal
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppUpdateModal
@@ -372,7 +373,9 @@ private fun AuraMusicAppShell(
                                             topContentPadding = homeTopContentPadding,
                                             bottomContentPadding = bottomContentPadding,
                                             onRefresh = viewModel::refreshHomeFeed,
-                                            onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                            onPlayTrack = { track, list ->
+                                                viewModel.playTrack(track, list, QueueContext.DISCOVERY)
+                                            },
                                             onToggleLike = viewModel::toggleLike,
                                             onAddToQueue = viewModel::addToQueue,
                                             onAddToPlaylist = { trackForPlaylistModal = it }
@@ -387,7 +390,9 @@ private fun AuraMusicAppShell(
                                             isEqualizerEnabled = equalizerSettings.enabled,
                                             accentColor = accentColor,
                                             bottomContentPadding = bottomContentPadding,
-                                            onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                            onPlayTrack = { track, list ->
+                                                viewModel.playTrack(track, list, QueueContext.LIBRARY_PLAYLIST)
+                                            },
                                             onToggleLike = viewModel::toggleLike,
                                             onAddToQueue = viewModel::addToQueue,
                                             onAddToPlaylist = { trackForPlaylistModal = it },
@@ -410,7 +415,9 @@ private fun AuraMusicAppShell(
                                             onQueryChange = viewModel::updateSearchQuery,
                                             onSubmitSearch = viewModel::submitSearch,
                                             onDeleteHistory = viewModel::deleteSearchHistoryEntry,
-                                            onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                            onPlayTrack = { track, list ->
+                                                viewModel.playTrack(track, list, QueueContext.DISCOVERY)
+                                            },
                                             onToggleLike = viewModel::toggleLike,
                                             onAddToQueue = viewModel::addToQueue,
                                             onAddToPlaylist = { trackForPlaylistModal = it },
@@ -552,6 +559,7 @@ private fun AuraMusicAppShell(
                             onMoveQueueItem = viewModel::moveQueueItem,
                             onRemoveQueueItem = viewModel::removeFromQueue,
                             onClearUpcomingQueue = viewModel::clearUpcomingQueue,
+                            onRefreshRelatedQueue = viewModel::refreshRelatedQueue,
                             onRetryLyrics = viewModel::retryLyrics
                         )
                     }

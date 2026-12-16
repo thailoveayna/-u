@@ -139,6 +139,7 @@ class YouTubeMusicService(
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
     private val homeFeedCache = ConcurrentHashMap<String, CachedDiscovery>()
     private val searchCache = ConcurrentHashMap<String, CachedDiscovery>()
+    private val relatedTracksCache = ConcurrentHashMap<String, Pair<List<Track>, Long>>()
     private val prefetchSemaphore = Semaphore(5)
 
     @Volatile
@@ -1059,6 +1060,431 @@ class YouTubeMusicService(
         } else {
             nums[0] * 3600 + nums[1] * 60 + nums[2]
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Related / Same-Genre Song Radio Engine (YTM RDAMVM + YT RD + SoundCloud)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Fetches genuinely related, same-genre tracks for [seedTrack] using real music graphs:
+     * 1. YouTube Music InnerTube `next` Song Radio (`RDAMVM<videoId>`) — exact genre/mood/artist match (~250ms)
+     * 2. YouTube Watch Mix (`RD<videoId>`) & NewPipe YouTube related items
+     * 3. SoundCloud NewPipe `relatedItems` graph for SoundCloud tracks
+     * 4. Artist + genre/mood fallback search (also powers Local/Demo tracks)
+     */
+    suspend fun fetchRelatedTracks(
+        seedTrack: Track,
+        excludeIds: Set<String> = emptySet(),
+        forceRefresh: Boolean = false,
+        desiredCount: Int = 12
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val isoRegion = if (activeRegion.code == "GLOBAL") "US" else activeRegion.code
+        val allExcludedIds = excludeIds + seedTrack.id
+        val seedSignature = normalizeTrackSignature(seedTrack.title, seedTrack.artist)
+
+        fun filterFresh(pool: List<Track>): List<Track> {
+            val seenIds = HashSet<String>(allExcludedIds)
+            val seenSigs = HashSet<String>().apply { add(seedSignature) }
+            val filtered = mutableListOf<Track>()
+            for (t in pool) {
+                if (t.id.isBlank() || t.title.isBlank()) continue
+                val sig = normalizeTrackSignature(t.title, t.artist)
+                if (seenIds.add(t.id) && seenSigs.add(sig)) {
+                    filtered.add(t.copy(moodTag = seedTrack.moodTag))
+                }
+            }
+            return filtered
+        }
+
+        // Fast memory cache hit (unless user explicitly tapped Refresh)
+        if (!forceRefresh) {
+            relatedTracksCache[seedTrack.id]?.let { (cachedList, ts) ->
+                if (System.currentTimeMillis() - ts <= FEED_CACHE_TTL_MS) {
+                    val fresh = filterFresh(cachedList)
+                    if (fresh.size >= 4) {
+                        return@withContext fresh.take(desiredCount)
+                    }
+                }
+            }
+        }
+
+        val collected = mutableListOf<Track>()
+
+        when (seedTrack.sourceType) {
+            TrackSource.PIPED -> {
+                // 1. Primary: Official YouTube Music Song Radio (`RDAMVM<videoId>`)
+                val ytmRadio = runCatching { fetchInnerTubeMusicRadio(seedTrack.id, isoRegion) }
+                    .onFailure { Log.w(TAG, "YTM radio failed for ${seedTrack.id}: ${it.message}") }
+                    .getOrDefault(emptyList())
+                collected.addAll(ytmRadio)
+
+                // 2. If forceRefresh or thin results, enrich from YouTube Watch Mix (`RD<videoId>`)
+                if (forceRefresh || filterFresh(collected).size < desiredCount) {
+                    val watchMix = runCatching { fetchInnerTubeWatchMix(seedTrack.id, isoRegion) }
+                        .onFailure { Log.w(TAG, "YT watch mix failed for ${seedTrack.id}: ${it.message}") }
+                        .getOrDefault(emptyList())
+                    collected.addAll(watchMix)
+                }
+
+                // 3. Tertiary: On-device NewPipe YouTube related items
+                if (filterFresh(collected).size < 6) {
+                    val npRelated = runCatching { fetchNewPipeYouTubeRelated(seedTrack.id) }
+                        .onFailure { Log.w(TAG, "NewPipe YT related failed for ${seedTrack.id}: ${it.message}") }
+                        .getOrDefault(emptyList())
+                    collected.addAll(npRelated)
+                }
+
+                // 4. Artist + genre/vibe fallback search if radio returned few fresh tracks
+                if (filterFresh(collected).size < 6) {
+                    val query = buildSameGenreSeedQuery(seedTrack, forceRefresh)
+                    val searchFallback = runCatching { searchInnerTubeMusic(query, isoRegion) }
+                        .getOrDefault(emptyList())
+                    collected.addAll(searchFallback)
+                }
+            }
+
+            TrackSource.SOUNDCLOUD -> {
+                // 1. Primary: SoundCloud's native related tracks graph via NewPipeExtractor
+                val scRelated = runCatching { fetchNewPipeSoundCloudRelated(seedTrack.streamUrl) }
+                    .onFailure { Log.w(TAG, "SoundCloud related failed for ${seedTrack.id}: ${it.message}") }
+                    .getOrDefault(emptyList())
+                collected.addAll(scRelated)
+
+                // 2. Fallback: Similar artist/vibe on SoundCloud & YouTube Music
+                if (filterFresh(collected).size < 6) {
+                    val query = buildSameGenreSeedQuery(seedTrack, forceRefresh)
+                    val ytmMatch = runCatching { searchInnerTubeMusic(query, isoRegion) }
+                        .getOrDefault(emptyList())
+                    collected.addAll(ytmMatch)
+                }
+            }
+
+            TrackSource.LOCAL, TrackSource.DEMO -> {
+                val query = buildSameGenreSeedQuery(seedTrack, forceRefresh)
+                val ytmMatch = runCatching { searchInnerTubeMusic(query, isoRegion) }
+                    .onFailure { Log.w(TAG, "Local/Demo related search failed: ${it.message}") }
+                    .getOrDefault(emptyList())
+                collected.addAll(ytmMatch)
+
+                if (filterFresh(collected).isEmpty()) {
+                    collected.addAll(DemoCatalog.tracks.filter { it.moodTag == seedTrack.moodTag })
+                    collected.addAll(DemoCatalog.tracks)
+                }
+            }
+        }
+
+        val dedupedAll = collected.distinctBy { it.id }
+        if (dedupedAll.isNotEmpty()) {
+            relatedTracksCache[seedTrack.id] = dedupedAll to System.currentTimeMillis()
+        }
+
+        val freshResults = filterFresh(dedupedAll)
+        if (forceRefresh && freshResults.size > 4) {
+            // Shuffle slightly on explicit refresh so user gets a genuinely fresh vibe order
+            freshResults.shuffled().take(desiredCount)
+        } else {
+            freshResults.take(desiredCount)
+        }
+    }
+
+    private fun buildSameGenreSeedQuery(track: Track, diversify: Boolean): String {
+        val cleanArtist = track.artist
+            .replace(" - Topic", "")
+            .trim()
+            .takeIf {
+                it.isNotBlank() &&
+                    !it.equals("Unknown Artist", ignoreCase = true) &&
+                    !it.equals("On This Device", ignoreCase = true) &&
+                    !it.equals("SoundCloud Artist", ignoreCase = true)
+            }
+        val moodHint = if (track.moodTag != MoodCategory.ALL) track.moodTag.label else ""
+        return when {
+            cleanArtist != null && diversify -> "$cleanArtist similar artists $moodHint mix".trim()
+            cleanArtist != null -> "$cleanArtist $moodHint songs".trim()
+            moodHint.isNotBlank() -> "$moodHint ${track.title.take(24)} music".trim()
+            else -> "${track.title.take(30)} similar songs".trim()
+        }
+    }
+
+    private fun normalizeTrackSignature(title: String, artist: String): String {
+        val normTitle = title.lowercase()
+            .replace(Regex("\\([^)]*\\)|\\[[^]]*\\]"), "")
+            .replace(Regex("[^a-z0-9\\p{L}]+"), " ")
+            .trim()
+        val normArtist = artist.lowercase()
+            .replace(" - topic", "")
+            .replace(Regex("[^a-z0-9\\p{L}]+"), " ")
+            .trim()
+        return "$normTitle|$normArtist"
+    }
+
+    /**
+     * Calls YouTube Music's official Up Next Song Radio (`RDAMVM<videoId>`) endpoint (~250ms).
+     * Returns 15–25 songs matched specifically by genre, mood, language, and artist graph.
+     */
+    private fun fetchInnerTubeMusicRadio(videoId: String, glCode: String): List<Track> {
+        val clientJson = JSONObject().apply {
+            put("clientName", "WEB_REMIX")
+            put("clientVersion", "1.20241127.01.00")
+            put("hl", "en")
+            put("gl", glCode)
+        }
+        val payload = JSONObject().apply {
+            put("videoId", videoId)
+            put("playlistId", "RDAMVM$videoId")
+            put("isAudioOnly", true)
+            put("enablePersistentPlaylistPanel", true)
+            put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+            put("context", JSONObject().put("client", clientJson))
+        }
+
+        val request = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20241127.01.00")
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            val body = response.body?.string() ?: return emptyList()
+            val root = JSONObject(body)
+            val tracks = mutableListOf<Track>()
+            collectPlaylistPanelVideoItems(root, tracks)
+            return tracks.distinctBy { it.id }.take(25)
+        }
+    }
+
+    /**
+     * Calls standard YouTube's Watch Mix (`RD<videoId>`) endpoint as a rich secondary related source.
+     */
+    private fun fetchInnerTubeWatchMix(videoId: String, glCode: String): List<Track> {
+        val clientJson = JSONObject().apply {
+            put("clientName", "WEB")
+            put("clientVersion", "2.20241126.01.00")
+            put("hl", "en")
+            put("gl", glCode)
+        }
+        val payload = JSONObject().apply {
+            put("videoId", videoId)
+            put("playlistId", "RD$videoId")
+            put("context", JSONObject().put("client", clientJson))
+        }
+
+        val request = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/next?prettyPrint=false")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", "2.20241126.01.00")
+            .header("Origin", "https://www.youtube.com")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            val body = response.body?.string() ?: return emptyList()
+            val root = JSONObject(body)
+            val tracks = mutableListOf<Track>()
+            collectPlaylistPanelVideoItems(root, tracks)
+            if (tracks.size < 8) {
+                collectCompactVideoItems(root, tracks)
+            }
+            return tracks.distinctBy { it.id }.take(25)
+        }
+    }
+
+    private fun collectPlaylistPanelVideoItems(node: Any?, out: MutableList<Track>) {
+        if (node == null || out.size >= 30) return
+        when (node) {
+            is JSONObject -> {
+                val renderer = node.optJSONObject("playlistPanelVideoRenderer")
+                if (renderer != null) {
+                    parsePlaylistPanelVideoRenderer(renderer)?.let { out.add(it) }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectPlaylistPanelVideoItems(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectPlaylistPanelVideoItems(node.opt(i), out)
+                }
+            }
+        }
+    }
+
+    private fun parsePlaylistPanelVideoRenderer(renderer: JSONObject): Track? {
+        val videoId = renderer.optString("videoId", "").trim()
+        if (videoId.isBlank()) return null
+
+        val titleObj = renderer.optJSONObject("title")
+        val title = titleObj?.optString("simpleText", "")?.trim().orEmpty().ifBlank {
+            val runs = titleObj?.optJSONArray("runs")
+            if (runs != null) {
+                buildString {
+                    for (i in 0 until runs.length()) {
+                        append(runs.optJSONObject(i)?.optString("text", "").orEmpty())
+                    }
+                }.trim()
+            } else ""
+        }
+        if (title.isBlank()) return null
+
+        val byline = renderer.optJSONObject("shortBylineText") ?: renderer.optJSONObject("longBylineText")
+        val artist = byline?.optJSONArray("runs")
+            ?.optJSONObject(0)
+            ?.optString("text", "")
+            ?.replace(" - Topic", "")
+            ?.trim()
+            .orEmpty()
+            .ifBlank { "Unknown Artist" }
+
+        val lengthObj = renderer.optJSONObject("lengthText")
+        val lengthText = lengthObj?.optString("simpleText", "").orEmpty().ifBlank {
+            lengthObj?.optJSONArray("runs")?.optJSONObject(0)?.optString("text", "").orEmpty()
+        }
+        val durationSec = parseDurationSeconds(lengthText)
+
+        val thumbs = renderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        var thumbUrl = if (thumbs != null && thumbs.length() > 0) {
+            thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "").orEmpty()
+        } else ""
+        if (!thumbUrl.startsWith("http")) {
+            thumbUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        } else if (thumbUrl.contains("lh3.googleusercontent.com")) {
+            thumbUrl = thumbUrl.replace(Regex("w\\d+-h\\d+"), "w544-h544")
+        }
+
+        return Track(
+            id = videoId,
+            title = title,
+            artist = artist,
+            thumbnailUrl = thumbUrl,
+            durationSec = durationSec,
+            sourceType = TrackSource.PIPED
+        )
+    }
+
+    private fun collectCompactVideoItems(node: Any?, out: MutableList<Track>) {
+        if (node == null || out.size >= 30) return
+        when (node) {
+            is JSONObject -> {
+                val renderer = node.optJSONObject("compactVideoRenderer")
+                if (renderer != null) {
+                    val videoId = renderer.optString("videoId", "").trim()
+                    val titleObj = renderer.optJSONObject("title")
+                    val title = titleObj?.optString("simpleText", "")?.trim().orEmpty().ifBlank {
+                        titleObj?.optJSONArray("runs")?.optJSONObject(0)?.optString("text", "")?.trim().orEmpty()
+                    }
+                    val artist = (renderer.optJSONObject("shortBylineText") ?: renderer.optJSONObject("longBylineText"))
+                        ?.optJSONArray("runs")
+                        ?.optJSONObject(0)
+                        ?.optString("text", "")
+                        ?.replace(" - Topic", "")
+                        ?.trim()
+                        .orEmpty()
+                        .ifBlank { "Unknown Artist" }
+                    val lengthText = renderer.optJSONObject("lengthText")?.optString("simpleText", "").orEmpty()
+                    val durationSec = parseDurationSeconds(lengthText)
+                    val thumbs = renderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                    val thumbUrl = if (thumbs != null && thumbs.length() > 0) {
+                        thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "").orEmpty()
+                    } else ""
+                    if (videoId.isNotBlank() && title.isNotBlank() && durationSec in 45..900) {
+                        out.add(
+                            Track(
+                                id = videoId,
+                                title = title,
+                                artist = artist,
+                                thumbnailUrl = thumbUrl.takeIf { it.startsWith("http") }
+                                    ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                                durationSec = durationSec,
+                                sourceType = TrackSource.PIPED
+                            )
+                        )
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectCompactVideoItems(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectCompactVideoItems(node.opt(i), out)
+                }
+            }
+        }
+    }
+
+    private fun fetchNewPipeYouTubeRelated(videoId: String): List<Track> {
+        NewPipeDownloaderImpl.ensureInitialized()
+        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+        val info = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+        return info.relatedItems
+            .filterIsInstance<StreamInfoItem>()
+            .mapNotNull { item ->
+                val id = extractVideoId(item.url ?: "")
+                val title = item.name?.trim().orEmpty()
+                val duration = item.duration.toInt().coerceAtLeast(0)
+                if (id.isBlank() || title.isBlank() || (duration > 900)) return@mapNotNull null
+                val artist = (item.uploaderName ?: "Unknown Artist")
+                    .replace(" - Topic", "")
+                    .trim()
+                    .ifBlank { "Unknown Artist" }
+                val thumb = item.thumbnails.maxByOrNull { it.width }?.url
+                    ?.takeIf { it.startsWith("http") }
+                    ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                Track(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    thumbnailUrl = thumb,
+                    durationSec = duration,
+                    sourceType = TrackSource.PIPED
+                )
+            }
+            .distinctBy { it.id }
+            .take(18)
+    }
+
+    private fun fetchNewPipeSoundCloudRelated(trackUrl: String): List<Track> {
+        if (!trackUrl.startsWith("http")) return emptyList()
+        NewPipeDownloaderImpl.ensureInitialized()
+        val info = StreamInfo.getInfo(ServiceList.SoundCloud, trackUrl)
+        return info.relatedItems
+            .filterIsInstance<StreamInfoItem>()
+            .mapNotNull { item ->
+                val url = item.url?.trim().orEmpty()
+                val title = item.name?.trim().orEmpty()
+                if (url.isBlank() || title.isBlank()) return@mapNotNull null
+                val artist = (item.uploaderName ?: "SoundCloud Artist").trim().ifBlank { "SoundCloud Artist" }
+                val thumb = item.thumbnails.maxByOrNull { it.width }?.url
+                    ?.takeIf { it.startsWith("http") }
+                    .orEmpty()
+                val duration = item.duration.toInt().coerceAtLeast(0)
+                val stableId = "sc_${url.hashCode().toUInt()}"
+                Track(
+                    id = stableId,
+                    title = title,
+                    artist = artist,
+                    thumbnailUrl = thumb,
+                    durationSec = duration,
+                    sourceType = TrackSource.SOUNDCLOUD,
+                    streamUrl = url
+                )
+            }
+            .distinctBy { it.id }
+            .take(16)
     }
 
     // -------------------------------------------------------------------------

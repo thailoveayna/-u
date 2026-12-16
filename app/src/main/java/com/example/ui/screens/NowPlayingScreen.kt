@@ -56,6 +56,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -68,6 +69,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
@@ -191,6 +193,7 @@ fun NowPlayingScreen(
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
     onClearUpcomingQueue: () -> Unit,
+    onRefreshRelatedQueue: () -> Unit,
     onRetryLyrics: () -> Unit
 ) {
     var activeTab by remember { mutableStateOf(PlayerTab.PLAYER) }
@@ -447,11 +450,15 @@ fun NowPlayingScreen(
                             PlayerTab.UP_NEXT -> QueueTabContent(
                                 queue = playerState.queue,
                                 currentIndex = playerState.currentIndex,
+                                relatedTrackIds = playerState.relatedTrackIds,
+                                isLoadingRelated = playerState.isLoadingRelated,
+                                relatedSeedTitle = playerState.relatedSeedTitle,
                                 accent = accent,
                                 onJumpTo = onJumpToQueueIndex,
                                 onMoveItem = onMoveQueueItem,
                                 onRemoveItem = onRemoveQueueItem,
-                                onClearUpcoming = onClearUpcomingQueue
+                                onClearUpcoming = onClearUpcomingQueue,
+                                onRefreshRelated = onRefreshRelatedQueue
                             )
 
                             PlayerTab.LYRICS -> LyricsTabContent(
@@ -1382,29 +1389,88 @@ private fun ResonantWaveSeekBar(
 private fun QueueTabContent(
     queue: List<Track>,
     currentIndex: Int,
+    relatedTrackIds: Set<String>,
+    isLoadingRelated: Boolean,
+    relatedSeedTitle: String?,
     accent: Color,
     onJumpTo: (Int) -> Unit,
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
-    onClearUpcoming: () -> Unit
+    onClearUpcoming: () -> Unit,
+    onRefreshRelated: () -> Unit
 ) {
+    val firstUpcomingRelatedIndex = remember(queue, currentIndex, relatedTrackIds) {
+        val start = (currentIndex + 1).coerceAtLeast(0)
+        (start until queue.size).firstOrNull { queue[it].id in relatedTrackIds } ?: -1
+    }
+
+    val spinTransition = rememberInfiniteTransition(label = "related_refresh_spin")
+    val refreshRotation by spinTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = AnimRepeatMode.Restart
+        ),
+        label = "refresh_rotation"
+    )
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Playing Next (${queue.size})",
-                style = MaterialTheme.typography.titleLarge,
-                color = Color.White,
-                fontWeight = FontWeight.Bold
-            )
-            if (queue.size > 1) {
-                TextButton(onClick = onClearUpcoming) {
-                    Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = InkSecondary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Clear", color = InkSecondary)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${stringResource(R.string.up_next_title)} (${queue.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+                if (!relatedSeedTitle.isNullOrBlank()) {
+                    Text(
+                        text = "${stringResource(R.string.related_vibe_section)} • $relatedSeedTitle",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AuraCyan.copy(alpha = 0.90f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (queue.isNotEmpty()) {
+                    IconButton(
+                        onClick = onRefreshRelated,
+                        enabled = !isLoadingRelated,
+                        modifier = Modifier.testTag("refresh_related_queue_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.related_vibe_refresh),
+                            tint = if (isLoadingRelated) AuraCyan else Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    rotationZ = if (isLoadingRelated) refreshRotation else 0f
+                                }
+                        )
+                    }
+                }
+                if (queue.size > 1) {
+                    TextButton(
+                        onClick = onClearUpcoming,
+                        modifier = Modifier.testTag("clear_upcoming_queue_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = null,
+                            tint = InkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.up_next_clear), color = InkSecondary)
+                    }
                 }
             }
         }
@@ -1416,52 +1482,177 @@ private fun QueueTabContent(
         } else {
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                itemsIndexed(queue, key = { idx, t -> "${idx}_${t.id}" }) { index, track ->
+                itemsIndexed(queue, key = { _, t -> t.id }) { index, track ->
                     val isCurrent = index == currentIndex
-                    GlassSurface(
-                        shape = RoundedCornerShape(16.dp),
-                        containerColor = if (isCurrent) accent.copy(alpha = 0.24f) else GlassFillLight,
-                        borderColor = if (isCurrent) accent.copy(alpha = 0.72f) else GlassBorderSubtle,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    val isRelated = index > currentIndex && track.id in relatedTrackIds
+
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onJumpTo(index) }
+                            .animateItem()
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TrackArtwork(track = track, size = 44.dp, cornerRadius = 10.dp)
+                        if (index == firstUpcomingRelatedIndex) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .padding(top = 4.dp, bottom = 8.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(AuraCyan.copy(alpha = 0.14f))
+                                    .border(0.75.dp, AuraCyan.copy(alpha = 0.36f), RoundedCornerShape(50))
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = AuraCyan,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (!relatedSeedTitle.isNullOrBlank()) {
+                                        "${stringResource(R.string.related_vibe_section)} • $relatedSeedTitle"
+                                    } else {
+                                        stringResource(R.string.related_vibe_section)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        GlassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = when {
+                                isCurrent -> accent.copy(alpha = 0.24f)
+                                isRelated -> AuraCyan.copy(alpha = 0.09f)
+                                else -> GlassFillLight
+                            },
+                            borderColor = when {
+                                isCurrent -> accent.copy(alpha = 0.72f)
+                                isRelated -> AuraCyan.copy(alpha = 0.32f)
+                                else -> GlassBorderSubtle
+                            },
+                            contentPadding = PaddingValues(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onJumpTo(index) }
+                                .testTag("queue_item_$index")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TrackArtwork(track = track, size = 44.dp, cornerRadius = 10.dp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isCurrent) Color.White else InkPrimary,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isCurrent) "Đang phát • ${track.artist}" else track.artist,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isCurrent) AuraCyan else InkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isRelated) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(AuraCyan.copy(alpha = 0.18f))
+                                                    .border(0.6.dp, AuraCyan.copy(alpha = 0.45f), RoundedCornerShape(50))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.related_vibe_chip),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    color = AuraCyan,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (index > 0) {
+                                    IconButton(
+                                        onClick = { onMoveItem(index, index - 1) },
+                                        modifier = Modifier.testTag("queue_move_up_$index")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowUpward,
+                                            contentDescription = "Move up",
+                                            tint = InkSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                if (index < queue.lastIndex) {
+                                    IconButton(
+                                        onClick = { onMoveItem(index, index + 1) },
+                                        modifier = Modifier.testTag("queue_move_down_$index")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDownward,
+                                            contentDescription = "Move down",
+                                            tint = InkSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRemoveItem(index) },
+                                    modifier = Modifier.testTag("queue_remove_$index")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove from queue",
+                                        tint = InkMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isLoadingRelated) {
+                    item(key = "related_loading_indicator") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(GlassFillLight)
+                                .border(0.75.dp, AuraCyan.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = AuraCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (isCurrent) Color.White else InkPrimary,
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (isCurrent) "Now Playing • ${track.artist}" else track.artist,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isCurrent) AuraCyan else InkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (index > 0) {
-                                IconButton(onClick = { onMoveItem(index, index - 1) }, modifier = Modifier.size(36.dp)) {
-                                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", tint = InkSecondary, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            if (index < queue.lastIndex) {
-                                IconButton(onClick = { onMoveItem(index, index + 1) }, modifier = Modifier.size(36.dp)) {
-                                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move down", tint = InkSecondary, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            IconButton(onClick = { onRemoveItem(index) }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = "Remove from queue", tint = InkMuted, modifier = Modifier.size(18.dp))
-                            }
+                            Text(
+                                text = stringResource(R.string.related_vibe_loading),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
                         }
                     }
                 }
