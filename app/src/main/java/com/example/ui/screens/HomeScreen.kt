@@ -43,6 +43,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -53,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MusicRegion
 import com.example.data.SeasonalEventInfo
+import com.example.model.DownloadStatus
 import com.example.model.ListeningHistoryEntry
 import com.example.model.MoodCategory
 import com.example.model.Track
@@ -93,14 +96,29 @@ fun FloatingHomeTopBar(
 ) {
     val pillShape = RoundedCornerShape(50)
 
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(top = 8.dp, bottom = 6.dp, start = 14.dp, end = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.Black.copy(alpha = 0.65f),
+                        0.55f to Color.Black.copy(alpha = 0.36f),
+                        0.82f to Color.Black.copy(alpha = 0.12f),
+                        1.0f to Color.Transparent
+                    )
+                )
+            }
+            .testTag("home_top_header_scrim")
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(top = 8.dp, bottom = 20.dp, start = 14.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
         // Scrollable Region & Mood Liquid Glass Pills
         LazyRow(
             modifier = Modifier.weight(1f),
@@ -271,6 +289,7 @@ fun FloatingHomeTopBar(
                 )
             }
         }
+        }
     }
 }
 
@@ -281,6 +300,7 @@ fun HomeScreen(
     listeningHistory: List<ListeningHistoryEntry>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
+    downloadStates: Map<String, DownloadStatus>,
     isChristmasDecorEnabled: Boolean,
     accentColor: Color,
     topContentPadding: Dp,
@@ -291,6 +311,8 @@ fun HomeScreen(
     onToggleChristmasDecor: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit,
+    onRemoveOfflineTrack: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     modifier: Modifier = Modifier
@@ -559,6 +581,9 @@ fun HomeScreen(
                     onLikeClick = { onToggleLike(track) },
                     onAddToQueue = { onAddToQueue(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
+                    downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
+                    onDownloadClick = { onDownloadTrack(track) },
+                    onRemoveDownloadClick = { onRemoveOfflineTrack(track) },
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
                         .appleSlidePopIn(

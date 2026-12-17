@@ -11,17 +11,24 @@ import com.example.data.AppPreferences
 import com.example.data.AppUpdateCheckResult
 import com.example.data.AppUpdateInfo
 import com.example.data.AppUpdateService
+import com.example.data.BackupImportMode
 import com.example.data.DemoCatalog
 import com.example.data.LibraryRepository
+import com.example.data.LocalGuestLibraryRepository
+import com.example.data.LocalLibraryBackupManager
 import com.example.data.LyricsService
 import com.example.data.MusicRegion
+import com.example.data.OfflineDownloadManager
+import com.example.data.ParsedLibraryBackup
 import com.example.data.RegionCatalog
 import com.example.data.RegionDetector
 import com.example.data.VisualEffectsPrefs
 import com.example.data.YouTubeMusicService
 import com.example.model.AudioQuality
+import com.example.model.DownloadStatus
 import com.example.model.LyricsState
 import com.example.model.MoodCategory
+import com.example.model.OfflineTrackRecord
 import com.example.model.SearchHistoryEntry
 import com.example.model.SleepTimerMode
 import com.example.model.Track
@@ -29,6 +36,7 @@ import com.example.model.TrackSource
 import com.example.model.UiState
 import com.example.model.UserPlaylist
 import com.example.model.UserSettings
+import com.example.model.formatFileSize
 import com.example.model.sanitizeFirestoreId
 import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputMonitor
@@ -106,7 +114,7 @@ class AuraMusicViewModel(
     private val appContext: Context,
     private val libraryRepo: LibraryRepository,
     private val youtubeService: YouTubeMusicService = YouTubeMusicService(),
-    private val lyricsService: LyricsService = LyricsService(),
+    private val lyricsService: LyricsService = LyricsService(appContext),
     private val appUpdateService: AppUpdateService = AppUpdateService()
 ) : ViewModel() {
 
@@ -123,6 +131,14 @@ class AuraMusicViewModel(
 
     private val appPreferences = AppPreferences(appContext)
     private val audioOutputMonitor = AudioOutputMonitor(appContext)
+    private val offlineManager = OfflineDownloadManager(appContext)
+
+    val offlineTracks: StateFlow<List<OfflineTrackRecord>> = offlineManager.offlineTracks
+    val downloadStates: StateFlow<Map<String, DownloadStatus>> = offlineManager.downloadStates
+    val offlineStorageBytes: StateFlow<Long> = offlineManager.totalStorageBytes
+
+    private val _pendingBackupImport = MutableStateFlow<ParsedLibraryBackup?>(null)
+    val pendingBackupImport: StateFlow<ParsedLibraryBackup?> = _pendingBackupImport.asStateFlow()
 
     private val _listeningHistory = MutableStateFlow<List<ListeningHistoryEntry>>(
         appPreferences.loadListeningHistory()
@@ -1351,6 +1367,171 @@ class AuraMusicViewModel(
             sourceType = TrackSource.LOCAL,
             streamUrl = uri.toString()
         )
+    }
+
+    // --- Offline Music Downloads (App-Scoped filesDir/offline_tracks) ---
+
+    fun downloadTrackForOffline(track: Track) {
+        if (track.sourceType == TrackSource.LOCAL) {
+            showToast("Tệp này đã nằm sẵn trên thiết bị")
+            return
+        }
+        val current = downloadStates.value[track.id]
+        if (current is DownloadStatus.Downloading) {
+            showToast("Đang tải \"${track.title}\"…")
+            return
+        }
+        if (current is DownloadStatus.Downloaded || offlineManager.isDownloaded(track.id)) {
+            showToast("\"${track.title}\" đã có sẵn offline")
+            return
+        }
+        showToast("Đang tải offline chất lượng cao: ${track.title}")
+        viewModelScope.launch {
+            offlineManager.downloadTrack(
+                track = track,
+                youtubeService = youtubeService,
+                lyricsService = lyricsService
+            ).onSuccess { rec ->
+                val lyricsNote = if (rec.hasCachedLyrics) " + lời bài hát" else ""
+                showToast("Đã tải offline (${formatFileSize(rec.fileSizeBytes)}$lyricsNote): ${track.title}")
+            }.onFailure {
+                showToast("Tải thất bại \"${track.title}\" — chạm để thử lại")
+            }
+        }
+    }
+
+    fun removeOfflineDownload(track: Track) {
+        viewModelScope.launch {
+            offlineManager.removeOfflineTrack(track.id)
+            showToast("Đã xóa bản offline: ${track.title}")
+        }
+    }
+
+    fun clearAllOfflineDownloads() {
+        viewModelScope.launch {
+            val removed = offlineManager.clearAllOfflineDownloads()
+            if (removed > 0) {
+                showToast("Đã xóa toàn bộ $removed bài hát offline")
+            } else {
+                showToast("Không có bài hát offline nào để xóa")
+            }
+        }
+    }
+
+    // --- Local Device Mode JSON Library Export / Import (Zero-Permission SAF) ---
+
+    fun exportLibraryToJsonUri(uri: Uri) {
+        viewModelScope.launch {
+            val liked = (likedSongsState.value as? UiState.Success)?.data ?: emptyList()
+            val playlists = (playlistsState.value as? UiState.Success)?.data ?: emptyList()
+            val history = _listeningHistory.value
+            val settings = (userSettingsState.value as? UiState.Success)?.data ?: UserSettings()
+            val effects = visualEffects.value
+            val regionCode = _activeRegion.value.code
+
+            val json = LocalLibraryBackupManager.serializeToJson(
+                likedSongs = liked,
+                playlists = playlists,
+                listeningHistory = history,
+                userSettings = settings,
+                visualEffects = effects,
+                regionCode = regionCode
+            )
+
+            LocalLibraryBackupManager.exportToUri(appContext, uri, json)
+                .onSuccess {
+                    showToast("Đã xuất backup JSON (${liked.size} yêu thích, ${playlists.size} playlist, ${history.size} lịch sử)")
+                }
+                .onFailure { err ->
+                    showToast("Xuất backup thất bại: ${err.message ?: "Không thể ghi tệp"}")
+                }
+        }
+    }
+
+    fun inspectBackupJsonUri(uri: Uri) {
+        viewModelScope.launch {
+            LocalLibraryBackupManager.parseAndValidateFromUri(appContext, uri)
+                .onSuccess { parsed ->
+                    _pendingBackupImport.value = parsed
+                }
+                .onFailure { err ->
+                    showToast("Tệp JSON không hợp lệ: ${err.message ?: "Sai định dạng backup"}")
+                }
+        }
+    }
+
+    fun dismissPendingBackupImport() {
+        _pendingBackupImport.value = null
+    }
+
+    fun confirmApplyBackupImport(mode: BackupImportMode) {
+        val backup = _pendingBackupImport.value ?: return
+        _pendingBackupImport.value = null
+
+        viewModelScope.launch {
+            // 1. Restore Liked Songs & Playlists into LocalGuestLibraryRepository
+            val guestRepo = libraryRepo as? LocalGuestLibraryRepository
+            if (guestRepo != null) {
+                guestRepo.restoreLibraryData(
+                    likedSongs = backup.likedSongs,
+                    playlists = backup.playlists,
+                    mode = mode
+                )
+            }
+
+            // 2. Restore Listening History (Merge or Replace)
+            val updatedHistory = when (mode) {
+                BackupImportMode.REPLACE -> backup.listeningHistory.take(50)
+                BackupImportMode.MERGE -> {
+                    val combined = LinkedHashMap<String, ListeningHistoryEntry>()
+                    (_listeningHistory.value + backup.listeningHistory).forEach { entry ->
+                        val existing = combined[entry.track.id]
+                        if (existing == null) {
+                            combined[entry.track.id] = entry
+                        } else {
+                            combined[entry.track.id] = existing.copy(
+                                playCount = maxOf(existing.playCount, entry.playCount),
+                                lastPlayedAtMs = maxOf(existing.lastPlayedAtMs, entry.lastPlayedAtMs)
+                            )
+                        }
+                    }
+                    combined.values.sortedByDescending { it.lastPlayedAtMs }.take(50)
+                }
+            }
+            _listeningHistory.value = updatedHistory
+            appPreferences.saveListeningHistory(updatedHistory)
+
+            // 3. Restore Preferences (Region, Audio Quality/Bitrate, Custom Instance, Crossfade)
+            val prefs = backup.preferences
+            appPreferences.setFadeTransitionEnabled(prefs.fadeTransitionEnabled)
+            appPreferences.setFadeDurationMs(prefs.fadeDurationMs)
+            playerController.fadeTransitionEnabled = prefs.fadeTransitionEnabled
+            playerController.fadeDurationMs = prefs.fadeDurationMs
+            playerController.audioQuality = prefs.preferredQuality
+            youtubeService.customInstanceUrl = prefs.customInstanceUrl
+            libraryRepo.saveUserSettings(prefs.customInstanceUrl, prefs.preferredQuality)
+
+            if (prefs.regionCode.isNotBlank()) {
+                val restoredRegion = RegionCatalog.fromCode(prefs.regionCode)
+                if (restoredRegion.code != _activeRegion.value.code) {
+                    selectRegion(restoredRegion)
+                }
+            } else {
+                // Rebuild personalized Quick Picks with restored history immediately
+                _homeState.update { current ->
+                    val rebuilt = buildPersonalizedQuickPicks(current.selectedMood, current.trendingTracks)
+                    current.copy(
+                        quickPicks = rebuilt.first,
+                        isQuickPicksPersonalized = rebuilt.second
+                    )
+                }
+            }
+
+            val modeLabel = if (mode == BackupImportMode.MERGE) "Đã gộp" else "Đã thay thế"
+            showToast(
+                "$modeLabel thư viện: ${backup.likedSongs.size} yêu thích, ${backup.playlists.size} playlist, ${backup.listeningHistory.size} lịch sử"
+            )
+        }
     }
 
     fun prepareForSignOut() {

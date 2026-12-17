@@ -167,6 +167,44 @@ class LocalGuestLibraryRepository(context: Context) : LibraryRepository {
         return Result.success(Unit)
     }
 
+    /**
+     * Atomically applies an imported JSON backup into local device storage using either
+     * [BackupImportMode.MERGE] (preserve existing + append missing) or [BackupImportMode.REPLACE].
+     */
+    fun restoreLibraryData(
+        likedSongs: List<Track>,
+        playlists: List<UserPlaylist>,
+        mode: BackupImportMode
+    ) {
+        val finalLiked = when (mode) {
+            BackupImportMode.REPLACE -> likedSongs.distinctBy { it.id }
+            BackupImportMode.MERGE -> (_likedSongs.value + likedSongs).distinctBy { it.id }
+        }
+        val finalPlaylists = when (mode) {
+            BackupImportMode.REPLACE -> playlists.distinctBy { it.id }
+            BackupImportMode.MERGE -> {
+                val merged = _playlists.value.associateBy { it.id }.toMutableMap()
+                for (incoming in playlists) {
+                    val existing = merged[incoming.id]
+                    if (existing != null) {
+                        val combinedTracks = (existing.tracks + incoming.tracks).distinctBy { it.id }.take(100)
+                        merged[incoming.id] = existing.copy(
+                            tracks = combinedTracks,
+                            coverUrl = existing.coverUrl.ifBlank { combinedTracks.firstOrNull()?.thumbnailUrl.orEmpty() }
+                        )
+                    } else {
+                        merged[incoming.id] = incoming
+                    }
+                }
+                merged.values.toList()
+            }
+        }
+        _likedSongs.value = finalLiked
+        _playlists.value = finalPlaylists
+        persistLikedSongs(finalLiked)
+        persistPlaylists(finalPlaylists)
+    }
+
     // --- JSON Serialization Helpers ---
 
     private fun loadSettings(): UserSettings {

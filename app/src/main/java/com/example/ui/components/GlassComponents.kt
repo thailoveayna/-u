@@ -41,10 +41,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -85,6 +89,7 @@ import coil.size.Size
 import com.example.data.DemoCatalog
 import java.io.File
 import com.example.model.AmbientPalette
+import com.example.model.DownloadStatus
 import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.formatDuration
@@ -293,7 +298,17 @@ fun TrackArtwork(
         DemoCatalog.drawableResForKey(track.thumbnailUrl)
     }
     val candidateUrls = remember(track.id, track.thumbnailUrl, track.sourceType, isHero) {
-        if (demoDrawable != null) emptyList() else ArtworkUrlResolver.buildCandidateUrls(track, isHero)
+        if (demoDrawable != null) {
+            emptyList()
+        } else {
+            val offlineArt = com.example.data.OfflineDownloadManager.getOfflineArtworkFile(context, track.id)?.absolutePath
+            val remote = ArtworkUrlResolver.buildCandidateUrls(track, isHero)
+            if (!offlineArt.isNullOrBlank()) {
+                (listOf(offlineArt) + remote).distinct()
+            } else {
+                remote
+            }
+        }
     }
     var candidateIndex by remember(track.id, track.thumbnailUrl, isHero) {
         mutableIntStateOf(0)
@@ -461,6 +476,66 @@ fun GlassMoodChip(
     }
 }
 
+private val DownloadEmerald = Color(0xFF10B981)
+private val DownloadAmber = Color(0xFFF59E0B)
+
+@Composable
+fun TrackDownloadActionButton(
+    status: DownloadStatus,
+    onDownload: () -> Unit,
+    onRemoveDownload: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    IconButton(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            when (status) {
+                is DownloadStatus.Downloaded -> onRemoveDownload()
+                is DownloadStatus.Downloading -> Unit
+                DownloadStatus.Idle, is DownloadStatus.Failed -> onDownload()
+            }
+        },
+        modifier = modifier.size(48.dp)
+    ) {
+        when (status) {
+            is DownloadStatus.Downloading -> {
+                CircularProgressIndicator(
+                    progress = { status.progress.coerceIn(0.06f, 1f) },
+                    color = AuraCyan,
+                    trackColor = Color.White.copy(alpha = 0.16f),
+                    strokeWidth = 2.2.dp,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            is DownloadStatus.Downloaded -> {
+                Icon(
+                    imageVector = Icons.Default.DownloadDone,
+                    contentDescription = "Downloaded offline — tap to remove",
+                    tint = DownloadEmerald,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            is DownloadStatus.Failed -> {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Retry offline download",
+                    tint = DownloadAmber,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            DownloadStatus.Idle -> {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = "Download for offline playback",
+                    tint = InkSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun GlassTrackRow(
     track: Track,
@@ -472,11 +547,15 @@ fun GlassTrackRow(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier,
+    downloadStatus: DownloadStatus = DownloadStatus.Idle,
+    onDownloadClick: (() -> Unit)? = null,
+    onRemoveDownloadClick: (() -> Unit)? = null,
     extraMenuActionLabel: String? = null,
     onExtraMenuAction: (() -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    val supportsOfflineDownload = onDownloadClick != null && track.sourceType != TrackSource.LOCAL
 
     val rowBg by animateColorAsState(
         targetValue = if (isPlayingNow) accentColor.copy(alpha = 0.24f) else GlassFillLight,
@@ -540,6 +619,14 @@ fun GlassTrackRow(
                     }
                 }
             }
+            if (supportsOfflineDownload) {
+                TrackDownloadActionButton(
+                    status = downloadStatus,
+                    onDownload = { onDownloadClick?.invoke() },
+                    onRemoveDownload = { onRemoveDownloadClick?.invoke() },
+                    modifier = Modifier.testTag("track_download_${track.id}")
+                )
+            }
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -587,6 +674,43 @@ fun GlassTrackRow(
                             onAddToPlaylist()
                         }
                     )
+                    if (supportsOfflineDownload) {
+                        when (downloadStatus) {
+                            is DownloadStatus.Downloaded -> {
+                                DropdownMenuItem(
+                                    text = { Text("Remove Offline Download", color = AuraRose) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRemoveDownloadClick?.invoke()
+                                    }
+                                )
+                            }
+                            is DownloadStatus.Downloading -> {
+                                DropdownMenuItem(
+                                    text = { Text("Downloading (${(downloadStatus.progress * 100).toInt()}%)…", color = AuraCyan) },
+                                    onClick = { menuExpanded = false }
+                                )
+                            }
+                            is DownloadStatus.Failed -> {
+                                DropdownMenuItem(
+                                    text = { Text("Retry Offline Download", color = DownloadAmber) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDownloadClick?.invoke()
+                                    }
+                                )
+                            }
+                            DownloadStatus.Idle -> {
+                                DropdownMenuItem(
+                                    text = { Text("Download for Offline", color = AuraCyan) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDownloadClick?.invoke()
+                                    }
+                                )
+                            }
+                        }
+                    }
                     if (extraMenuActionLabel != null && onExtraMenuAction != null) {
                         DropdownMenuItem(
                             text = { Text(extraMenuActionLabel, color = AuraRose) },

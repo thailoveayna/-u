@@ -59,7 +59,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.LocalGuestLibraryRepository
+import com.example.data.LocalLibraryBackupManager
 import com.example.data.RegionDetector
+import com.example.model.DownloadStatus
 import com.example.model.Track
 import com.example.model.UiState
 import com.example.model.UserSettings
@@ -68,6 +70,7 @@ import com.example.ui.components.AddToPlaylistModal
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppUpdateModal
 import com.example.ui.components.AuraMotion
+import com.example.ui.components.BackupImportConfirmModal
 import com.example.ui.components.ChristmasFairyLightsBar
 import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.EqualizerModal
@@ -150,6 +153,10 @@ private fun AuraMusicAppShell(
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
     val listeningHistory by viewModel.listeningHistory.collectAsStateWithLifecycle()
+    val offlineTracks by viewModel.offlineTracks.collectAsStateWithLifecycle()
+    val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
+    val offlineStorageBytes by viewModel.offlineStorageBytes.collectAsStateWithLifecycle()
+    val pendingBackupImport by viewModel.pendingBackupImport.collectAsStateWithLifecycle()
 
     val settingsUi by viewModel.userSettingsState.collectAsStateWithLifecycle()
     val likedSongsUi by viewModel.likedSongsState.collectAsStateWithLifecycle()
@@ -216,6 +223,23 @@ private fun AuraMusicAppShell(
 
     val openLocalAudioPicker: () -> Unit = {
         localAudioPicker.launch(arrayOf("audio/*"))
+    }
+
+    // Zero-permission SAF launchers for Local Library JSON Backup Export & Import
+    val exportLibraryBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportLibraryToJsonUri(uri)
+        }
+    }
+
+    val importLibraryBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.inspectBackupJsonUri(uri)
+        }
     }
 
     val accentColor = playerState.ambientPalette.primary
@@ -372,6 +396,7 @@ private fun AuraMusicAppShell(
                                             listeningHistory = listeningHistory,
                                             currentTrackId = playerState.currentTrack?.id,
                                             likedTrackIds = likedTrackIds,
+                                            downloadStates = downloadStates,
                                             isChristmasDecorEnabled = visualEffects.snowfallEnabled,
                                             accentColor = accentColor,
                                             topContentPadding = homeTopContentPadding,
@@ -386,6 +411,8 @@ private fun AuraMusicAppShell(
                                                 viewModel.playTrack(track, list, QueueContext.DISCOVERY)
                                             },
                                             onToggleLike = viewModel::toggleLike,
+                                            onDownloadTrack = viewModel::downloadTrackForOffline,
+                                            onRemoveOfflineTrack = viewModel::removeOfflineDownload,
                                             onAddToQueue = viewModel::addToQueue,
                                             onAddToPlaylist = { trackForPlaylistModal = it }
                                         )
@@ -394,6 +421,9 @@ private fun AuraMusicAppShell(
                                             likedSongs = likedSongs,
                                             playlists = playlists,
                                             localTracks = localTracks,
+                                            offlineTracks = offlineTracks,
+                                            offlineStorageBytes = offlineStorageBytes,
+                                            downloadStates = downloadStates,
                                             currentTrackId = playerState.currentTrack?.id,
                                             likedTrackIds = likedTrackIds,
                                             isEqualizerEnabled = equalizerSettings.enabled,
@@ -403,6 +433,8 @@ private fun AuraMusicAppShell(
                                                 viewModel.playTrack(track, list, QueueContext.LIBRARY_PLAYLIST)
                                             },
                                             onToggleLike = viewModel::toggleLike,
+                                            onDownloadTrack = viewModel::downloadTrackForOffline,
+                                            onRemoveOfflineTrack = viewModel::removeOfflineDownload,
                                             onAddToQueue = viewModel::addToQueue,
                                             onAddToPlaylist = { trackForPlaylistModal = it },
                                             onCreatePlaylist = { name, desc -> viewModel.createPlaylist(name, desc) },
@@ -420,6 +452,7 @@ private fun AuraMusicAppShell(
                                             history = searchHistory,
                                             currentTrackId = playerState.currentTrack?.id,
                                             likedTrackIds = likedTrackIds,
+                                            downloadStates = downloadStates,
                                             accentColor = accentColor,
                                             bottomContentPadding = bottomContentPadding,
                                             onQueryChange = viewModel::updateSearchQuery,
@@ -431,6 +464,8 @@ private fun AuraMusicAppShell(
                                                 viewModel.playTrack(track, list, QueueContext.DISCOVERY)
                                             },
                                             onToggleLike = viewModel::toggleLike,
+                                            onDownloadTrack = viewModel::downloadTrackForOffline,
+                                            onRemoveOfflineTrack = viewModel::removeOfflineDownload,
                                             onAddToQueue = viewModel::addToQueue,
                                             onAddToPlaylist = { trackForPlaylistModal = it },
                                             modifier = Modifier.statusBarsPadding()
@@ -553,6 +588,8 @@ private fun AuraMusicAppShell(
                                 clip = p < 0.995f
                             }
                     ) {
+                        val currentTrackDownloadStatus = playerState.currentTrack?.id
+                            ?.let { downloadStates[it] } ?: DownloadStatus.Idle
                         NowPlayingScreen(
                             playerState = playerState,
                             lyricsState = lyricsState,
@@ -560,6 +597,7 @@ private fun AuraMusicAppShell(
                             audioOutputDevice = audioOutputDevice,
                             snowfallEnabled = visualEffects.snowfallEnabled,
                             isLiked = playerState.currentTrack?.id in likedTrackIds,
+                            downloadStatus = currentTrackDownloadStatus,
                             onCollapse = collapsePlayer,
                             onSheetDragStart = onSheetDragStart,
                             onSheetDragDelta = onSheetDragDelta,
@@ -571,6 +609,8 @@ private fun AuraMusicAppShell(
                             onToggleShuffle = viewModel::toggleShuffle,
                             onCycleRepeat = viewModel::cycleRepeatMode,
                             onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
+                            onDownloadTrack = viewModel::downloadTrackForOffline,
+                            onRemoveOfflineTrack = viewModel::removeOfflineDownload,
                             onOpenAudioOutput = { viewModel.openAudioOutputSwitcher(context) },
                             onOpenAddToPlaylist = { trackForPlaylistModal = playerState.currentTrack },
                             onOpenSleepTimer = { showSleepTimerModal = true },
@@ -680,6 +720,8 @@ private fun AuraMusicAppShell(
                     activeRegion = activeRegion,
                     activeInstance = homeState.activeInstance,
                     appUpdateState = appUpdateState,
+                    offlineTrackCount = offlineTracks.size,
+                    offlineStorageBytes = offlineStorageBytes,
                     accentColor = accentColor,
                     onToggleSnowfall = viewModel::setSnowfallEnabled,
                     onToggleLiquidGlass = viewModel::setLiquidGlassEnabled,
@@ -690,8 +732,24 @@ private fun AuraMusicAppShell(
                     onSaveGithubRepo = { repo -> viewModel.saveGithubUpdateRepo(repo, checkNow = false) },
                     onOpenUpdateModal = viewModel::openUpdateDialog,
                     onOpenRegionPicker = { showRegionModal = true },
+                    onClearAllOfflineDownloads = viewModel::clearAllOfflineDownloads,
+                    onExportLibraryJson = {
+                        exportLibraryBackupLauncher.launch(LocalLibraryBackupManager.defaultBackupFileName())
+                    },
+                    onImportLibraryJson = {
+                        importLibraryBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
                     onSave = viewModel::saveServerSettings,
                     onDismiss = { showSettingsModal = false }
+                )
+            }
+
+            pendingBackupImport?.let { backup ->
+                BackupImportConfirmModal(
+                    backup = backup,
+                    accentColor = accentColor,
+                    onConfirmMode = viewModel::confirmApplyBackupImport,
+                    onDismiss = viewModel::dismissPendingBackupImport
                 )
             }
 

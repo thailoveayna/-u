@@ -60,6 +60,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
@@ -132,11 +134,13 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 import com.example.R
+import com.example.model.DownloadStatus
 import com.example.model.LyricsLine
 import com.example.model.LyricsState
 import com.example.model.RepeatMode
 import com.example.model.SleepTimerMode
 import com.example.model.Track
+import com.example.model.TrackSource
 import com.example.model.formatDurationMs
 import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputType
@@ -177,6 +181,7 @@ fun NowPlayingScreen(
     audioOutputDevice: AudioOutputDevice,
     snowfallEnabled: Boolean,
     isLiked: Boolean,
+    downloadStatus: DownloadStatus = DownloadStatus.Idle,
     onCollapse: () -> Unit,
     onSheetDragStart: () -> Unit = {},
     onSheetDragDelta: (Float) -> Unit = {},
@@ -188,6 +193,8 @@ fun NowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onDownloadTrack: (Track) -> Unit = {},
+    onRemoveOfflineTrack: (Track) -> Unit = {},
     onOpenAudioOutput: () -> Unit,
     onOpenAddToPlaylist: () -> Unit,
     onOpenSleepTimer: () -> Unit,
@@ -465,6 +472,7 @@ fun NowPlayingScreen(
                                 lyricsState = lyricsState,
                                 audioSpectrum = audioSpectrum,
                                 isLiked = isLiked,
+                                downloadStatus = downloadStatus,
                                 accent = accent,
                                 onTogglePlayPause = onTogglePlayPause,
                                 onSkipNext = onSkipNext,
@@ -473,6 +481,8 @@ fun NowPlayingScreen(
                                 onToggleShuffle = onToggleShuffle,
                                 onCycleRepeat = onCycleRepeat,
                                 onToggleLike = onToggleLike,
+                                onDownloadTrack = { onDownloadTrack(track) },
+                                onRemoveOfflineTrack = { onRemoveOfflineTrack(track) },
                                 onOpenAddToPlaylist = onOpenAddToPlaylist,
                                 onOpenLyrics = { activeTab = PlayerTab.LYRICS }
                             )
@@ -537,6 +547,7 @@ private fun AppleMinimalPlayerContent(
     lyricsState: LyricsState,
     audioSpectrum: AudioSpectrumFrame,
     isLiked: Boolean,
+    downloadStatus: DownloadStatus,
     accent: Color,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -545,6 +556,8 @@ private fun AppleMinimalPlayerContent(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onDownloadTrack: () -> Unit,
+    onRemoveOfflineTrack: () -> Unit,
     onOpenAddToPlaylist: () -> Unit,
     onOpenLyrics: () -> Unit
 ) {
@@ -838,6 +851,80 @@ private fun AppleMinimalPlayerContent(
                 }
 
                 Spacer(modifier = Modifier.width(4.dp))
+
+                if (track.sourceType != TrackSource.LOCAL) {
+                    // Compact circular Liquid Glass Offline Download button
+                    val downloadEmerald = Color(0xFF10B981)
+                    val downloadAmber = Color(0xFFF59E0B)
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(40.dp)
+                            .liquidBackdropGlass(
+                                shape = CircleShape,
+                                cornerRadius = 20.dp,
+                                blurRadius = 16.dp,
+                                refractionHeight = 10.dp,
+                                refractionAmount = 14.dp,
+                                surfaceTint = Color(0x5210121A),
+                                fallbackColor = Color(0x99161924),
+                                borderHighlightAlpha = 0.30f,
+                                accentBorderTint = if (downloadStatus is DownloadStatus.Downloaded) downloadEmerald else null
+                            )
+                            .clip(CircleShape)
+                            .tactilePressScale(
+                                pressedScale = 0.88f,
+                                enableHaptic = true,
+                                onClick = {
+                                    when (downloadStatus) {
+                                        is DownloadStatus.Downloaded -> onRemoveOfflineTrack()
+                                        is DownloadStatus.Downloading -> Unit
+                                        DownloadStatus.Idle, is DownloadStatus.Failed -> onDownloadTrack()
+                                    }
+                                }
+                            )
+                            .testTag("now_playing_download_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when (downloadStatus) {
+                            is DownloadStatus.Downloading -> {
+                                CircularProgressIndicator(
+                                    progress = { downloadStatus.progress.coerceIn(0.06f, 1f) },
+                                    color = AuraCyan,
+                                    trackColor = Color.White.copy(alpha = 0.16f),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            is DownloadStatus.Downloaded -> {
+                                Icon(
+                                    imageVector = Icons.Default.DownloadDone,
+                                    contentDescription = "Downloaded offline — tap to remove",
+                                    tint = downloadEmerald,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            is DownloadStatus.Failed -> {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Retry offline download",
+                                    tint = downloadAmber,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            DownloadStatus.Idle -> {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = "Download for offline playback",
+                                    tint = Color.White.copy(alpha = 0.90f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
 
                 // Compact circular Liquid Glass Add-to-Playlist button
                 Box(

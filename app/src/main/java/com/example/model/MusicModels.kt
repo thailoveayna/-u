@@ -66,7 +66,24 @@ data class Track(
     val moodTag: MoodCategory = MoodCategory.ALL,
     val ambientPalette: AmbientPalette? = null,
     val streamCount: Long = 0L,
-    val vibeBadge: String = ""
+    val vibeBadge: String = "",
+    val isOfficialChannel: Boolean = false
+)
+
+sealed interface DownloadStatus {
+    data object Idle : DownloadStatus
+    data class Downloading(val progress: Float = 0f) : DownloadStatus
+    data class Downloaded(val fileSizeBytes: Long = 0L) : DownloadStatus
+    data class Failed(val message: String = "Download failed") : DownloadStatus
+}
+
+data class OfflineTrackRecord(
+    val track: Track,
+    val localAudioPath: String,
+    val localArtworkPath: String = "",
+    val fileSizeBytes: Long = 0L,
+    val downloadedAtMs: Long = System.currentTimeMillis(),
+    val hasCachedLyrics: Boolean = false
 )
 
 data class UserSettings(
@@ -136,6 +153,19 @@ fun formatStreamCount(count: Long): String {
         count >= 10_000L -> "${count / 1_000L}K"
         count >= 1_000L -> String.format(java.util.Locale.US, "%.1fK", count / 1_000.0)
         else -> count.toString()
+    }
+}
+
+fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
+    return when {
+        gb >= 1.0 -> String.format(java.util.Locale.US, "%.2f GB", gb)
+        mb >= 1.0 -> String.format(java.util.Locale.US, "%.1f MB", mb)
+        kb >= 1.0 -> String.format(java.util.Locale.US, "%.0f KB", kb)
+        else -> "$bytes B"
     }
 }
 

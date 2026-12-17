@@ -30,6 +30,7 @@ import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.data.DemoCatalog
+import com.example.data.OfflineDownloadManager
 import com.example.data.YouTubeMusicService
 import com.example.model.AmbientPalette
 import com.example.model.AudioQuality
@@ -1062,8 +1063,18 @@ class AuraPlayerController(
         var usedDemo = false
         var notice: String? = null
 
+        val offlineLocalFile = if (overrideUri == null && !forceDemoFallback && !useBackupExtractor) {
+            OfflineDownloadManager.getOfflineAudioFile(appContext, track.id)
+        } else {
+            null
+        }
+
         val resolvedUri: Uri? = when {
             overrideUri != null -> overrideUri
+            offlineLocalFile != null -> {
+                Log.d(TAG, "Offline-first 0ms local playback for ${track.title}")
+                Uri.fromFile(offlineLocalFile)
+            }
             forceDemoFallback -> {
                 usedDemo = true
                 val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]

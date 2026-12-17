@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MusicRegion
 import com.example.data.SeasonalTrendEngine
+import com.example.model.DownloadStatus
 import com.example.model.SearchHistoryEntry
 import com.example.model.Track
 import com.example.ui.components.GlassShimmerRow
@@ -81,6 +82,7 @@ fun SearchScreen(
     history: List<SearchHistoryEntry>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
+    downloadStates: Map<String, DownloadStatus>,
     accentColor: Color,
     bottomContentPadding: Dp,
     onQueryChange: (String) -> Unit,
@@ -90,6 +92,8 @@ fun SearchScreen(
     onOpenRegionPicker: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit,
+    onRemoveOfflineTrack: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     modifier: Modifier = Modifier
@@ -497,7 +501,10 @@ fun SearchScreen(
                             },
                             onLikeClick = { onToggleLike(track) },
                             onAddToQueue = { onAddToQueue(track) },
-                            onAddToPlaylist = { onAddToPlaylist(track) }
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
+                            onDownloadClick = { onDownloadTrack(track) },
+                            onRemoveDownloadClick = { onRemoveOfflineTrack(track) }
                         )
                     }
                 } else if (searchState.isPredicting && typed.length >= 2) {
@@ -534,6 +541,9 @@ fun SearchScreen(
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
+                        downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
+                        onDownloadClick = { onDownloadTrack(track) },
+                        onRemoveDownloadClick = { onRemoveOfflineTrack(track) },
                         modifier = Modifier.appleSlidePopIn(
                             index = idx,
                             key = "sr_${searchState.query}_${track.id}"

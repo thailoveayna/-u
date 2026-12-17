@@ -838,6 +838,8 @@ fun ServerSettingsModal(
     activeRegion: MusicRegion,
     activeInstance: String?,
     appUpdateState: com.example.viewmodel.AppUpdateUiState,
+    offlineTrackCount: Int,
+    offlineStorageBytes: Long,
     accentColor: Color,
     onToggleSnowfall: (Boolean) -> Unit,
     onToggleLiquidGlass: (Boolean) -> Unit,
@@ -848,6 +850,9 @@ fun ServerSettingsModal(
     onSaveGithubRepo: (String) -> Unit,
     onOpenUpdateModal: () -> Unit,
     onOpenRegionPicker: () -> Unit,
+    onClearAllOfflineDownloads: () -> Unit,
+    onExportLibraryJson: () -> Unit,
+    onImportLibraryJson: () -> Unit,
     onSave: (String, AudioQuality) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -896,6 +901,21 @@ fun ServerSettingsModal(
                         )
                     }
                 }
+
+                // Local Library JSON Export / Import Backup
+                LocalLibraryBackupSettingsSection(
+                    accentColor = accentColor,
+                    onExportJson = onExportLibraryJson,
+                    onImportJson = onImportLibraryJson
+                )
+
+                // Offline Music Storage Manager
+                OfflineStorageSettingsSection(
+                    offlineTrackCount = offlineTrackCount,
+                    offlineStorageBytes = offlineStorageBytes,
+                    accentColor = accentColor,
+                    onClearAllDownloads = onClearAllOfflineDownloads
+                )
 
                 // Music Region Row (Opens Country Picker / Location Detection)
                 Text(stringResource(R.string.region_section_title), style = MaterialTheme.typography.labelMedium, color = InkSecondary)

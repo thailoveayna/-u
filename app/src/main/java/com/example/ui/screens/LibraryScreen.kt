@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
@@ -67,8 +68,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.DownloadStatus
+import com.example.model.OfflineTrackRecord
 import com.example.model.Track
 import com.example.model.UserPlaylist
+import com.example.model.formatFileSize
 import com.example.ui.components.AuraSpringDialog
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
@@ -89,6 +93,9 @@ fun LibraryScreen(
     likedSongs: List<Track>,
     playlists: List<UserPlaylist>,
     localTracks: List<Track>,
+    offlineTracks: List<OfflineTrackRecord>,
+    offlineStorageBytes: Long,
+    downloadStates: Map<String, DownloadStatus>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
     isEqualizerEnabled: Boolean,
@@ -96,6 +103,8 @@ fun LibraryScreen(
     bottomContentPadding: Dp,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit,
+    onRemoveOfflineTrack: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
@@ -108,6 +117,7 @@ fun LibraryScreen(
 ) {
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     var showLikedDetail by remember { mutableStateOf(false) }
+    var showOfflineDetail by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<UserPlaylist?>(null) }
 
@@ -115,6 +125,7 @@ fun LibraryScreen(
     val detailRouteKey: String = when {
         selectedPlaylist != null -> "playlist_${selectedPlaylist.id}"
         showLikedDetail -> "liked"
+        showOfflineDetail -> "offline"
         else -> "root"
     }
 
@@ -122,8 +133,12 @@ fun LibraryScreen(
         BackHandler {
             selectedPlaylistId = null
             showLikedDetail = false
+            showOfflineDetail = false
         }
     }
+
+    val offlineEmerald = Color(0xFF10B981)
+    val offlineTrackList = remember(offlineTracks) { offlineTracks.map { it.track } }
 
     AnimatedContent(
         targetState = detailRouteKey,
@@ -151,15 +166,18 @@ fun LibraryScreen(
         if (activePlaylist != null) {
             PlaylistDetailView(
                 title = activePlaylist.name,
-                subtitle = "${activePlaylist.tracks.size} synced tracks",
+                subtitle = "${activePlaylist.tracks.size} saved tracks",
                 tracks = activePlaylist.tracks,
                 currentTrackId = currentTrackId,
                 likedTrackIds = likedTrackIds,
+                downloadStates = downloadStates,
                 accentColor = accentColor,
                 bottomContentPadding = bottomContentPadding,
                 onBack = { selectedPlaylistId = null },
                 onPlayTrack = onPlayTrack,
                 onToggleLike = onToggleLike,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveOfflineTrack = onRemoveOfflineTrack,
                 onAddToQueue = onAddToQueue,
                 onAddToPlaylist = onAddToPlaylist,
                 onRename = { renameTarget = activePlaylist },
@@ -176,13 +194,39 @@ fun LibraryScreen(
                 tracks = likedSongs,
                 currentTrackId = currentTrackId,
                 likedTrackIds = likedTrackIds,
+                downloadStates = downloadStates,
                 accentColor = AuraRose,
                 bottomContentPadding = bottomContentPadding,
                 onBack = { showLikedDetail = false },
                 onPlayTrack = onPlayTrack,
                 onToggleLike = onToggleLike,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveOfflineTrack = onRemoveOfflineTrack,
                 onAddToQueue = onAddToQueue,
                 onAddToPlaylist = onAddToPlaylist
+            )
+        } else if (route == "offline") {
+            PlaylistDetailView(
+                title = stringResource(R.string.offline_downloads_title),
+                subtitle = stringResource(
+                    R.string.offline_downloads_subtitle,
+                    offlineTrackList.size,
+                    formatFileSize(offlineStorageBytes)
+                ),
+                tracks = offlineTrackList,
+                currentTrackId = currentTrackId,
+                likedTrackIds = likedTrackIds,
+                downloadStates = downloadStates,
+                accentColor = offlineEmerald,
+                bottomContentPadding = bottomContentPadding,
+                onBack = { showOfflineDetail = false },
+                onPlayTrack = onPlayTrack,
+                onToggleLike = onToggleLike,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveOfflineTrack = onRemoveOfflineTrack,
+                onAddToQueue = onAddToQueue,
+                onAddToPlaylist = onAddToPlaylist,
+                emptyMessage = stringResource(R.string.offline_downloads_empty)
             )
         } else {
             LazyColumn(
@@ -296,6 +340,77 @@ fun LibraryScreen(
                                     .background(AuraRose.copy(alpha = 0.85f))
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = "Play Liked Songs", tint = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Offline / Downloaded Hero Card
+            item {
+                GlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tactilePressScale(pressedScale = 0.97f, enableHaptic = true) { showOfflineDetail = true }
+                        .testTag("offline_tracks_card"),
+                    shape = RoundedCornerShape(24.dp),
+                    containerColor = offlineEmerald.copy(alpha = 0.16f),
+                    borderColor = offlineEmerald.copy(alpha = 0.44f),
+                    contentPadding = PaddingValues(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    Brush.linearGradient(listOf(offlineEmerald, AuraCyan))
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DownloadDone,
+                                contentDescription = stringResource(R.string.offline_downloads_title),
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.offline_downloads_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = InkPrimary
+                            )
+                            Text(
+                                text = if (offlineTrackList.isEmpty()) {
+                                    stringResource(R.string.offline_downloads_empty)
+                                } else {
+                                    stringResource(
+                                        R.string.offline_downloads_subtitle,
+                                        offlineTrackList.size,
+                                        formatFileSize(offlineStorageBytes)
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkSecondary,
+                                maxLines = 2
+                            )
+                        }
+                        if (offlineTrackList.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onPlayTrack(offlineTrackList.first(), offlineTrackList) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(offlineEmerald.copy(alpha = 0.85f))
+                                    .testTag("play_all_offline_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.PlayArrow,
+                                    contentDescription = "Play Offline Downloads",
+                                    tint = Color.White
+                                )
                             }
                         }
                     }
@@ -590,16 +705,20 @@ private fun PlaylistDetailView(
     tracks: List<Track>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
+    downloadStates: Map<String, DownloadStatus>,
     accentColor: Color,
     bottomContentPadding: Dp,
     onBack: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit,
+    onRemoveOfflineTrack: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
-    onRemoveTrack: ((Track) -> Unit)? = null
+    onRemoveTrack: ((Track) -> Unit)? = null,
+    emptyMessage: String = "No songs here yet. Tap the menu on any song to add it!"
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -661,7 +780,7 @@ private fun PlaylistDetailView(
                         Icon(Icons.Default.AudioFile, contentDescription = null, tint = InkSecondary)
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = "No songs here yet. Tap the menu on any song to add it!",
+                            text = emptyMessage,
                             style = MaterialTheme.typography.bodyMedium,
                             color = InkSecondary
                         )
@@ -693,6 +812,9 @@ private fun PlaylistDetailView(
                     onLikeClick = { onToggleLike(track) },
                     onAddToQueue = { onAddToQueue(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
+                    downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
+                    onDownloadClick = { onDownloadTrack(track) },
+                    onRemoveDownloadClick = { onRemoveOfflineTrack(track) },
                     extraMenuActionLabel = if (onRemoveTrack != null) "Remove from Playlist" else null,
                     onExtraMenuAction = onRemoveTrack?.let { remove -> { remove(track) } },
                     modifier = Modifier

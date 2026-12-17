@@ -2,9 +2,11 @@ package com.example.data
 
 import com.example.model.MoodCategory
 import com.example.model.Track
+import com.example.model.TrackSource
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ln
 
 enum class SeasonalEventType {
     CHRISTMAS,
@@ -267,8 +269,80 @@ object SeasonalTrendEngine {
         return List(pool.size) { idx -> pool[(idx + shift) % pool.size] }
     }
 
+    private const val PRIMARY_MIN_TRENDING_VIEWS = 50_000L
+    private const val FALLBACK_MIN_TRENDING_VIEWS = 10_000L
+
+    private val NON_MUSIC_SPAM_REGEX = Regex(
+        """(#shorts?\b|\bshorts?\b|\bteaser\b|\btrailer\b|\bsnippet\b|\bpreview\b|\btutorial\b|\bhow\s+to\b|\blesson\b|\breaction\b|\breacting\b|\binterview\b|\bpodcast\b|\bunboxing\b|\bbehind\s+the\s+scenes\b|\bmaking\s+of\b|\bvlog\b|\bgameplay\b|\breview\b|\bfull\s+show\b|\b1\s*hour\b|\b2\s*hours?\b|\b10\s*hours?\b|\bloop\s*1h\b|hướng\s*dẫn|phản\s*ứng|phỏng\s*vấn|hậu\s*trường|nhá\s*hàng|livestream|tuyển\s*tập\s*\d+\s*(tiếng|giờ))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val OFFICIAL_CHANNEL_HINT_REGEX = Regex(
+        """(\bvevo\b|\bofficial\b|\brecords\b|\bentertainment\b|\bmusic\b|-\s*topic$)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Rejects shorts, teasers, tutorials, podcasts, ultra-short clips (< 60s), and multi-hour mixes (> 15m).
+     */
+    fun isSpamOrNonMusicTrack(track: Track): Boolean {
+        if (track.sourceType == TrackSource.DEMO || track.sourceType == TrackSource.LOCAL) return false
+        val title = track.title.trim()
+        if (title.length < 2) return true
+        if (NON_MUSIC_SPAM_REGEX.containsMatchIn(title)) return true
+        if (track.durationSec in 1..59) return true
+        if (track.durationSec > 900) return true
+        return false
+    }
+
+    /**
+     * Returns true when a track originates from a verified artist, `- Topic`, VEVO, or official label channel.
+     */
+    fun isVerifiedMusicAuthority(track: Track): Boolean {
+        if (track.isOfficialChannel) return true
+        return OFFICIAL_CHANNEL_HINT_REGEX.containsMatchIn(track.artist)
+    }
+
+    /**
+     * Applies strict client-side quality filtering for Home discovery buckets:
+     * - Drops spam/shorts/teasers/non-music uploads
+     * - Enforces view-count threshold (>= 50,000 primary; falls back to >= 10,000 if fewer than 10 match)
+     * - Never admits tracks with explicitly known low view counts (< 10,000)
+     */
+    fun filterQualityTracks(
+        rawTracks: List<Track>,
+        minDesiredCount: Int = 10,
+        strictPrimaryViews: Long = PRIMARY_MIN_TRENDING_VIEWS,
+        fallbackMinViews: Long = FALLBACK_MIN_TRENDING_VIEWS
+    ): List<Track> {
+        val nonSpam = rawTracks.filterNot(::isSpamOrNonMusicTrack)
+        if (nonSpam.isEmpty()) return emptyList()
+
+        // Tier 1: Strictly >= 50,000 views OR verified YouTube Music official chart/topic track with omitted count (0L)
+        val tier1 = nonSpam.filter { track ->
+            track.streamCount >= strictPrimaryViews ||
+                (track.streamCount == 0L && track.isOfficialChannel && track.sourceType == TrackSource.PIPED)
+        }
+        if (tier1.size >= minDesiredCount) {
+            return tier1
+        }
+
+        // Tier 2 (graceful fallback): Widen to >= 10,000 views while STILL blocking < 10,000 view uploads
+        val tier2 = nonSpam.filter { track ->
+            track.streamCount >= fallbackMinViews ||
+                (track.streamCount == 0L && isVerifiedMusicAuthority(track) && track.sourceType == TrackSource.PIPED)
+        }
+        if (tier2.isNotEmpty()) {
+            return tier2
+        }
+
+        // Last resort only if API omitted all counts (0L); still block explicitly low counts (1..9999)
+        return nonSpam.filter { it.streamCount == 0L || it.streamCount >= fallbackMinViews }
+    }
+
     /**
      * Strict round-robin diversity ranker:
+     * - Filters spam/low-view uploads first so Home stays crisp & high quality.
      * - Interleaves tracks across distinct genre buckets so every viewport has multi-genre variety.
      * - Caps tracks per normalized artist ([maxPerArtist]) and forbids back-to-back same artist.
      * - Deduplicates near-identical song titles (e.g., Official MV vs Lyrics vs Remix).
@@ -280,7 +354,13 @@ object SeasonalTrendEngine {
     ): List<Track> {
         if (buckets.isEmpty()) return emptyList()
         val queues = buckets.map { (label, tracks) ->
-            label to ArrayDeque(tracks)
+            val filtered = filterQualityTracks(
+                rawTracks = tracks,
+                minDesiredCount = 8,
+                strictPrimaryViews = PRIMARY_MIN_TRENDING_VIEWS,
+                fallbackMinViews = FALLBACK_MIN_TRENDING_VIEWS
+            ).sortedByDescending { popularityQualityScore(it, 0) }
+            label to ArrayDeque(filtered)
         }
         val result = ArrayList<Track>(maxTotal)
         val seenIds = HashSet<String>()
@@ -338,32 +418,31 @@ object SeasonalTrendEngine {
     }
 
     /**
-     * Ranks Hot Trend tracks by real parsed stream count while preserving artist variety and
-     * dropping duplicate uploads of the same hit song.
+     * Strict Hot Trend ranker:
+     * 1. Strips non-music/spam/shorts/teaser titles and tracks with low view counts
+     *    (>= 50,000 views primary threshold, graceful fallback to >= 10,000 if fewer than 10 qualify).
+     * 2. Ranks #1, #2, #3 by real popularity/view count + official channel authority + chart relevance.
+     * 3. Deduplicates identical/near-identical titles and caps repeated artists.
      */
     fun rankHotTrendTracks(
         rawTracks: List<Track>,
         eventBadge: String,
         maxTotal: Int = 18
     ): List<Track> {
-        val deduped = ArrayList<Track>()
+        val qualityPool = filterQualityTracks(
+            rawTracks = rawTracks,
+            minDesiredCount = 10,
+            strictPrimaryViews = PRIMARY_MIN_TRENDING_VIEWS,
+            fallbackMinViews = FALLBACK_MIN_TRENDING_VIEWS
+        )
+
+        val deduped = ArrayList<Track>(maxTotal)
         val seenIds = HashSet<String>()
         val seenTitleKeys = HashSet<String>()
         val artistCounts = HashMap<String, Int>()
 
-        // Preserve strong stream leaders while keeping original relevance order for ties
-        val scored = rawTracks.mapIndexed { index, track ->
-            val streamScore = when {
-                track.streamCount >= 500_000_000L -> 120.0
-                track.streamCount >= 100_000_000L -> 100.0
-                track.streamCount >= 20_000_000L -> 84.0
-                track.streamCount >= 5_000_000L -> 68.0
-                track.streamCount >= 1_000_000L -> 52.0
-                track.streamCount >= 100_000L -> 35.0
-                else -> 18.0
-            }
-            val positionBonus = (30 - index.coerceAtMost(30)) * 1.15
-            Pair(track, streamScore + positionBonus)
+        val scored = qualityPool.mapIndexed { index, track ->
+            Pair(track, popularityQualityScore(track, index))
         }.sortedByDescending { it.second }
 
         for ((track, _) in scored) {
@@ -378,6 +457,28 @@ object SeasonalTrendEngine {
             deduped.add(track.copy(vibeBadge = eventBadge))
         }
         return deduped
+    }
+
+    private fun popularityQualityScore(track: Track, originalIndex: Int): Double {
+        // Log-scaled popularity so 100M+ hits decisively outrank 50K tracks while keeping smooth tiers
+        val streamScore = if (track.streamCount >= FALLBACK_MIN_TRENDING_VIEWS) {
+            ln(track.streamCount.toDouble() + 1.0) * 14.0
+        } else if (track.isOfficialChannel && track.streamCount == 0L) {
+            // Official YouTube Music Chart / Topic entries where API omits raw view count
+            185.0
+        } else {
+            40.0
+        }
+
+        val authorityBonus = when {
+            track.isOfficialChannel -> 36.0
+            OFFICIAL_CHANNEL_HINT_REGEX.containsMatchIn(track.artist) -> 18.0
+            else -> 0.0
+        }
+
+        val sourceBonus = if (track.sourceType == TrackSource.PIPED) 12.0 else 0.0
+        val relevanceBonus = (28 - originalIndex.coerceAtMost(28)) * 1.1
+        return streamScore + authorityBonus + sourceBonus + relevanceBonus
     }
 
     private fun buildChristmasEvent(

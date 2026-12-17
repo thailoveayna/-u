@@ -355,31 +355,62 @@ class YouTubeMusicService(
         val custom = customInstanceUrl.trim().trimEnd('/')
         val hasCustomInstance = custom.startsWith("http://") || custom.startsWith("https://")
         val isoRegion = if (region.code == "GLOBAL") "US" else region.code
+        val langCode = region.languageCode
 
         val (combinedRaw, activeLabel) = coroutineScope {
+            // Prioritize official YouTube Music Charts for Top Streams (and regional hit validation)
+            val chartsJob = async {
+                if (!hasCustomInstance && event.type == SeasonalEventType.TOP_STREAMS) {
+                    withTimeoutOrNull(3_200L) {
+                        runCatching { fetchYouTubeMusicCharts(isoRegion, langCode) }
+                            .onFailure { Log.w(TAG, "YT Music Charts browse failed ($isoRegion): ${it.message}") }
+                            .getOrDefault(emptyList())
+                    } ?: emptyList()
+                } else {
+                    emptyList()
+                }
+            }
+
+            // Query official YouTube Music + verified high-view standard videos in parallel
             val ytJobs = event.ytQueries.mapIndexed { idx, q ->
                 async {
                     fetchYouTubeTracksFast(
                         query = q,
                         isoRegion = isoRegion,
                         isTrending = idx == 0 && event.type == SeasonalEventType.TOP_STREAMS,
-                        hasCustomInstance = hasCustomInstance
+                        hasCustomInstance = hasCustomInstance,
+                        hlCode = langCode
                     )
                 }
             }
-            val scJob = async {
-                withTimeoutOrNull(SOUNDCLOUD_DISCOVERY_BUDGET_MS) {
-                    runCatching { searchSoundCloudWithNewPipe(event.scQuery) }
-                        .getOrDefault(emptyList())
-                } ?: emptyList()
+
+            // Fetch standard YouTube search sorted by view count / official MVs for seasonal hits
+            val highViewStdJob = async {
+                if (!hasCustomInstance && event.ytQueries.isNotEmpty()) {
+                    withTimeoutOrNull(3_200L) {
+                        runCatching {
+                            searchInnerTubeStandard(
+                                query = event.ytQueries.first(),
+                                glCode = isoRegion,
+                                hlCode = langCode,
+                                sortByViews = true
+                            )
+                        }.getOrDefault(emptyList())
+                    } ?: emptyList()
+                } else {
+                    emptyList()
+                }
             }
 
+            val chartTracks = chartsJob.await()
             val ytResults = ytJobs.awaitAll()
-            val scTracks = scJob.await()
-            val allYt = ytResults.flatMap { it.first }
-            val sourceLabel = ytResults.firstNotNullOfOrNull { it.second }
-                ?: if (scTracks.isNotEmpty()) ENGINE_SOUNDCLOUD else null
-            Pair(interleaveTracks(allYt, scTracks), sourceLabel)
+            val highViewTracks = highViewStdJob.await()
+            val allYt = (chartTracks + ytResults.flatMap { it.first } + highViewTracks).distinctBy { it.id }
+            val sourceLabel = when {
+                chartTracks.isNotEmpty() -> "YouTube Music Charts"
+                else -> ytResults.firstNotNullOfOrNull { it.second }
+            }
+            Pair(allYt, sourceLabel)
         }
 
         val ranked = SeasonalTrendEngine.rankHotTrendTracks(
@@ -550,6 +581,18 @@ class YouTubeMusicService(
                 } ?: emptyList()
             }
 
+            // Official YouTube Music Charts seed for MoodCategory.ALL so regional charts anchor the Home feed
+            val chartsDeferred = async {
+                if (!hasCustomInstance && mood == MoodCategory.ALL && diversitySeed == 0) {
+                    withTimeoutOrNull(3_200L) {
+                        runCatching { fetchYouTubeMusicCharts(isoRegion, region.languageCode) }
+                            .getOrDefault(emptyList())
+                    } ?: emptyList()
+                } else {
+                    emptyList()
+                }
+            }
+
             // Launch 4 distinct genre/culture discovery buckets in parallel for true variety
             val bucketDeferreds = buckets.mapIndexed { idx, bucket ->
                 async {
@@ -558,10 +601,17 @@ class YouTubeMusicService(
                             query = bucket.ytQuery,
                             isoRegion = isoRegion,
                             isTrending = idx == 0 && mood == MoodCategory.ALL && diversitySeed == 0,
-                            hasCustomInstance = hasCustomInstance
+                            hasCustomInstance = hasCustomInstance,
+                            hlCode = region.languageCode
                         )
                     } ?: Pair(emptyList(), null)
-                    Triple(bucket.vibeLabel, tracks, source)
+                    if (idx == 0 && mood == MoodCategory.ALL && diversitySeed == 0) {
+                        val chartHits = chartsDeferred.await()
+                        val merged = (chartHits + tracks).distinctBy { it.id }
+                        Triple(bucket.vibeLabel, merged, if (chartHits.isNotEmpty()) "YouTube Music Charts" else source)
+                    } else {
+                        Triple(bucket.vibeLabel, tracks, source)
+                    }
                 }
             }
 
@@ -1077,8 +1127,132 @@ class YouTubeMusicService(
     }
 
     // -------------------------------------------------------------------------
-    // Engine 0: Direct InnerTube Music & Standard Search (~250ms JSON API)
+    // Engine 0: Official YouTube Music Charts + InnerTube Search (~250ms JSON API)
     // -------------------------------------------------------------------------
+
+    /**
+     * Fetches official regional Top Songs & Top Music Videos directly from YouTube Music's
+     * `FEmusic_charts` browse endpoint for the selected ISO region (e.g. VN, US, KR, JP).
+     */
+    private fun fetchYouTubeMusicCharts(
+        glCode: String,
+        hlCode: String = activeRegion.languageCode
+    ): List<Track> {
+        val clientJson = JSONObject().apply {
+            put("clientName", "WEB_REMIX")
+            put("clientVersion", "1.20241127.01.00")
+            put("hl", hlCode)
+            put("gl", glCode)
+        }
+        val payload = JSONObject().apply {
+            put("browseId", "FEmusic_charts")
+            put("context", JSONObject().put("client", clientJson))
+        }
+
+        val request = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20241127.01.00")
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            val body = response.body?.string() ?: return emptyList()
+            val root = JSONObject(body)
+            val tracks = mutableListOf<Track>()
+            collectMusicResponsiveItems(root, tracks, markOfficialChart = true)
+            collectMusicTwoRowItems(root, tracks, markOfficialChart = true)
+            return tracks.distinctBy { it.id }.take(28)
+        }
+    }
+
+    private fun collectMusicTwoRowItems(
+        node: Any?,
+        out: MutableList<Track>,
+        markOfficialChart: Boolean = false
+    ) {
+        if (node == null || out.size >= 36) return
+        when (node) {
+            is JSONObject -> {
+                val renderer = node.optJSONObject("musicTwoRowItemRenderer")
+                if (renderer != null) {
+                    parseMusicTwoRowItem(renderer, markOfficialChart)?.let { out.add(it) }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectMusicTwoRowItems(node.opt(keys.next()), out, markOfficialChart)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectMusicTwoRowItems(node.opt(i), out, markOfficialChart)
+                }
+            }
+        }
+    }
+
+    private fun parseMusicTwoRowItem(renderer: JSONObject, markOfficialChart: Boolean): Track? {
+        val watchEndpoint = renderer.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")
+            ?: renderer.optJSONObject("thumbnailOverlay")
+                ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                ?.optJSONObject("content")
+                ?.optJSONObject("musicPlayButtonRenderer")
+                ?.optJSONObject("playNavigationEndpoint")
+                ?.optJSONObject("watchEndpoint")
+            ?: return null
+        val videoId = watchEndpoint.optString("videoId", "").trim()
+        if (videoId.length != 11) return null
+
+        val title = renderer.optJSONObject("title")?.optJSONArray("runs")
+            ?.let { runs -> (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text", "").orEmpty() } }
+            ?.trim()
+            .orEmpty()
+        if (title.isBlank()) return null
+
+        var artist = ""
+        var streamCount = 0L
+        val subRuns = renderer.optJSONObject("subtitle")?.optJSONArray("runs")
+        if (subRuns != null) {
+            for (i in 0 until subRuns.length()) {
+                val text = subRuns.optJSONObject(i)?.optString("text", "")?.trim().orEmpty()
+                if (text.isBlank() || text == "•" || text == "&" || text == ",") continue
+                if (isViewOrPlayCountToken(text)) {
+                    val parsed = parseStreamCount(text)
+                    if (parsed > streamCount) streamCount = parsed
+                } else if (artist.isBlank() && !text.equals("Song", true) && !text.equals("Video", true)) {
+                    artist = text
+                }
+            }
+        }
+
+        val thumbs = renderer.optJSONObject("thumbnailRenderer")
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+        val rawThumb = if (thumbs != null && thumbs.length() > 0) {
+            thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "").orEmpty()
+        } else ""
+
+        return Track(
+            id = videoId,
+            title = title,
+            artist = artist.replace(" - Topic", "").trim().ifBlank { "Official Chart Artist" },
+            thumbnailUrl = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                rawUrl = rawThumb,
+                videoId = videoId,
+                preferHeroResolution = true
+            ),
+            sourceType = TrackSource.PIPED,
+            streamCount = streamCount,
+            isOfficialChannel = markOfficialChart || isOfficialArtistName(artist)
+        )
+    }
 
     private fun searchInnerTubeMusic(
         query: String,
@@ -1113,40 +1287,48 @@ class YouTubeMusicService(
             val body = response.body?.string() ?: return emptyList()
             val root = JSONObject(body)
             val tracks = mutableListOf<Track>()
-            collectMusicResponsiveItems(root, tracks)
+            collectMusicResponsiveItems(root, tracks, markOfficialChart = false)
             return tracks.distinctBy { it.id }.take(24)
         }
     }
 
-    private fun collectMusicResponsiveItems(node: Any?, out: MutableList<Track>) {
-        if (node == null || out.size >= 30) return
+    private fun collectMusicResponsiveItems(
+        node: Any?,
+        out: MutableList<Track>,
+        markOfficialChart: Boolean = false
+    ) {
+        if (node == null || out.size >= 36) return
         when (node) {
             is JSONObject -> {
                 val renderer = node.optJSONObject("musicResponsiveListItemRenderer")
                 if (renderer != null) {
-                    parseMusicResponsiveListItem(renderer)?.let { out.add(it) }
+                    parseMusicResponsiveListItem(renderer, markOfficialChart)?.let { out.add(it) }
                     return
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    collectMusicResponsiveItems(node.opt(key), out)
+                    collectMusicResponsiveItems(node.opt(key), out, markOfficialChart)
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    collectMusicResponsiveItems(node.opt(i), out)
+                    collectMusicResponsiveItems(node.opt(i), out, markOfficialChart)
                 }
             }
         }
     }
 
-    private fun parseMusicResponsiveListItem(renderer: JSONObject): Track? {
+    private fun parseMusicResponsiveListItem(
+        renderer: JSONObject,
+        markOfficialChart: Boolean = false
+    ): Track? {
         var videoId = renderer.optJSONObject("playlistItemData")?.optString("videoId", "").orEmpty()
         val flexColumns = renderer.optJSONArray("flexColumns") ?: return null
 
         var title = ""
         val subtitleTokens = mutableListOf<String>()
+        var hasOfficialArtistNav = false
 
         for (i in 0 until flexColumns.length()) {
             val col = flexColumns.optJSONObject(i)
@@ -1169,7 +1351,17 @@ class YouTubeMusicService(
                 title = sb.toString().trim()
             } else {
                 for (r in 0 until col.length()) {
-                    val text = col.optJSONObject(r)?.optString("text", "")?.trim().orEmpty()
+                    val run = col.optJSONObject(r) ?: continue
+                    val pageType = run.optJSONObject("navigationEndpoint")
+                        ?.optJSONObject("browseEndpoint")
+                        ?.optJSONObject("browseEndpointContextSupportedConfigs")
+                        ?.optJSONObject("browseEndpointContextMusicConfig")
+                        ?.optString("pageType", "")
+                        .orEmpty()
+                    if (pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_ALBUM") {
+                        hasOfficialArtistNav = true
+                    }
+                    val text = run.optString("text", "").trim()
                     if (text.isNotBlank() && text != "•" && text != "&" && text != ",") {
                         subtitleTokens.add(text)
                     }
@@ -1182,19 +1374,17 @@ class YouTubeMusicService(
         var durationSec = 0
         var artist = ""
         var streamCount = 0L
+        var isExplicitMusicSong = false
         for (token in subtitleTokens) {
             val parsedDur = parseDurationSeconds(token)
             if (parsedDur > 0) {
                 durationSec = parsedDur
-            } else if (
-                token.contains("plays", ignoreCase = true) ||
-                token.contains("views", ignoreCase = true) ||
-                token.contains("lượt", ignoreCase = true)
-            ) {
+            } else if (isViewOrPlayCountToken(token)) {
                 val parsedCount = parseStreamCount(token)
                 if (parsedCount > streamCount) streamCount = parsedCount
+            } else if (token.equals("Song", ignoreCase = true) || token.equals("Bài hát", ignoreCase = true)) {
+                isExplicitMusicSong = true
             } else if (artist.isBlank() &&
-                !token.equals("Song", ignoreCase = true) &&
                 !token.equals("Video", ignoreCase = true)
             ) {
                 artist = token
@@ -1215,6 +1405,8 @@ class YouTubeMusicService(
             preferHeroResolution = true
         )
 
+        val isOfficial = markOfficialChart || hasOfficialArtistNav || isExplicitMusicSong || isOfficialArtistName(artist)
+
         return Track(
             id = videoId,
             title = title,
@@ -1222,14 +1414,16 @@ class YouTubeMusicService(
             thumbnailUrl = thumbUrl,
             durationSec = durationSec,
             sourceType = TrackSource.PIPED,
-            streamCount = streamCount
+            streamCount = streamCount,
+            isOfficialChannel = isOfficial
         )
     }
 
     private fun searchInnerTubeStandard(
         query: String,
         glCode: String,
-        hlCode: String = activeRegion.languageCode
+        hlCode: String = activeRegion.languageCode,
+        sortByViews: Boolean = false
     ): List<Track> {
         val clientJson = JSONObject().apply {
             put("clientName", "WEB")
@@ -1239,6 +1433,10 @@ class YouTubeMusicService(
         }
         val payload = JSONObject().apply {
             put("query", query)
+            if (sortByViews) {
+                // YouTube InnerTube "Sort by view count" protobuf param (CAMSAhAB = Videos sorted by view count)
+                put("params", "CAMSAhAB")
+            }
             put("context", JSONObject().put("client", clientJson))
         }
 
@@ -1275,13 +1473,17 @@ class YouTubeMusicService(
                         ?.optString("text", "")
                         ?.trim()
                         .orEmpty()
-                    val artist = videoRenderer.optJSONObject("ownerText")
+                    val rawOwner = videoRenderer.optJSONObject("ownerText")
                         ?.optJSONArray("runs")
                         ?.optJSONObject(0)
                         ?.optString("text", "")
-                        ?.replace(" - Topic", "")
                         ?.trim()
                         .orEmpty()
+                    val hasVerifiedBadge = hasVerifiedOwnerBadge(videoRenderer.optJSONArray("ownerBadges"))
+                    val isOfficial = hasVerifiedBadge || isOfficialArtistName(rawOwner)
+                    val artist = rawOwner
+                        .replace(" - Topic", "")
+                        .trim()
                         .ifBlank { "Unknown Artist" }
                     val lengthText = videoRenderer.optJSONObject("lengthText")?.optString("simpleText", "").orEmpty()
                     val durationSec = parseDurationSeconds(lengthText)
@@ -1305,7 +1507,8 @@ class YouTubeMusicService(
                                 ),
                                 durationSec = durationSec,
                                 sourceType = TrackSource.PIPED,
-                                streamCount = streamCount
+                                streamCount = streamCount,
+                                isOfficialChannel = isOfficial
                             )
                         )
                     }
@@ -1324,10 +1527,81 @@ class YouTubeMusicService(
         }
     }
 
+    private fun hasVerifiedOwnerBadge(badges: JSONArray?): Boolean {
+        if (badges == null) return false
+        for (i in 0 until badges.length()) {
+            val style = badges.optJSONObject(i)
+                ?.optJSONObject("metadataBadgeRenderer")
+                ?.optString("style", "")
+                .orEmpty()
+            if (style.contains("VERIFIED", ignoreCase = true) ||
+                style.contains("ARTIST", ignoreCase = true)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isOfficialArtistName(rawChannel: String): Boolean {
+        if (rawChannel.isBlank()) return false
+        return rawChannel.endsWith("- Topic", ignoreCase = true) ||
+            rawChannel.contains("VEVO", ignoreCase = true) ||
+            rawChannel.contains("Official", ignoreCase = true) ||
+            rawChannel.contains("Records", ignoreCase = true) ||
+            rawChannel.contains("Entertainment", ignoreCase = true)
+    }
+
+    private fun isViewOrPlayCountToken(token: String): Boolean {
+        return token.contains("plays", ignoreCase = true) ||
+            token.contains("views", ignoreCase = true) ||
+            token.contains("lượt", ignoreCase = true) ||
+            token.contains("xem", ignoreCase = true) ||
+            token.contains("nghe", ignoreCase = true) ||
+            token.contains("조회", ignoreCase = true) ||
+            token.contains("回視聴", ignoreCase = true) ||
+            token.contains("ditonton", ignoreCase = true)
+    }
+
     private fun parseStreamCount(raw: String): Long {
         val text = raw.trim().uppercase()
         if (text.isEmpty()) return 0L
-        val compactMatch = Regex("""(\d+(?:[.,]\d+)?)\s*([KMB])""").find(text)
+
+        // Vietnamese localized compact suffixes: "12,5 TR lượt xem" (Triệu), "540 N lượt xem" (Nghìn), "1,2 T lượt xem" (Tỷ)
+        val vnMatch = Regex("""(\d+(?:[.,]\d+)?)\s*(TỶ|TY|TR|TRIỆU|TRIEU|NGHÌN|NGHIN|NGÀN|NGAN|N|T)\b""").find(text)
+        if (vnMatch != null) {
+            val num = vnMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return 0L
+            val mult = when (vnMatch.groupValues[2]) {
+                "TỶ", "TY", "T" -> 1_000_000_000.0
+                "TR", "TRIỆU", "TRIEU" -> 1_000_000.0
+                "NGHÌN", "NGHIN", "NGÀN", "NGAN", "N" -> 1_000.0
+                else -> 1.0
+            }
+            return (num * mult).toLong().coerceAtLeast(0L)
+        }
+
+        // Indonesian compact suffixes: "12 jt" (juta = 1M), "540 rb" (ribu = 1K)
+        val idMatch = Regex("""(\d+(?:[.,]\d+)?)\s*(M|JT|RB)\b""").find(text)
+        if (idMatch != null && (idMatch.groupValues[2] == "JT" || idMatch.groupValues[2] == "RB")) {
+            val num = idMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return 0L
+            val mult = if (idMatch.groupValues[2] == "JT") 1_000_000.0 else 1_000.0
+            return (num * mult).toLong().coerceAtLeast(0L)
+        }
+
+        // Korean / Japanese suffixes: 억 (100M), 만 / 万 (10K)
+        val cjkMatch = Regex("""(\d+(?:[.,]\d+)?)\s*(억|만|万|億)""").find(text)
+        if (cjkMatch != null) {
+            val num = cjkMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return 0L
+            val mult = when (cjkMatch.groupValues[2]) {
+                "억", "億" -> 100_000_000.0
+                "만", "万" -> 10_000.0
+                else -> 1.0
+            }
+            return (num * mult).toLong().coerceAtLeast(0L)
+        }
+
+        // English / International compact suffixes: K, M, B
+        val compactMatch = Regex("""(\d+(?:[.,]\d+)?)\s*([KMB])\b""").find(text)
         if (compactMatch != null) {
             val num = compactMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return 0L
             val mult = when (compactMatch.groupValues[2]) {
@@ -1338,6 +1612,7 @@ class YouTubeMusicService(
             }
             return (num * mult).toLong().coerceAtLeast(0L)
         }
+
         val digitsOnly = text.replace(Regex("[^0-9]"), "")
         return digitsOnly.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
     }

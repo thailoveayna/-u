@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.model.LyricsLine
@@ -17,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class LyricsService(
+    private val appContext: Context? = null,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
@@ -41,6 +43,13 @@ class LyricsService(
         if (!forceRefresh) {
             lyricsCache[track.id]?.let { cached ->
                 if (cached !is LyricsState.Unavailable) return@withContext cached
+            }
+            // Instant 0ms offline lyrics hit for downloaded tracks (works with zero internet!)
+            appContext?.let { ctx ->
+                OfflineDownloadManager.getOfflineLyricsState(ctx, track.id)?.let { offlineLyrics ->
+                    lyricsCache[track.id] = offlineLyrics
+                    return@withContext offlineLyrics
+                }
             }
         }
 

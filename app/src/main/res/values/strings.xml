@@ -98,4 +98,23 @@
     <string name="listening_history_plays">%1$d lần nghe</string>
     <string name="search_region_priority_badge">Ưu tiên %1$s</string>
     <string name="search_region_priority_cd">Đổi khu vực ưu tiên tìm kiếm</string>
+    <string name="offline_downloads_title">Offline / Downloaded</string>
+    <string name="offline_downloads_empty">Tap the download icon on any song to listen without internet.</string>
+    <string name="offline_downloads_subtitle">%1$d songs • %2$s stored offline</string>
+    <string name="offline_download_action">Download for Offline</string>
+    <string name="offline_download_retry">Retry Offline Download</string>
+    <string name="offline_download_remove">Remove Offline Download</string>
+    <string name="offline_downloaded_cd">Downloaded offline — tap to remove</string>
+    <string name="offline_downloading_cd">Downloading offline</string>
+    <string name="offline_storage_section">Offline Storage</string>
+    <string name="offline_storage_summary">%1$d tracks • %2$s cached locally</string>
+    <string name="offline_storage_clear">Clear Downloads</string>
+    <string name="offline_storage_clear_confirm">Confirm Clear All</string>
+    <string name="backup_section_title">Local Library Backup (JSON)</string>
+    <string name="backup_section_subtitle">Export or restore your liked songs, playlists, history, and preferences.</string>
+    <string name="backup_export_json">Export Library (JSON)</string>
+    <string name="backup_import_json">Import Library (JSON)</string>
+    <string name="backup_import_modal_title">Restore Library Backup</string>
+    <string name="backup_import_merge">Merge (Recommended)</string>
+    <string name="backup_import_replace">Replace Existing</string>
 </resources>
