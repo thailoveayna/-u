@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,23 +27,34 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.SeasonalTrendEngine
 import com.example.model.SearchHistoryEntry
 import com.example.model.Track
 import com.example.ui.components.GlassShimmerRow
@@ -48,6 +62,7 @@ import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.appleSlidePopIn
 import com.example.ui.components.tactilePressScale
+import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.GlassBorderBright
 import com.example.ui.theme.GlassBorderSubtle
 import com.example.ui.theme.GlassFillLight
@@ -66,6 +81,7 @@ fun SearchScreen(
     accentColor: Color,
     bottomContentPadding: Dp,
     onQueryChange: (String) -> Unit,
+    onApplySuggestion: (String) -> Unit,
     onSubmitSearch: (String?) -> Unit,
     onDeleteHistory: (String) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
@@ -75,6 +91,8 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
+    val seasonalSuggestions = remember { SeasonalTrendEngine.seasonalSearchQuickTerms() }
+    val historyTermsSet = remember(history) { history.map { it.query.lowercase() }.toSet() }
 
     Column(
         modifier = modifier
@@ -89,7 +107,7 @@ fun SearchScreen(
         )
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Frosted Glass Search Bar
+        // Frosted Glass Live Predictive Search Bar
         GlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -141,6 +159,15 @@ fun SearchScreen(
                             .testTag("search_input")
                     )
                 }
+                if (searchState.isPredicting && searchState.query.isNotBlank() && !searchState.hasSearched) {
+                    CircularProgressIndicator(
+                        color = AuraCyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(16.dp)
+                    )
+                }
                 if (searchState.query.isNotEmpty()) {
                     IconButton(
                         onClick = { onQueryChange("") },
@@ -174,7 +201,7 @@ fun SearchScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -182,7 +209,8 @@ fun SearchScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (!searchState.hasSearched && searchState.query.isBlank()) {
-                item {
+                // Idle State: Recent Searches & Seasonal Quick Terms
+                item(key = "recent_searches_header") {
                     Text(
                         text = stringResource(R.string.recent_searches),
                         style = MaterialTheme.typography.titleLarge,
@@ -190,7 +218,7 @@ fun SearchScreen(
                     )
                 }
                 if (history.isEmpty()) {
-                    item {
+                    item(key = "empty_history_card") {
                         GlassSurface(
                             shape = RoundedCornerShape(20.dp),
                             contentPadding = PaddingValues(20.dp),
@@ -208,7 +236,7 @@ fun SearchScreen(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Search YouTube Music ad-free via Piped & Invidious. Your searches sync automatically.",
+                                    text = "Gõ tên bài hát, ca sĩ hoặc thể loại để nhận tiên đoán tức thì và phát nhạc ngay.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = InkSecondary
                                 )
@@ -216,7 +244,7 @@ fun SearchScreen(
                         }
                     }
                 } else {
-                    item {
+                    item(key = "history_chips") {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -227,11 +255,13 @@ fun SearchScreen(
                                     shape = RoundedCornerShape(50),
                                     containerColor = GlassFillLight,
                                     borderColor = GlassBorderSubtle,
-                                    contentPadding = PaddingValues(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                                    modifier = Modifier.clickable {
-                                        keyboardController?.hide()
-                                        onSubmitSearch(entry.query)
-                                    }
+                                    contentPadding = PaddingValues(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clickable {
+                                            keyboardController?.hide()
+                                            onSubmitSearch(entry.query)
+                                        }
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
@@ -248,13 +278,13 @@ fun SearchScreen(
                                         )
                                         IconButton(
                                             onClick = { onDeleteHistory(entry.id) },
-                                            modifier = Modifier.size(32.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Close,
                                                 contentDescription = "Delete search ${entry.query}",
                                                 tint = InkMuted,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(16.dp)
                                             )
                                         }
                                     }
@@ -264,27 +294,27 @@ fun SearchScreen(
                     }
                 }
 
-                // Quick Suggested Queries
-                item {
-                    Spacer(modifier = Modifier.height(8.dp))
+                // Seasonal & Trending Quick Suggestions
+                item(key = "seasonal_quick_terms") {
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Try Searching",
+                        text = stringResource(R.string.search_seasonal_suggestions),
                         style = MaterialTheme.typography.titleMedium,
                         color = InkSecondary
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    val suggestions = listOf("Lo-fi chill", "Synthwave", "Acoustic indie", "Deep focus", "Night drive")
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        suggestions.forEachIndexed { idx, term ->
+                        seasonalSuggestions.forEachIndexed { idx, term ->
                             GlassSurface(
                                 shape = RoundedCornerShape(50),
                                 containerColor = accentColor.copy(alpha = 0.16f),
                                 borderColor = accentColor.copy(alpha = 0.40f),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                contentPadding = PaddingValues(horizontal = 15.dp, vertical = 12.dp),
                                 modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .appleSlidePopIn(index = idx, key = "suggest_$term")
                                     .tactilePressScale(pressedScale = 0.94f, enableHaptic = true) {
                                         keyboardController?.hide()
@@ -300,19 +330,134 @@ fun SearchScreen(
                         }
                     }
                 }
+            } else if (!searchState.hasSearched && searchState.query.isNotBlank()) {
+                // Live Predictive Typing Mode: Keyword Autocomplete + Instant Quick-Play Songs
+                val typed = searchState.query.trim()
+
+                if (searchState.suggestions.isNotEmpty()) {
+                    item(key = "predictions_header") {
+                        Text(
+                            text = stringResource(R.string.search_predictions_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AuraCyan,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    item(key = "predictions_card") {
+                        GlassSurface(
+                            shape = RoundedCornerShape(20.dp),
+                            containerColor = GlassFillLight,
+                            borderColor = GlassBorderSubtle,
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("search_predictions_card")
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                searchState.suggestions.forEachIndexed { idx, suggestion ->
+                                    val isFromHistory = suggestion.lowercase() in historyTermsSet
+                                    PredictiveSuggestionRow(
+                                        suggestion = suggestion,
+                                        query = typed,
+                                        isFromHistory = isFromHistory,
+                                        highlightColor = AuraCyan,
+                                        onSelectSearch = {
+                                            keyboardController?.hide()
+                                            onSubmitSearch(suggestion)
+                                        },
+                                        onFillQuery = { onApplySuggestion(suggestion) }
+                                    )
+                                    if (idx < searchState.suggestions.lastIndex) {
+                                        HorizontalDivider(
+                                            color = Color.White.copy(alpha = 0.08f),
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick full-search button for the exact typed string
+                item(key = "see_all_typed_query") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(accentColor.copy(alpha = 0.14f))
+                            .border(0.75.dp, accentColor.copy(alpha = 0.36f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                keyboardController?.hide()
+                                onSubmitSearch(typed)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("search_see_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = AuraCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.search_see_all_results, typed),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = InkPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Instant Live Track Previews (tap any song to play immediately while typing!)
+                if (searchState.instantTracks.isNotEmpty()) {
+                    item(key = "instant_tracks_header") {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.search_instant_tracks_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = InkPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    itemsIndexed(searchState.instantTracks, key = { _, it -> "instant_${it.id}" }) { _, track ->
+                        GlassTrackRow(
+                            track = track,
+                            isPlayingNow = track.id == currentTrackId,
+                            isLiked = track.id in likedTrackIds,
+                            accentColor = accentColor,
+                            onClick = {
+                                keyboardController?.hide()
+                                onPlayTrack(track, searchState.instantTracks)
+                            },
+                            onLikeClick = { onToggleLike(track) },
+                            onAddToQueue = { onAddToQueue(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) }
+                        )
+                    }
+                } else if (searchState.isPredicting && typed.length >= 2) {
+                    items(3) {
+                        GlassShimmerRow()
+                    }
+                }
             } else if (searchState.isSearching) {
                 items(5) {
                     GlassShimmerRow()
                 }
             } else if (searchState.results.isEmpty()) {
-                item {
+                item(key = "search_empty_results") {
                     GlassSurface(
                         shape = RoundedCornerShape(22.dp),
                         contentPadding = PaddingValues(24.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "No matching tracks found for \"${searchState.query}\". Try another artist or song title.",
+                            text = "Không tìm thấy bài hát phù hợp cho \"${searchState.query}\". Thử từ khóa khác nhé.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = InkSecondary
                         )
@@ -329,12 +474,77 @@ fun SearchScreen(
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
-                        modifier = Modifier
-                            .animateItem()
-                            .appleSlidePopIn(index = idx, key = "sr_${searchState.query}_${track.id}")
+                        modifier = Modifier.appleSlidePopIn(
+                            index = idx,
+                            key = "sr_${searchState.query}_${track.id}"
+                        )
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PredictiveSuggestionRow(
+    suggestion: String,
+    query: String,
+    isFromHistory: Boolean,
+    highlightColor: Color,
+    onSelectSearch: () -> Unit,
+    onFillQuery: () -> Unit
+) {
+    val annotated = remember(suggestion, query, highlightColor) {
+        val idx = suggestion.indexOf(query, ignoreCase = true)
+        buildAnnotatedString {
+            if (idx >= 0 && query.isNotEmpty()) {
+                append(suggestion.substring(0, idx))
+                withStyle(SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold)) {
+                    append(suggestion.substring(idx, idx + query.length))
+                }
+                append(suggestion.substring(idx + query.length))
+            } else {
+                append(suggestion)
+            }
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(onClick = onSelectSearch)
+            .padding(start = 14.dp, end = 4.dp)
+            .testTag("search_prediction_row_${suggestion.hashCode()}")
+    ) {
+        Icon(
+            imageVector = if (isFromHistory) Icons.Default.History else Icons.Default.Search,
+            contentDescription = null,
+            tint = if (isFromHistory) InkMuted else highlightColor.copy(alpha = 0.85f),
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = annotated,
+            style = MaterialTheme.typography.bodyLarge,
+            color = InkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(
+            onClick = onFillQuery,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("fill_prediction_${suggestion.hashCode()}")
+        ) {
+            Icon(
+                imageVector = Icons.Default.NorthWest,
+                contentDescription = stringResource(R.string.search_fill_prediction_cd),
+                tint = InkMuted,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

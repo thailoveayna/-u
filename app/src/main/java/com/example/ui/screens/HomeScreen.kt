@@ -48,12 +48,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MusicRegion
+import com.example.data.SeasonalEventInfo
 import com.example.model.MoodCategory
 import com.example.model.Track
 import com.example.model.formatDuration
 import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
+import com.example.ui.components.SeasonalHotTrendSection
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
 import com.example.ui.components.appleSlidePopIn
@@ -273,10 +275,13 @@ fun HomeScreen(
     activeRegion: MusicRegion,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
+    isChristmasDecorEnabled: Boolean,
     accentColor: Color,
     topContentPadding: Dp,
     bottomContentPadding: Dp,
     onRefresh: () -> Unit,
+    onSelectSeasonalEvent: (SeasonalEventInfo) -> Unit,
+    onToggleChristmasDecor: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
@@ -288,8 +293,26 @@ fun HomeScreen(
         contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
+        // Seasonal Hot Trend (Christmas Countdown, Upcoming Tết, Top Streams)
+        if (homeState.seasonalEvents.isNotEmpty()) {
+            item(key = "seasonal_hot_trend_section") {
+                SeasonalHotTrendSection(
+                    events = homeState.seasonalEvents,
+                    selectedEvent = homeState.selectedSeasonalEvent,
+                    tracks = homeState.hotTrendTracks,
+                    isLoading = homeState.isLoadingHotTrend,
+                    isChristmasDecorEnabled = isChristmasDecorEnabled,
+                    currentTrackId = currentTrackId,
+                    accentColor = accentColor,
+                    onSelectEvent = onSelectSeasonalEvent,
+                    onToggleChristmasDecor = onToggleChristmasDecor,
+                    onPlayTrack = onPlayTrack
+                )
+            }
+        }
+
         // Quick Picks 2-Column Crisp Dark Grid
-        item {
+        item(key = "quick_picks_section") {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -390,15 +413,38 @@ fun HomeScreen(
             }
         }
 
-        // Full Feed Track List
-        item {
-            Text(
-                text = if (homeState.selectedMood == MoodCategory.ALL) "Up Next Discovery" else "${homeState.selectedMood.label} Mix",
-                style = MaterialTheme.typography.titleLarge,
-                color = InkPrimary,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
+        // Diverse Multi-Genre Feed Track List
+        item(key = "diverse_mix_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (homeState.selectedMood == MoodCategory.ALL) {
+                        stringResource(R.string.diverse_mix_title)
+                    } else {
+                        "${homeState.selectedMood.label} Mix"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    color = InkPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("refresh_diverse_mix_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = stringResource(R.string.diverse_mix_refresh_cd),
+                        tint = AuraCyan
+                    )
+                }
+            }
         }
 
         if (homeState.isLoading) {
@@ -418,7 +464,6 @@ fun HomeScreen(
                     onAddToPlaylist = { onAddToPlaylist(track) },
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
-                        .animateItem()
                         .appleSlidePopIn(
                             index = idx,
                             key = "feed_${homeState.selectedMood.name}_${track.id}"
@@ -496,13 +541,33 @@ private fun TrendingEditorialCard(
     ) {
         Box {
             TrackArtwork(track = track, size = 160.dp, cornerRadius = 16.dp)
-            TrackSourceBadge(
-                sourceType = track.sourceType,
-                compact = true,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-            )
+            if (track.vibeBadge.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xCC0A0F1D))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = track.vibeBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AuraCyan,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            } else {
+                TrackSourceBadge(
+                    sourceType = track.sourceType,
+                    compact = true,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                )
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

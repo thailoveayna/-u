@@ -56,10 +56,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+import com.example.data.SeasonalEventInfo
+import com.example.data.SeasonalTrendEngine
+
 data class HomeFeedState(
     val selectedMood: MoodCategory = MoodCategory.ALL,
     val quickPicks: List<Track> = DemoCatalog.tracks.take(4),
     val trendingTracks: List<Track> = DemoCatalog.tracks,
+    val seasonalEvents: List<SeasonalEventInfo> = emptyList(),
+    val selectedSeasonalEvent: SeasonalEventInfo? = null,
+    val hotTrendTracks: List<Track> = emptyList(),
+    val isLoadingHotTrend: Boolean = false,
     val isLoading: Boolean = false,
     val activeInstance: String? = null,
     val isFallbackMode: Boolean = false
@@ -67,6 +74,9 @@ data class HomeFeedState(
 
 data class SearchUiState(
     val query: String = "",
+    val suggestions: List<String> = emptyList(),
+    val instantTracks: List<Track> = emptyList(),
+    val isPredicting: Boolean = false,
     val results: List<Track> = emptyList(),
     val isSearching: Boolean = false,
     val hasSearched: Boolean = false,
@@ -283,6 +293,7 @@ class AuraMusicViewModel(
                 _activeRegion.value = result.region
                 youtubeService.activeRegion = result.region
                 showToast(result.message)
+                syncSeasonalEventsForRegion(result.region, forceRefresh = false)
                 loadHomeFeed(_homeState.value.selectedMood, result.region)
             } finally {
                 _isDetectingRegion.value = false
@@ -297,6 +308,7 @@ class AuraMusicViewModel(
         _activeRegion.value = region
         youtubeService.activeRegion = region
         showToast("Recommendations set to ${region.flag} ${region.name}")
+        syncSeasonalEventsForRegion(region, forceRefresh = false)
         loadHomeFeed(_homeState.value.selectedMood, region)
     }
 
@@ -352,7 +364,11 @@ class AuraMusicViewModel(
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
 
     private var homeJob: Job? = null
+    private var hotTrendJob: Job? = null
     private var searchJob: Job? = null
+    private var suggestionJob: Job? = null
+    private var instantSearchJob: Job? = null
+    private var diversitySeed: Int = 0
 
     init {
         val initialVisual = appPreferences.visualEffects.value
@@ -391,6 +407,9 @@ class AuraMusicViewModel(
                 )
             }
         }
+
+        // Initialize calendar-aware Seasonal Hot Trends (Christmas / Tết / Top Streams)
+        syncSeasonalEventsForRegion(_activeRegion.value, forceRefresh = false)
 
         if (RegionDetector.hasLocationPermission(appContext) && appPreferences.selectedRegionCode.value.isBlank()) {
             detectRegionViaLocation()
@@ -554,7 +573,77 @@ class AuraMusicViewModel(
         _toastMessage.value = null
     }
 
-    // --- Home Discovery ---
+    // --- Home Discovery & Seasonal Hot Trends ---
+
+    private fun syncSeasonalEventsForRegion(region: MusicRegion, forceRefresh: Boolean) {
+        val events = SeasonalTrendEngine.activeSeasonalEvents(region)
+        val currentType = _homeState.value.selectedSeasonalEvent?.type
+        val selected = events.firstOrNull { it.type == currentType } ?: events.first()
+        _homeState.update {
+            it.copy(
+                seasonalEvents = events,
+                selectedSeasonalEvent = selected
+            )
+        }
+        loadHotTrends(selected, region, forceRefresh = forceRefresh)
+    }
+
+    fun selectSeasonalEvent(event: SeasonalEventInfo) {
+        if (_homeState.value.selectedSeasonalEvent?.type == event.type &&
+            _homeState.value.hotTrendTracks.isNotEmpty() &&
+            !_homeState.value.isLoadingHotTrend
+        ) {
+            return
+        }
+        _homeState.update { it.copy(selectedSeasonalEvent = event) }
+        loadHotTrends(event, _activeRegion.value, forceRefresh = false)
+    }
+
+    private fun loadHotTrends(
+        event: SeasonalEventInfo,
+        region: MusicRegion = _activeRegion.value,
+        forceRefresh: Boolean = false
+    ) {
+        hotTrendJob?.cancel()
+        if (!forceRefresh) {
+            val cached = youtubeService.getCachedSeasonalHotTrends(event.type, region)
+            if (cached != null && cached.tracks.isNotEmpty()) {
+                _homeState.update {
+                    it.copy(
+                        selectedSeasonalEvent = event,
+                        hotTrendTracks = cached.tracks,
+                        isLoadingHotTrend = false
+                    )
+                }
+                return
+            }
+        }
+        _homeState.update { it.copy(selectedSeasonalEvent = event, isLoadingHotTrend = true) }
+        hotTrendJob = viewModelScope.launch {
+            val result = youtubeService.fetchSeasonalHotTrends(
+                event = event,
+                region = region,
+                forceRefresh = forceRefresh
+            )
+            _homeState.update {
+                it.copy(
+                    selectedSeasonalEvent = event,
+                    hotTrendTracks = result.tracks,
+                    isLoadingHotTrend = false
+                )
+            }
+            if (!result.usedFallback && result.tracks.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    youtubeService.prefetchAudioStreams(
+                        tracks = result.tracks.take(4),
+                        quality = playerController.audioQuality,
+                        appContext = appContext,
+                        audioBytePreCacheCount = 0
+                    )
+                }
+            }
+        }
+    }
 
     fun selectMood(mood: MoodCategory) {
         if (_homeState.value.selectedMood == mood && !_homeState.value.isLoading) return
@@ -562,7 +651,11 @@ class AuraMusicViewModel(
     }
 
     fun refreshHomeFeed() {
+        diversitySeed++
         loadHomeFeed(_homeState.value.selectedMood, _activeRegion.value, forceRefresh = true)
+        _homeState.value.selectedSeasonalEvent?.let { activeEvent ->
+            loadHotTrends(activeEvent, _activeRegion.value, forceRefresh = true)
+        }
     }
 
     private fun applyHomeTracks(
@@ -620,14 +713,15 @@ class AuraMusicViewModel(
             _homeState.update { it.copy(selectedMood = mood, isLoading = true) }
         }
 
+        val currentSeed = diversitySeed
         homeJob = viewModelScope.launch {
             var prefetchedInitial = false
             val result = youtubeService.fetchHomeFeed(
                 mood = mood,
                 region = region,
                 forceRefresh = forceRefresh,
+                diversitySeed = currentSeed,
                 onPartialResult = { partial ->
-                    // Render YouTube tracks IMMEDIATELY (~250ms) without waiting for SoundCloud
                     if (partial.tracks.isNotEmpty()) {
                         applyHomeTracks(
                             mood = mood,
@@ -679,19 +773,111 @@ class AuraMusicViewModel(
         }
     }
 
-    // --- Search ---
+    // --- Live Predictive Search ---
 
     fun updateSearchQuery(query: String) {
-        _searchState.update { it.copy(query = query) }
-        if (query.isBlank()) {
-            _searchState.update { it.copy(results = emptyList(), hasSearched = false, isSearching = false) }
+        val trimmed = query.trim()
+        suggestionJob?.cancel()
+        instantSearchJob?.cancel()
+        searchJob?.cancel()
+
+        if (trimmed.isEmpty()) {
+            _searchState.update {
+                it.copy(
+                    query = query,
+                    suggestions = emptyList(),
+                    instantTracks = emptyList(),
+                    isPredicting = false,
+                    results = emptyList(),
+                    hasSearched = false,
+                    isSearching = false
+                )
+            }
+            return
         }
+
+        // Stage 0 (0ms): Local history prefix/contains matches so predictions feel instantaneous
+        val localHistoryMatches = (searchHistoryState.value as? UiState.Success)?.data
+            ?.map { it.query }
+            ?.filter { it.contains(trimmed, ignoreCase = true) && !it.equals(trimmed, ignoreCase = true) }
+            ?.take(3)
+            .orEmpty()
+
+        _searchState.update {
+            it.copy(
+                query = query,
+                suggestions = localHistoryMatches.ifEmpty { it.suggestions.filter { s -> s.contains(trimmed, ignoreCase = true) } },
+                hasSearched = false,
+                isSearching = false,
+                isPredicting = true
+            )
+        }
+
+        // Stage 1 (150ms debounce): YouTube Suggest predictive autocomplete keywords
+        suggestionJob = viewModelScope.launch {
+            delay(150L)
+            val remote = youtubeService.fetchSearchSuggestions(trimmed, _activeRegion.value)
+            if (_searchState.value.query.trim() != trimmed) return@launch
+            val merged = buildList<String> {
+                localHistoryMatches.forEach { if (none { ex -> ex.equals(it, ignoreCase = true) }) add(it) }
+                remote.forEach { if (none { ex -> ex.equals(it, ignoreCase = true) }) add(it) }
+            }.take(7)
+            _searchState.update {
+                it.copy(
+                    suggestions = merged,
+                    isPredicting = if (trimmed.length < 2) false else it.isPredicting
+                )
+            }
+        }
+
+        // Stage 2 (320ms debounce): Instant live track previews for direct tap-to-play while typing
+        if (trimmed.length >= 2) {
+            instantSearchJob = viewModelScope.launch {
+                delay(320L)
+                if (_searchState.value.query.trim() != trimmed) return@launch
+                val preview = youtubeService.searchMusic(
+                    query = trimmed,
+                    onPartialResult = { partial ->
+                        if (_searchState.value.query.trim() == trimmed && !_searchState.value.hasSearched) {
+                            _searchState.update {
+                                it.copy(
+                                    instantTracks = partial.tracks.take(6),
+                                    isPredicting = false
+                                )
+                            }
+                        }
+                    }
+                )
+                if (_searchState.value.query.trim() == trimmed && !_searchState.value.hasSearched) {
+                    _searchState.update {
+                        it.copy(
+                            instantTracks = preview.tracks.take(6),
+                            isPredicting = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun applySuggestionText(term: String) {
+        updateSearchQuery(term)
     }
 
     fun submitSearch(queryOverride: String? = null) {
         val q = (queryOverride ?: _searchState.value.query).trim()
         if (q.isEmpty()) return
-        _searchState.update { it.copy(query = q, isSearching = true, hasSearched = true) }
+        suggestionJob?.cancel()
+        instantSearchJob?.cancel()
+        _searchState.update {
+            it.copy(
+                query = q,
+                suggestions = emptyList(),
+                isPredicting = false,
+                isSearching = true,
+                hasSearched = true
+            )
+        }
         viewModelScope.launch {
             libraryRepo.recordSearchQuery(q)
         }

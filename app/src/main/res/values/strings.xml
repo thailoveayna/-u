@@ -79,4 +79,17 @@
     <string name="lyrics_expand_cd">Mở lời bài hát toàn màn hình</string>
     <string name="lyrics_back_to_current">Về dòng đang hát</string>
     <string name="lyrics_retry">Thử tải lại lời</string>
+    <string name="hot_trend_badge">HOT TREND</string>
+    <string name="hot_trend_play_all">Phát ngay</string>
+    <string name="hot_trend_streams_suffix">lượt nghe</string>
+    <string name="hot_trend_loading">Đang cập nhật Hot Trend theo mùa…</string>
+    <string name="diverse_mix_title">Gợi ý đa thể loại</string>
+    <string name="diverse_mix_refresh_cd">Đổi mới danh sách gợi ý đa dạng</string>
+    <string name="christmas_toggle_cd">Bật hoặc tắt trang trí Giáng sinh</string>
+    <string name="christmas_badge_short">Giáng Sinh</string>
+    <string name="search_predictions_title">Tiên đoán từ khóa</string>
+    <string name="search_instant_tracks_title">Bài hát khớp trực tiếp</string>
+    <string name="search_fill_prediction_cd">Điền từ khóa vào ô tìm kiếm</string>
+    <string name="search_seasonal_suggestions">Xu hướng tìm kiếm</string>
+    <string name="search_see_all_results">Xem toàn bộ kết quả cho \"%1$s\"</string>
 </resources>

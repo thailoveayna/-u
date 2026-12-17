@@ -244,6 +244,44 @@ fun Modifier.liquidBackdropGlass(
         listOf(topSpec, midSpec, lowSpec, bottomBounce)
     }
 
+    val topGlassGlossBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.09f),
+                Color.Transparent,
+                Color.Black.copy(alpha = 0.16f)
+            )
+        )
+    }
+
+    val fallbackGlossBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.07f),
+                Color.Transparent,
+                Color.Black.copy(alpha = 0.14f)
+            )
+        )
+    }
+
+    val renderCache = remember {
+        object {
+            var cachedW = -1
+            var cachedH = -1
+            var cachedDensity = -1f
+            var cachedBlurPx = -1f
+            var cachedCornerPx = -1f
+            var cachedRefractH = -1f
+            var cachedRefractAmt = -1f
+            var cachedChroma = false
+            var cachedBorderKey: List<Color>? = null
+            var outline: androidx.compose.ui.graphics.Outline? = null
+            var clipPath: Path? = null
+            var borderBrush: Brush? = null
+            var composeRenderEffect: androidx.compose.ui.graphics.RenderEffect? = null
+        }
+    }
+
     this
         .onGloballyPositioned { coordinates ->
             targetRootOffset = coordinates.positionInRoot()
@@ -251,8 +289,28 @@ fun Modifier.liquidBackdropGlass(
         .drawWithContent {
             val w = size.width.roundToInt()
             val h = size.height.roundToInt()
-            val outline = shape.createOutline(size, layoutDirection, this)
-            val clipShapePath = Path().apply { addOutline(outline) }
+
+            val sizeChanged = renderCache.cachedW != w ||
+                renderCache.cachedH != h ||
+                renderCache.cachedDensity != density ||
+                renderCache.outline == null ||
+                renderCache.clipPath == null
+
+            if (sizeChanged || renderCache.cachedBorderKey !== borderColors) {
+                val createdOutline = shape.createOutline(size, layoutDirection, this)
+                renderCache.outline = createdOutline
+                renderCache.clipPath = Path().apply { addOutline(createdOutline) }
+                renderCache.borderBrush = Brush.linearGradient(
+                    colors = borderColors,
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+                renderCache.cachedBorderKey = borderColors
+            }
+
+            val outline = renderCache.outline!!
+            val clipShapePath = renderCache.clipPath!!
+            val borderBrush = renderCache.borderBrush!!
 
             val canUseRealBackdrop = liquidEnabled &&
                 resolvedBackdrop != null &&
@@ -264,32 +322,51 @@ fun Modifier.liquidBackdropGlass(
                 val dx = targetRootOffset.x - resolvedBackdrop.sourceRootOffset.x
                 val dy = targetRootOffset.y - resolvedBackdrop.sourceRootOffset.y
                 val blurPx = blurRadius.toPx().coerceAtLeast(1f)
+                val maxRadius = min(size.width, size.height) * 0.5f
+                val radiusPx = cornerRadius.toPx().coerceIn(1f, maxRadius.coerceAtLeast(1f))
+                val refractH = refractionHeight.toPx().coerceIn(4f, maxRadius.coerceAtLeast(4f))
+                val refractAmt = refractionAmount.toPx().coerceAtLeast(0f)
 
-                val vibrancyEffect = RenderEffect.createColorFilterEffect(vibrancyFilter)
-                val blurEffect = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
-                val blurredVibrant = RenderEffect.createChainEffect(blurEffect, vibrancyEffect)
+                val effectDirty = sizeChanged ||
+                    renderCache.composeRenderEffect == null ||
+                    renderCache.cachedBlurPx != blurPx ||
+                    renderCache.cachedCornerPx != radiusPx ||
+                    renderCache.cachedRefractH != refractH ||
+                    renderCache.cachedRefractAmt != refractAmt ||
+                    renderCache.cachedChroma != chromaticAberration
 
-                val finalEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lensShader != null) {
-                    val maxRadius = min(size.width, size.height) * 0.5f
-                    val radiusPx = cornerRadius.toPx().coerceIn(1f, maxRadius)
-                    val refractH = refractionHeight.toPx().coerceIn(4f, maxRadius)
-                    val refractAmt = refractionAmount.toPx().coerceAtLeast(0f)
-                    val chromaPx = if (chromaticAberration) 2.2f * density else 0f
+                if (effectDirty) {
+                    val vibrancyEffect = RenderEffect.createColorFilterEffect(vibrancyFilter)
+                    val blurEffect = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                    val blurredVibrant = RenderEffect.createChainEffect(blurEffect, vibrancyEffect)
 
-                    lensShader.setFloatUniform("resolution", size.width, size.height)
-                    lensShader.setFloatUniform("cornerRadius", radiusPx)
-                    lensShader.setFloatUniform("refractionHeight", refractH)
-                    lensShader.setFloatUniform("refractionAmount", refractAmt)
-                    lensShader.setFloatUniform("chromaStrength", chromaPx)
+                    val finalEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lensShader != null) {
+                        val chromaPx = if (chromaticAberration) 2.2f * density else 0f
+                        lensShader.setFloatUniform("resolution", size.width, size.height)
+                        lensShader.setFloatUniform("cornerRadius", radiusPx)
+                        lensShader.setFloatUniform("refractionHeight", refractH)
+                        lensShader.setFloatUniform("refractionAmount", refractAmt)
+                        lensShader.setFloatUniform("chromaStrength", chromaPx)
 
-                    val lensEffect = RenderEffect.createRuntimeShaderEffect(lensShader, "content")
-                    RenderEffect.createChainEffect(lensEffect, blurredVibrant)
-                } else {
-                    blurredVibrant
+                        val lensEffect = RenderEffect.createRuntimeShaderEffect(lensShader, "content")
+                        RenderEffect.createChainEffect(lensEffect, blurredVibrant)
+                    } else {
+                        blurredVibrant
+                    }
+
+                    renderCache.composeRenderEffect = finalEffect.asComposeRenderEffect()
+                    renderCache.cachedW = w
+                    renderCache.cachedH = h
+                    renderCache.cachedDensity = density
+                    renderCache.cachedBlurPx = blurPx
+                    renderCache.cachedCornerPx = radiusPx
+                    renderCache.cachedRefractH = refractH
+                    renderCache.cachedRefractAmt = refractAmt
+                    renderCache.cachedChroma = chromaticAberration
+                    glassLayer.renderEffect = renderCache.composeRenderEffect
+                    glassLayer.clip = true
                 }
 
-                glassLayer.renderEffect = finalEffect.asComposeRenderEffect()
-                glassLayer.clip = true
                 glassLayer.record(size = IntSize(w, h)) {
                     translate(left = -dx, top = -dy) {
                         drawLayer(resolvedBackdrop.sourceLayer)
@@ -298,42 +375,23 @@ fun Modifier.liquidBackdropGlass(
 
                 clipPath(clipShapePath) {
                     drawLayer(glassLayer)
-                    // Balanced dark glass tint + top depth gloss for crisp legibility over bright art
                     drawRect(color = surfaceTint)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.09f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.16f)
-                            )
-                        )
-                    )
+                    drawRect(brush = topGlassGlossBrush)
                 }
             } else {
-                // Graceful crisp dark frosted fallback (API < 31 or Liquid Glass turned off)
+                renderCache.cachedW = w
+                renderCache.cachedH = h
+                renderCache.cachedDensity = density
                 clipPath(clipShapePath) {
                     drawRect(color = fallbackColor)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.07f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.14f)
-                            )
-                        )
-                    )
+                    drawRect(brush = fallbackGlossBrush)
                 }
             }
 
             // Crisp 3D directional glass rim border
             drawOutline(
                 outline = outline,
-                brush = Brush.linearGradient(
-                    colors = borderColors,
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, size.height)
-                ),
+                brush = borderBrush,
                 style = Stroke(width = 1.dp.toPx())
             )
 
@@ -351,45 +409,47 @@ private data class SnowflakeParticle(
     val swayFrequency: Float,
     val phaseOffset: Float,
     val baseAlpha: Float,
-    val isCrystalStar: Boolean
+    val isCrystalStar: Boolean,
+    val isWarmGoldSparkle: Boolean
 )
 
 /**
- * Gentle multi-depth Christmas snowfall overlay with soft bokeh glow and delicate drifting flakes.
- * Automatically pauses frame updates when toggled off in Settings.
+ * Zero-allocation multi-depth Christmas snowfall & subtle champagne-gold bokeh overlay.
+ * Engineered to stay locked at 60–120fps even during rapid LazyColumn flings.
  */
 @Composable
 fun ChristmasSnowfallOverlay(
     visible: Boolean,
     modifier: Modifier = Modifier,
-    flakeCount: Int = 52
+    flakeCount: Int = 44
 ) {
     val particles = remember(flakeCount) {
-        val rng = Random(20251225)
+        val rng = Random(20261225)
         List(flakeCount) { index ->
             val depthLayer = index % 3 // 0 = far, 1 = mid, 2 = foreground bokeh
             SnowflakeParticle(
                 xFraction = rng.nextFloat(),
                 yFraction = rng.nextFloat(),
                 radiusDp = when (depthLayer) {
-                    0 -> 1.3f + rng.nextFloat() * 1.0f
-                    1 -> 2.1f + rng.nextFloat() * 1.2f
-                    else -> 3.1f + rng.nextFloat() * 1.8f
+                    0 -> 1.25f + rng.nextFloat() * 0.9f
+                    1 -> 2.0f + rng.nextFloat() * 1.1f
+                    else -> 2.9f + rng.nextFloat() * 1.6f
                 },
                 speedPerSec = when (depthLayer) {
-                    0 -> 0.022f + rng.nextFloat() * 0.015f
-                    1 -> 0.036f + rng.nextFloat() * 0.020f
-                    else -> 0.052f + rng.nextFloat() * 0.026f
+                    0 -> 0.020f + rng.nextFloat() * 0.014f
+                    1 -> 0.034f + rng.nextFloat() * 0.018f
+                    else -> 0.048f + rng.nextFloat() * 0.024f
                 },
-                swayAmplitude = 0.012f + rng.nextFloat() * 0.022f,
-                swayFrequency = 0.6f + rng.nextFloat() * 1.1f,
+                swayAmplitude = 0.012f + rng.nextFloat() * 0.020f,
+                swayFrequency = 0.6f + rng.nextFloat() * 1.0f,
                 phaseOffset = rng.nextFloat() * (2.0 * PI).toFloat(),
                 baseAlpha = when (depthLayer) {
                     0 -> 0.22f + rng.nextFloat() * 0.14f
                     1 -> 0.36f + rng.nextFloat() * 0.18f
                     else -> 0.50f + rng.nextFloat() * 0.20f
                 },
-                isCrystalStar = depthLayer == 2 && index % 6 == 2
+                isCrystalStar = depthLayer == 2 && index % 6 == 2,
+                isWarmGoldSparkle = depthLayer == 1 && index % 9 == 1
             )
         }
     }
@@ -419,10 +479,13 @@ fun ChristmasSnowfallOverlay(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(650)),
-        exit = fadeOut(tween(500)),
+        enter = fadeIn(tween(500)),
+        exit = fadeOut(tween(400)),
         modifier = modifier
     ) {
+        val snowHaloTint = Color(0xFFC8E9FF)
+        val goldHaloTint = Color(0xFFFFD68A)
+
         Canvas(modifier = Modifier.fillMaxSize()) {
             val t = elapsedSec
             val w = size.width
@@ -436,30 +499,25 @@ fun ChristmasSnowfallOverlay(
                 val rPx = flake.radiusDp * density
                 val twinkle = 0.78f + 0.22f * cos(t * 1.8f + flake.phaseOffset)
                 val alpha = (flake.baseAlpha * twinkle).coerceIn(0.08f, 0.82f)
+                val center = Offset(cx, cy)
 
+                // Fast flat halo + core circles (zero Brush allocation per frame)
+                val haloTint = if (flake.isWarmGoldSparkle) goldHaloTint else snowHaloTint
                 drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFFEAF7FF).copy(alpha = alpha),
-                            Color(0xFFC8E9FF).copy(alpha = alpha * 0.34f),
-                            Color.Transparent
-                        ),
-                        center = Offset(cx, cy),
-                        radius = rPx * 2.2f
-                    ),
-                    radius = rPx * 2.2f,
-                    center = Offset(cx, cy)
+                    color = haloTint.copy(alpha = alpha * 0.24f),
+                    radius = rPx * 2.1f,
+                    center = center
                 )
-
                 drawCircle(
-                    color = Color.White.copy(alpha = (alpha * 1.1f).coerceAtMost(0.90f)),
-                    radius = rPx * 0.56f,
-                    center = Offset(cx, cy)
+                    color = (if (flake.isWarmGoldSparkle) goldHaloTint else Color.White)
+                        .copy(alpha = (alpha * 1.05f).coerceAtMost(0.90f)),
+                    radius = rPx * 0.60f,
+                    center = center
                 )
 
                 if (flake.isCrystalStar) {
-                    val arm = rPx * 1.5f
-                    val starColor = Color.White.copy(alpha = alpha * 0.68f)
+                    val arm = rPx * 1.45f
+                    val starColor = Color.White.copy(alpha = alpha * 0.65f)
                     for (k in 0 until 3) {
                         val angle = (k * PI / 3.0) + t * 0.25 + flake.phaseOffset
                         val dx = (cos(angle) * arm).toFloat()
@@ -468,7 +526,7 @@ fun ChristmasSnowfallOverlay(
                             color = starColor,
                             start = Offset(cx - dx, cy - dy),
                             end = Offset(cx + dx, cy + dy),
-                            strokeWidth = 1.05f * density
+                            strokeWidth = 1.0f * density
                         )
                     }
                 }

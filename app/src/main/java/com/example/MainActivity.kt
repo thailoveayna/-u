@@ -68,6 +68,7 @@ import com.example.ui.components.AddToPlaylistModal
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppUpdateModal
 import com.example.ui.components.AuraMotion
+import com.example.ui.components.ChristmasFairyLightsBar
 import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.EqualizerModal
 import com.example.ui.components.FloatingBottomNavBar
@@ -369,10 +370,15 @@ private fun AuraMusicAppShell(
                                             activeRegion = activeRegion,
                                             currentTrackId = playerState.currentTrack?.id,
                                             likedTrackIds = likedTrackIds,
+                                            isChristmasDecorEnabled = visualEffects.snowfallEnabled,
                                             accentColor = accentColor,
                                             topContentPadding = homeTopContentPadding,
                                             bottomContentPadding = bottomContentPadding,
                                             onRefresh = viewModel::refreshHomeFeed,
+                                            onSelectSeasonalEvent = viewModel::selectSeasonalEvent,
+                                            onToggleChristmasDecor = {
+                                                viewModel.setSnowfallEnabled(!visualEffects.snowfallEnabled)
+                                            },
                                             onPlayTrack = { track, list ->
                                                 viewModel.playTrack(track, list, QueueContext.DISCOVERY)
                                             },
@@ -413,6 +419,7 @@ private fun AuraMusicAppShell(
                                             accentColor = accentColor,
                                             bottomContentPadding = bottomContentPadding,
                                             onQueryChange = viewModel::updateSearchQuery,
+                                            onApplySuggestion = viewModel::applySuggestionText,
                                             onSubmitSearch = viewModel::submitSearch,
                                             onDeleteHistory = viewModel::deleteSearchHistoryEntry,
                                             onPlayTrack = { track, list ->
@@ -428,6 +435,14 @@ private fun AuraMusicAppShell(
                             }
                         }
                     }
+
+                    // Delicate twinkling Christmas fairy-light garland along the top screen edge
+                    ChristmasFairyLightsBar(
+                        visible = visualEffects.snowfallEnabled && !isNowPlayingMostlyOpen,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                    )
                 }
 
                 // LAYER B: Sibling Floating Liquid Glass Top Bar (Home) — glides cleanly with sheet progress

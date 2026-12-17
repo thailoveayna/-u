@@ -64,7 +64,9 @@ data class Track(
     val sourceType: TrackSource = TrackSource.PIPED,
     val streamUrl: String = "",
     val moodTag: MoodCategory = MoodCategory.ALL,
-    val ambientPalette: AmbientPalette? = null
+    val ambientPalette: AmbientPalette? = null,
+    val streamCount: Long = 0L,
+    val vibeBadge: String = ""
 )
 
 data class UserSettings(
@@ -117,6 +119,18 @@ fun formatDurationMs(ms: Long): String {
     if (ms <= 0L) return "0:00"
     val totalSec = (ms / 1000L).toInt()
     return formatDuration(totalSec)
+}
+
+fun formatStreamCount(count: Long): String {
+    if (count <= 0L) return ""
+    return when {
+        count >= 1_000_000_000L -> String.format(java.util.Locale.US, "%.1fB", count / 1_000_000_000.0)
+        count >= 10_000_000L -> "${count / 1_000_000L}M"
+        count >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", count / 1_000_000.0)
+        count >= 10_000L -> "${count / 1_000L}K"
+        count >= 1_000L -> String.format(java.util.Locale.US, "%.1fK", count / 1_000.0)
+        else -> count.toString()
+    }
 }
 
 fun sanitizeFirestoreId(raw: String): String {

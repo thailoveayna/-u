@@ -138,7 +138,9 @@ class YouTubeMusicService(
 
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
     private val homeFeedCache = ConcurrentHashMap<String, CachedDiscovery>()
+    private val seasonalTrendCache = ConcurrentHashMap<String, CachedDiscovery>()
     private val searchCache = ConcurrentHashMap<String, CachedDiscovery>()
+    private val suggestionCache = ConcurrentHashMap<String, Pair<List<String>, Long>>()
     private val relatedTracksCache = ConcurrentHashMap<String, Pair<List<Track>, Long>>()
     private val prefetchSemaphore = Semaphore(5)
 
@@ -161,6 +163,20 @@ class YouTubeMusicService(
             entry.result
         } else {
             homeFeedCache.remove(key)
+            null
+        }
+    }
+
+    fun getCachedSeasonalHotTrends(
+        eventType: SeasonalEventType,
+        region: MusicRegion = activeRegion
+    ): DiscoveryResult? {
+        val key = "${region.code}|${eventType.name}"
+        val entry = seasonalTrendCache[key] ?: return null
+        return if (System.currentTimeMillis() - entry.cachedAtMs <= FEED_CACHE_TTL_MS) {
+            entry.result
+        } else {
+            seasonalTrendCache.remove(key)
             null
         }
     }
@@ -305,10 +321,132 @@ class YouTubeMusicService(
         return lower.contains("invidious") || lower.contains("yewtu.be") || lower.contains("nadeko.net")
     }
 
+    /**
+     * Fetches real-time Hot Trend tracks for an active seasonal calendar event (e.g., Christmas
+     * countdown, upcoming Tết, or regional Top Streams) and ranks them by real stream counts.
+     */
+    suspend fun fetchSeasonalHotTrends(
+        event: SeasonalEventInfo,
+        region: MusicRegion = activeRegion,
+        forceRefresh: Boolean = false
+    ): DiscoveryResult = withContext(Dispatchers.IO) {
+        activeRegion = region
+        val cacheKey = "${region.code}|${event.type.name}"
+        if (!forceRefresh) {
+            seasonalTrendCache[cacheKey]?.let { cached ->
+                if (System.currentTimeMillis() - cached.cachedAtMs <= FEED_CACHE_TTL_MS) {
+                    return@withContext cached.result
+                }
+            }
+        }
+
+        val custom = customInstanceUrl.trim().trimEnd('/')
+        val hasCustomInstance = custom.startsWith("http://") || custom.startsWith("https://")
+        val isoRegion = if (region.code == "GLOBAL") "US" else region.code
+
+        val (combinedRaw, activeLabel) = coroutineScope {
+            val ytJobs = event.ytQueries.mapIndexed { idx, q ->
+                async {
+                    fetchYouTubeTracksFast(
+                        query = q,
+                        isoRegion = isoRegion,
+                        isTrending = idx == 0 && event.type == SeasonalEventType.TOP_STREAMS,
+                        hasCustomInstance = hasCustomInstance
+                    )
+                }
+            }
+            val scJob = async {
+                withTimeoutOrNull(SOUNDCLOUD_DISCOVERY_BUDGET_MS) {
+                    runCatching { searchSoundCloudWithNewPipe(event.scQuery) }
+                        .getOrDefault(emptyList())
+                } ?: emptyList()
+            }
+
+            val ytResults = ytJobs.awaitAll()
+            val scTracks = scJob.await()
+            val allYt = ytResults.flatMap { it.first }
+            val sourceLabel = ytResults.firstNotNullOfOrNull { it.second }
+                ?: if (scTracks.isNotEmpty()) ENGINE_SOUNDCLOUD else null
+            Pair(interleaveTracks(allYt, scTracks), sourceLabel)
+        }
+
+        val ranked = SeasonalTrendEngine.rankHotTrendTracks(
+            rawTracks = combinedRaw,
+            eventBadge = event.tabLabel,
+            maxTotal = 16
+        )
+        if (ranked.isNotEmpty()) {
+            val result = DiscoveryResult(
+                tracks = ranked,
+                activeInstance = activeLabel ?: ENGINE_DIRECT,
+                usedFallback = false
+            )
+            seasonalTrendCache[cacheKey] = CachedDiscovery(result, System.currentTimeMillis())
+            return@withContext result
+        }
+
+        DiscoveryResult(
+            tracks = DemoCatalog.tracks.take(8).map { it.copy(vibeBadge = event.tabLabel) },
+            activeInstance = null,
+            usedFallback = true
+        )
+    }
+
+    /**
+     * Ultra-fast live predictive search suggestions powered by YouTube's official autocomplete API.
+     */
+    suspend fun fetchSearchSuggestions(
+        query: String,
+        region: MusicRegion = activeRegion
+    ): List<String> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+        val isoRegion = if (region.code == "GLOBAL") "US" else region.code
+        val lang = if (isoRegion == "VN") "vi" else "en"
+        val cacheKey = "${trimmed.lowercase()}|$isoRegion"
+        suggestionCache[cacheKey]?.let { (cached, ts) ->
+            if (System.currentTimeMillis() - ts <= SEARCH_CACHE_TTL_MS) {
+                return@withContext cached
+            }
+        }
+
+        val encoded = Uri.encode(trimmed)
+        val url = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=$lang&gl=$isoRegion&q=$encoded"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+            .get()
+            .build()
+
+        val suggestions = runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val body = response.body?.string() ?: return@use emptyList()
+                val arr = JSONArray(body)
+                val items = arr.optJSONArray(1) ?: return@use emptyList()
+                buildList {
+                    for (i in 0 until items.length()) {
+                        val term = items.optString(i, "").trim()
+                        if (term.isNotEmpty() && !term.equals(trimmed, ignoreCase = true)) {
+                            add(term)
+                        }
+                        if (size >= 8) break
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        if (suggestions.isNotEmpty()) {
+            suggestionCache[cacheKey] = suggestions to System.currentTimeMillis()
+        }
+        suggestions
+    }
+
     suspend fun fetchHomeFeed(
         mood: MoodCategory,
         region: MusicRegion = activeRegion,
         forceRefresh: Boolean = false,
+        diversitySeed: Int = 0,
         onPartialResult: ((DiscoveryResult) -> Unit)? = null
     ): DiscoveryResult = withContext(Dispatchers.IO) {
         activeRegion = region
@@ -323,14 +461,13 @@ class YouTubeMusicService(
 
         val custom = customInstanceUrl.trim().trimEnd('/')
         val hasCustomInstance = custom.startsWith("http://") || custom.startsWith("https://")
+        val isoRegion = if (region.code == "GLOBAL") "US" else region.code
+        val buckets = SeasonalTrendEngine.diverseHomeBuckets(
+            mood = mood,
+            region = region,
+            seed = diversitySeed
+        )
         val regionTag = region.moodRegionTag.trim()
-        val query = if (mood == MoodCategory.ALL) {
-            region.ytTrendingQuery
-        } else if (regionTag.isNotEmpty()) {
-            "${mood.searchQuery} $regionTag"
-        } else {
-            mood.searchQuery
-        }
         val scQuery = if (mood == MoodCategory.ALL) {
             region.scTrendingQuery
         } else if (regionTag.isNotEmpty()) {
@@ -338,9 +475,8 @@ class YouTubeMusicService(
         } else {
             mood.searchQuery
         }
-        val isoRegion = if (region.code == "GLOBAL") "US" else region.code
 
-        val (ytTracks, scTracks, activeLabel) = coroutineScope {
+        val (mixedTracks, activeLabel) = coroutineScope {
             val soundCloudDeferred = async {
                 withTimeoutOrNull(SOUNDCLOUD_DISCOVERY_BUDGET_MS) {
                     runCatching { searchSoundCloudWithNewPipe(scQuery) }
@@ -349,43 +485,75 @@ class YouTubeMusicService(
                 } ?: emptyList()
             }
 
-            val youtubeDeferred = async {
-                fetchYouTubeTracksFast(
-                    query = query,
-                    isoRegion = isoRegion,
-                    isTrending = mood == MoodCategory.ALL,
-                    hasCustomInstance = hasCustomInstance
-                )
+            // Launch 4 distinct genre/culture discovery buckets in parallel for true variety
+            val bucketDeferreds = buckets.mapIndexed { idx, bucket ->
+                async {
+                    val (tracks, source) = withTimeoutOrNull(3_800L) {
+                        fetchYouTubeTracksFast(
+                            query = bucket.ytQuery,
+                            isoRegion = isoRegion,
+                            isTrending = idx == 0 && mood == MoodCategory.ALL && diversitySeed == 0,
+                            hasCustomInstance = hasCustomInstance
+                        )
+                    } ?: Pair(emptyList(), null)
+                    Triple(bucket.vibeLabel, tracks, source)
+                }
             }
 
-            // Emit YouTube results immediately (~250-400ms) so Home renders without waiting for SoundCloud
-            val (yt, ytSource) = youtubeDeferred.await()
-            if (yt.isNotEmpty() && !soundCloudDeferred.isCompleted) {
-                val partialLabel = ytSource ?: ENGINE_YT_INNERTUBE
-                onPartialResult?.invoke(
-                    DiscoveryResult(
-                        tracks = yt.map { it.copy(moodTag = mood) },
-                        activeInstance = partialLabel,
-                        usedFallback = false
+            // Fast first-bucket paint (~280ms) while remaining buckets finish in parallel
+            val firstBucket = bucketDeferreds.firstOrNull()?.await()
+            if (firstBucket != null && firstBucket.second.isNotEmpty()) {
+                val quickPartial = SeasonalTrendEngine.mixDiverseTracks(
+                    buckets = listOf(firstBucket.first to firstBucket.second),
+                    maxPerArtist = 1,
+                    maxTotal = 14
+                ).map { it.copy(moodTag = mood) }
+                if (quickPartial.isNotEmpty()) {
+                    onPartialResult?.invoke(
+                        DiscoveryResult(
+                            tracks = quickPartial,
+                            activeInstance = firstBucket.third ?: ENGINE_YT_INNERTUBE,
+                            usedFallback = false
+                        )
                     )
-                )
+                }
             }
 
+            val remainingBuckets = bucketDeferreds.drop(1).awaitAll()
+            val allBucketResults = buildList {
+                if (firstBucket != null) add(firstBucket)
+                addAll(remainingBuckets)
+            }
             val sc = soundCloudDeferred.await()
+
+            val labeledBuckets = buildList<Pair<String, List<Track>>> {
+                allBucketResults.forEach { (label, list, _) ->
+                    if (list.isNotEmpty()) add(label to list)
+                }
+                if (sc.isNotEmpty()) {
+                    add("SoundCloud" to sc)
+                }
+            }
+
+            val mixed = SeasonalTrendEngine.mixDiverseTracks(
+                buckets = labeledBuckets,
+                maxPerArtist = 1,
+                maxTotal = 28
+            )
+            val ytSource = allBucketResults.firstNotNullOfOrNull { it.third }
             val label = when {
-                yt.isNotEmpty() && sc.isNotEmpty() -> ENGINE_DIRECT
-                yt.isNotEmpty() -> ytSource ?: ENGINE_YT_INNERTUBE
+                mixed.isNotEmpty() && sc.isNotEmpty() -> ENGINE_DIRECT
+                ytSource != null -> ytSource
                 sc.isNotEmpty() -> ENGINE_SOUNDCLOUD
                 else -> null
             }
-            Triple(yt, sc, label)
+            Pair(mixed, label)
         }
 
-        val combined = interleaveTracks(ytTracks, scTracks)
-        if (combined.isNotEmpty()) {
+        if (mixedTracks.isNotEmpty()) {
             lastHealthyInstance = activeLabel
             val result = DiscoveryResult(
-                tracks = combined.map { it.copy(moodTag = mood) },
+                tracks = mixedTracks.map { it.copy(moodTag = mood) },
                 activeInstance = activeLabel,
                 usedFallback = false
             )
@@ -939,15 +1107,21 @@ class YouTubeMusicService(
 
         var durationSec = 0
         var artist = ""
+        var streamCount = 0L
         for (token in subtitleTokens) {
             val parsedDur = parseDurationSeconds(token)
             if (parsedDur > 0) {
                 durationSec = parsedDur
+            } else if (
+                token.contains("plays", ignoreCase = true) ||
+                token.contains("views", ignoreCase = true) ||
+                token.contains("lượt", ignoreCase = true)
+            ) {
+                val parsedCount = parseStreamCount(token)
+                if (parsedCount > streamCount) streamCount = parsedCount
             } else if (artist.isBlank() &&
                 !token.equals("Song", ignoreCase = true) &&
-                !token.equals("Video", ignoreCase = true) &&
-                !token.contains("plays", ignoreCase = true) &&
-                !token.contains("views", ignoreCase = true)
+                !token.equals("Video", ignoreCase = true)
             ) {
                 artist = token
             }
@@ -973,7 +1147,8 @@ class YouTubeMusicService(
             artist = artist.replace(" - Topic", "").trim().ifBlank { "Unknown Artist" },
             thumbnailUrl = thumbUrl,
             durationSec = durationSec,
-            sourceType = TrackSource.PIPED
+            sourceType = TrackSource.PIPED,
+            streamCount = streamCount
         )
     }
 
@@ -1032,6 +1207,9 @@ class YouTubeMusicService(
                         .ifBlank { "Unknown Artist" }
                     val lengthText = videoRenderer.optJSONObject("lengthText")?.optString("simpleText", "").orEmpty()
                     val durationSec = parseDurationSeconds(lengthText)
+                    val viewText = videoRenderer.optJSONObject("viewCountText")?.optString("simpleText", "").orEmpty()
+                        .ifBlank { videoRenderer.optJSONObject("shortViewCountText")?.optString("simpleText", "").orEmpty() }
+                    val streamCount = parseStreamCount(viewText)
                     val thumbs = videoRenderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
                     val thumbUrl = if (thumbs != null && thumbs.length() > 0) {
                         thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "").orEmpty()
@@ -1048,7 +1226,8 @@ class YouTubeMusicService(
                                     preferHeroResolution = true
                                 ),
                                 durationSec = durationSec,
-                                sourceType = TrackSource.PIPED
+                                sourceType = TrackSource.PIPED,
+                                streamCount = streamCount
                             )
                         )
                     }
@@ -1065,6 +1244,24 @@ class YouTubeMusicService(
                 }
             }
         }
+    }
+
+    private fun parseStreamCount(raw: String): Long {
+        val text = raw.trim().uppercase()
+        if (text.isEmpty()) return 0L
+        val compactMatch = Regex("""(\d+(?:[.,]\d+)?)\s*([KMB])""").find(text)
+        if (compactMatch != null) {
+            val num = compactMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return 0L
+            val mult = when (compactMatch.groupValues[2]) {
+                "B" -> 1_000_000_000.0
+                "M" -> 1_000_000.0
+                "K" -> 1_000.0
+                else -> 1.0
+            }
+            return (num * mult).toLong().coerceAtLeast(0L)
+        }
+        val digitsOnly = text.replace(Regex("[^0-9]"), "")
+        return digitsOnly.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
     }
 
     private fun parseDurationSeconds(raw: String): Int {
@@ -1544,7 +1741,8 @@ class YouTubeMusicService(
                             artist = artist,
                             thumbnailUrl = thumb,
                             durationSec = duration,
-                            sourceType = TrackSource.PIPED
+                            sourceType = TrackSource.PIPED,
+                            streamCount = item.viewCount.coerceAtLeast(0L)
                         )
                     }
                     .distinctBy { it.id }
@@ -1587,7 +1785,8 @@ class YouTubeMusicService(
                             thumbnailUrl = thumb,
                             durationSec = duration,
                             sourceType = TrackSource.SOUNDCLOUD,
-                            streamUrl = trackUrl
+                            streamUrl = trackUrl,
+                            streamCount = item.viewCount.coerceAtLeast(0L)
                         )
                     }
                     .distinctBy { it.id }

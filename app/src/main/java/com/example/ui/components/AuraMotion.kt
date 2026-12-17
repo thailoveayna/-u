@@ -185,32 +185,56 @@ fun AuraSpringDialog(
     }
 }
 
+private val revealedMotionKeys: MutableSet<String> =
+    java.util.Collections.synchronizedSet(LinkedHashSet())
+
 /**
- * Lightweight GPU-layer staggered slide-up + scale-fade entrance for cards and rows.
- * Smoothly cushions list loads, mood switches, and search results without layout thrashing.
+ * Scroll-safe lightweight entrance for the initial visible viewport of a newly loaded feed.
+ * Plays at most once per unique key (and only for the top 6 items), so fast vertical scrolling
+ * never hides, blanks, or lags recycled LazyColumn/LazyRow rows behind the user's thumb.
  */
 fun Modifier.appleSlidePopIn(
     index: Int,
     key: Any? = Unit
 ): Modifier = composed {
+    if (index >= 6) return@composed this
+
+    val shouldAnimate = remember(key) {
+        val k = key?.toString()
+        if (k.isNullOrBlank()) {
+            false
+        } else {
+            synchronized(revealedMotionKeys) {
+                if (revealedMotionKeys.size > 360) {
+                    val iterator = revealedMotionKeys.iterator()
+                    repeat(120) {
+                        if (iterator.hasNext()) {
+                            iterator.next()
+                            iterator.remove()
+                        }
+                    }
+                }
+                revealedMotionKeys.add(k)
+            }
+        }
+    }
+
+    if (!shouldAnimate) return@composed this
+
     val progress = remember(key) { Animatable(0f) }
 
     LaunchedEffect(key) {
-        val staggerMs = (index.coerceIn(0, 7) * 28L)
+        val staggerMs = (index.coerceIn(0, 5) * 14L)
         if (staggerMs > 0L) delay(staggerMs)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = AuraMotion.AppleSheetSpring
+            animationSpec = tween(durationMillis = 160)
         )
     }
 
     this.graphicsLayer {
-        val p = progress.value
-        val clamped = p.coerceIn(0f, 1f)
-        alpha = clamped
-        translationY = (1f - p) * 32f
-        val s = 0.965f + (0.035f * p)
-        scaleX = s
-        scaleY = s
+        val p = progress.value.coerceIn(0f, 1f)
+        alpha = 0.65f + (0.35f * p)
+        translationY = (1f - p) * 12f
     }
 }
