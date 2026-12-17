@@ -189,6 +189,7 @@ class AuraPlayerController(
             Log.e(TAG, "ExoPlayer error: ${error.message}", error)
             val active = _state.value.currentTrack
             if (active != null && (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)) {
+                AuraMediaCache.deleteCompletedTrackFile(appContext, active.id, audioQuality)
                 youtubeService.invalidateStreamCache(if (active.sourceType == TrackSource.SOUNDCLOUD) active.streamUrl else active.id)
                 val nextUrl = remainingCandidateUrls.removeFirstOrNull()
                 if (!nextUrl.isNullOrBlank()) {
@@ -495,6 +496,7 @@ class AuraPlayerController(
                         updateAmbientPalette(deck.track)
                         recordSessionPlayed(deck.track.id)
                         maybeAutoExtendRelatedQueue()
+                        prefetchUpcomingQueueStreams()
                     } else if (uiFlipped) {
                         _state.update {
                             it.copy(positionMs = nextPlayer.currentPosition.coerceAtLeast(0L))
@@ -522,6 +524,7 @@ class AuraPlayerController(
                     updateAmbientPalette(deck.track)
                     recordSessionPlayed(deck.track.id)
                     maybeAutoExtendRelatedQueue()
+                    prefetchUpcomingQueueStreams()
                 }
 
                 // Track A is now completely faded out; hand Track B cleanly into primary MediaSession player
@@ -907,7 +910,7 @@ class AuraPlayerController(
                             tracks = freshRelated.take(4),
                             quality = audioQuality,
                             appContext = appContext,
-                            audioBytePreCacheCount = 3
+                            audioBytePreCacheCount = 0
                         )
                     }
                     if (showRefreshToast) {
@@ -1068,7 +1071,23 @@ class AuraPlayerController(
             }
             useBackupExtractor -> {
                 val result = youtubeService.extractBackupAudioStream(track.id, audioQuality)
-                if (!result.streamUrl.isNullOrBlank()) {
+                val candidates = buildList {
+                    result.streamUrl?.let(::add)
+                    addAll(result.fallbackUrls)
+                }.filter { it.startsWith("http") }
+
+                val fullFile = AuraMediaCache.ensureFullTrackDownloaded(
+                    context = appContext,
+                    trackId = track.id,
+                    quality = audioQuality,
+                    candidateUrls = candidates.filterNot { it.contains(".m3u8", ignoreCase = true) },
+                    isBackgroundPreload = false
+                )
+
+                if (fullFile != null) {
+                    fallbacks = result.fallbackUrls
+                    Uri.fromFile(fullFile)
+                } else if (!result.streamUrl.isNullOrBlank()) {
                     fallbacks = result.fallbackUrls
                     Uri.parse(result.streamUrl)
                 } else {
@@ -1082,23 +1101,103 @@ class AuraPlayerController(
                 TrackSource.LOCAL -> Uri.parse(track.streamUrl)
                 TrackSource.DEMO -> DemoCatalog.ensurePlayableDemoUri(appContext, track)
                 TrackSource.SOUNDCLOUD -> {
-                    val result = youtubeService.extractSoundCloudStream(track.streamUrl, audioQuality)
-                    if (!result.streamUrl.isNullOrBlank()) {
-                        fallbacks = result.fallbackUrls
-                        Uri.parse(result.streamUrl)
+                    val cachedLocal = AuraMediaCache.getCompletedTrackFile(appContext, track.id, audioQuality)
+                    if (cachedLocal != null) {
+                        Uri.fromFile(cachedLocal)
                     } else {
-                        usedDemo = true
-                        notice = "SoundCloud stream unavailable — playing AuraMusic ambient fallback"
-                        val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
-                        DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                        val result = youtubeService.extractSoundCloudStream(track.streamUrl, audioQuality)
+                        val candidates = buildList {
+                            result.streamUrl?.let(::add)
+                            addAll(result.fallbackUrls)
+                        }.filter { it.startsWith("http") }
+
+                        val downloadable = candidates.filterNot { it.contains(".m3u8", ignoreCase = true) }
+                        val fullFile = if (downloadable.isNotEmpty()) {
+                            AuraMediaCache.ensureFullTrackDownloaded(
+                                context = appContext,
+                                trackId = track.id,
+                                quality = audioQuality,
+                                candidateUrls = downloadable,
+                                isBackgroundPreload = false
+                            )
+                        } else {
+                            null
+                        }
+
+                        if (fullFile != null) {
+                            fallbacks = result.fallbackUrls
+                            Uri.fromFile(fullFile)
+                        } else if (!result.streamUrl.isNullOrBlank()) {
+                            fallbacks = result.fallbackUrls
+                            Uri.parse(result.streamUrl)
+                        } else {
+                            usedDemo = true
+                            notice = "SoundCloud stream unavailable — playing AuraMusic ambient fallback"
+                            val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                            DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                        }
                     }
                 }
                 TrackSource.PIPED -> {
-                    if (track.streamUrl.startsWith("http")) {
-                        Uri.parse(track.streamUrl)
+                    val cachedLocal = AuraMediaCache.getCompletedTrackFile(appContext, track.id, audioQuality)
+                    if (cachedLocal != null) {
+                        Uri.fromFile(cachedLocal)
+                    } else if (track.streamUrl.startsWith("http")) {
+                        val fullFile = if (!track.streamUrl.contains(".m3u8", ignoreCase = true)) {
+                            AuraMediaCache.ensureFullTrackDownloaded(
+                                context = appContext,
+                                trackId = track.id,
+                                quality = audioQuality,
+                                candidateUrls = listOf(track.streamUrl),
+                                isBackgroundPreload = false
+                            )
+                        } else {
+                            null
+                        }
+                        if (fullFile != null) Uri.fromFile(fullFile) else Uri.parse(track.streamUrl)
                     } else {
                         val result = youtubeService.extractAudioStream(track.id, audioQuality)
-                        if (!result.streamUrl.isNullOrBlank()) {
+                        val primaryCandidates = buildList {
+                            result.streamUrl?.let(::add)
+                            addAll(result.fallbackUrls)
+                        }.filter { it.startsWith("http") }
+
+                        var fullFile = AuraMediaCache.ensureFullTrackDownloaded(
+                            context = appContext,
+                            trackId = track.id,
+                            quality = audioQuality,
+                            candidateUrls = primaryCandidates.filterNot { it.contains(".m3u8", ignoreCase = true) },
+                            isBackgroundPreload = false
+                        )
+
+                        // If primary extracted URLs failed full download (e.g. 403), immediately try backup extractor
+                        var backupResult: com.example.data.StreamExtractionResult? = null
+                        if (fullFile == null) {
+                            youtubeService.invalidateStreamCache(track.id)
+                            backupResult = youtubeService.extractBackupAudioStream(track.id, audioQuality)
+                            val backupCandidates = buildList {
+                                backupResult.streamUrl?.let(::add)
+                                addAll(backupResult.fallbackUrls)
+                            }.filter { it.startsWith("http") && !it.contains(".m3u8", ignoreCase = true) }
+
+                            if (backupCandidates.isNotEmpty()) {
+                                fullFile = AuraMediaCache.ensureFullTrackDownloaded(
+                                    context = appContext,
+                                    trackId = track.id,
+                                    quality = audioQuality,
+                                    candidateUrls = backupCandidates,
+                                    isBackgroundPreload = false
+                                )
+                            }
+                        }
+
+                        if (fullFile != null) {
+                            fallbacks = (backupResult?.fallbackUrls ?: result.fallbackUrls)
+                            Uri.fromFile(fullFile)
+                        } else if (!backupResult?.streamUrl.isNullOrBlank()) {
+                            fallbacks = backupResult!!.fallbackUrls
+                            Uri.parse(backupResult.streamUrl!!)
+                        } else if (!result.streamUrl.isNullOrBlank()) {
                             fallbacks = result.fallbackUrls
                             Uri.parse(result.streamUrl)
                         } else {
@@ -1147,7 +1246,11 @@ class AuraPlayerController(
             .setMediaUri(resolvedUri)
             .build()
 
-        val cacheKey = if (!usedDemo && (track.sourceType == TrackSource.PIPED || track.sourceType == TrackSource.SOUNDCLOUD)) {
+        // Local file:// URIs play straight from complete 100% disk file without SimpleCache wrapping
+        val isLocalFile = resolvedUri.scheme == "file"
+        val cacheKey = if (!isLocalFile && !usedDemo &&
+            (track.sourceType == TrackSource.PIPED || track.sourceType == TrackSource.SOUNDCLOUD)
+        ) {
             AuraMediaCache.audioCacheKey(track.id, audioQuality)
         } else {
             null
@@ -1471,11 +1574,12 @@ class AuraPlayerController(
         }
         if (upcoming.isNotEmpty()) {
             scope.launch(Dispatchers.IO) {
+                // Download 100% of the next 2 upcoming tracks in background + pre-resolve URLs for the rest
                 youtubeService.prefetchAudioStreams(
                     tracks = upcoming,
                     quality = audioQuality,
                     appContext = appContext,
-                    audioBytePreCacheCount = 3
+                    audioBytePreCacheCount = 2
                 )
             }
         }

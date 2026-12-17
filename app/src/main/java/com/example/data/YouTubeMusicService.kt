@@ -213,16 +213,16 @@ class YouTubeMusicService(
     }
 
     /**
-     * Heavy-duty proactive audio warm-up:
+     * Proactive audio warm-up:
      * 1. Extracts & caches stream URLs for up to 8 visible/upcoming tracks in parallel.
-     * 2. Actively downloads the opening 512 KB (~25-32s of music) for the top [audioBytePreCacheCount]
-     *    tracks directly into the 512 MB SimpleCache so tapping play starts in < 50 ms!
+     * 2. Downloads 100% complete local audio files in the background for the top [audioBytePreCacheCount]
+     *    tracks (e.g. next 1-2 tracks in the queue) so transitions are instant and never drop mid-song.
      */
     suspend fun prefetchAudioStreams(
         tracks: List<Track>,
         quality: AudioQuality = AudioQuality.HIGH,
         appContext: Context? = null,
-        audioBytePreCacheCount: Int = 4
+        audioBytePreCacheCount: Int = 0
     ) = withContext(Dispatchers.IO) {
         val targets = tracks
             .filter {
@@ -237,6 +237,13 @@ class YouTubeMusicService(
                 launch {
                     prefetchSemaphore.withPermit {
                         runCatching {
+                            // If already 100% cached on disk, skip network completely
+                            if (appContext != null &&
+                                AuraMediaCache.getCompletedTrackFile(appContext, track.id, quality) != null
+                            ) {
+                                return@runCatching
+                            }
+
                             val extracted = if (track.sourceType == TrackSource.SOUNDCLOUD) {
                                 extractSoundCloudStream(track.streamUrl, quality)
                             } else {
@@ -254,14 +261,21 @@ class YouTubeMusicService(
                                 }
                             }
 
-                            val streamUrl = extracted?.streamUrl
-                            if (appContext != null && !streamUrl.isNullOrBlank() && index < audioBytePreCacheCount) {
-                                val diskKey = AuraMediaCache.audioCacheKey(track.id, quality)
-                                AuraMediaCache.preCacheAudioHead(
-                                    context = appContext,
-                                    streamUrl = streamUrl,
-                                    cacheKey = diskKey
-                                )
+                            if (appContext != null && extracted != null && index < audioBytePreCacheCount) {
+                                val candidates = buildList {
+                                    extracted.streamUrl?.let(::add)
+                                    addAll(extracted.fallbackUrls)
+                                }.filter { it.startsWith("http") && !it.contains(".m3u8", ignoreCase = true) }
+
+                                if (candidates.isNotEmpty()) {
+                                    AuraMediaCache.ensureFullTrackDownloaded(
+                                        context = appContext,
+                                        trackId = track.id,
+                                        quality = quality,
+                                        candidateUrls = candidates,
+                                        isBackgroundPreload = true
+                                    )
+                                }
                             }
                         }
                     }

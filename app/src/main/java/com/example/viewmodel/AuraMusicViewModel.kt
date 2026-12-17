@@ -384,10 +384,10 @@ class AuraMusicViewModel(
             )
             viewModelScope.launch(Dispatchers.IO) {
                 youtubeService.prefetchAudioStreams(
-                    tracks = cachedStartup.take(8),
+                    tracks = cachedStartup.take(6),
                     quality = playerController.audioQuality,
                     appContext = appContext,
-                    audioBytePreCacheCount = 4
+                    audioBytePreCacheCount = 0
                 )
             }
         }
@@ -600,10 +600,10 @@ class AuraMusicViewModel(
                 applyHomeTracks(mood, memCached.tracks, memCached.activeInstance, memCached.usedFallback, stillLoading = false)
                 viewModelScope.launch(Dispatchers.IO) {
                     youtubeService.prefetchAudioStreams(
-                        tracks = memCached.tracks.take(8),
+                        tracks = memCached.tracks.take(6),
                         quality = playerController.audioQuality,
                         appContext = appContext,
-                        audioBytePreCacheCount = 4
+                        audioBytePreCacheCount = 0
                     )
                 }
                 return
@@ -640,10 +640,10 @@ class AuraMusicViewModel(
                             prefetchedInitial = true
                             viewModelScope.launch(Dispatchers.IO) {
                                 youtubeService.prefetchAudioStreams(
-                                    tracks = partial.tracks.take(8),
+                                    tracks = partial.tracks.take(6),
                                     quality = playerController.audioQuality,
                                     appContext = appContext,
-                                    audioBytePreCacheCount = 4
+                                    audioBytePreCacheCount = 0
                                 )
                             }
                         }
@@ -664,10 +664,10 @@ class AuraMusicViewModel(
                     appPreferences.saveCachedHomeTracks(region.code, mood.name, result.tracks)
                     if (!prefetchedInitial) {
                         youtubeService.prefetchAudioStreams(
-                            tracks = result.tracks.take(8),
+                            tracks = result.tracks.take(6),
                             quality = playerController.audioQuality,
                             appContext = appContext,
-                            audioBytePreCacheCount = 4
+                            audioBytePreCacheCount = 0
                         )
                     }
                 }
@@ -714,10 +714,10 @@ class AuraMusicViewModel(
                             prefetched = true
                             viewModelScope.launch(Dispatchers.IO) {
                                 youtubeService.prefetchAudioStreams(
-                                    tracks = partial.tracks.take(6),
+                                    tracks = partial.tracks.take(5),
                                     quality = playerController.audioQuality,
                                     appContext = appContext,
-                                    audioBytePreCacheCount = 3
+                                    audioBytePreCacheCount = 0
                                 )
                             }
                         }
@@ -735,10 +735,10 @@ class AuraMusicViewModel(
             if (!result.usedFallback && result.tracks.isNotEmpty() && !prefetched) {
                 viewModelScope.launch(Dispatchers.IO) {
                     youtubeService.prefetchAudioStreams(
-                        tracks = result.tracks.take(6),
+                        tracks = result.tracks.take(5),
                         quality = playerController.audioQuality,
                         appContext = appContext,
-                        audioBytePreCacheCount = 3
+                        audioBytePreCacheCount = 0
                     )
                 }
             }

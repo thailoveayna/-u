@@ -66,7 +66,13 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -424,32 +430,90 @@ private fun AppleMusicSyncedLyricsList(
 ) {
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var viewportHeightPx by remember { mutableIntStateOf(0) }
-    var isUserBrowsing by remember { mutableStateOf(false) }
+    var isUserBrowsing by remember(lines) { mutableStateOf(false) }
+    var userScrollToken by remember(lines) { mutableIntStateOf(0) }
+    var hasInitialCentered by remember(lines) { mutableStateOf(false) }
 
     val activeIndex = remember(lines, positionMs) {
         lines.indexOfLast { it.timeMs <= positionMs + 240L }.coerceAtLeast(0)
     }
 
-    // Track manual scrolling so Apple Music temporarily clears blur while user reads ahead
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            isUserBrowsing = true
-        } else if (isUserBrowsing) {
-            delay(2600L)
-            isUserBrowsing = false
+    // Detect ONLY physical finger dragging / user-initiated scroll — NEVER programmatic auto-scroll
+    val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
+    val userScrollDetector = remember(lines) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f) {
+                    isUserBrowsing = true
+                    userScrollToken++
+                }
+                return Offset.Zero
+            }
         }
     }
 
-    // Smoothly float the active lyric line into the upper-third Apple Music focal zone
-    LaunchedEffect(activeIndex, isUserBrowsing, viewportHeightPx) {
+    LaunchedEffect(isUserDragging, userScrollToken) {
+        if (isUserDragging) {
+            isUserBrowsing = true
+        } else if (isUserBrowsing) {
+            delay(2800L)
+            if (!isUserDragging) {
+                isUserBrowsing = false
+            }
+        }
+    }
+
+    // Symmetric half-viewport padding ensures line #0 AND the final line can sit dead-center
+    val halfViewportDp = remember(viewportHeightPx, density) {
+        if (viewportHeightPx > 0) {
+            with(density) { (viewportHeightPx / 2f).toDp() }
+        } else {
+            180.dp
+        }
+    }
+    val estimatedLineHalfPx = remember(density) { with(density) { 26.dp.roundToPx() } }
+
+    suspend fun scrollActiveLineToDeadCenter(targetIndex: Int, animate: Boolean) {
+        if (lines.isEmpty() || viewportHeightPx <= 0) return
+        val safeIndex = targetIndex.coerceIn(0, lines.lastIndex)
+        val measuredHeight = listState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.index == safeIndex }
+            ?.size
+        // With top padding == viewportHeight / 2, scrollOffset == itemHeight / 2 places the item's
+        // vertical midpoint at exact viewportHeight / 2.
+        val centerOffsetPx = ((measuredHeight?.div(2)) ?: estimatedLineHalfPx).coerceAtLeast(0)
+        if (animate) {
+            listState.animateScrollToItem(index = safeIndex, scrollOffset = centerOffsetPx)
+        } else {
+            listState.scrollToItem(index = safeIndex, scrollOffset = centerOffsetPx)
+        }
+        // Refine once laid out if a multi-line lyric wrapped taller than the initial estimate
+        if (measuredHeight == null) {
+            val postHeight = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == safeIndex }
+                ?.size
+            if (postHeight != null) {
+                val refinedOffset = (postHeight / 2).coerceAtLeast(0)
+                if (abs(refinedOffset - centerOffsetPx) > 8) {
+                    if (animate) {
+                        listState.animateScrollToItem(index = safeIndex, scrollOffset = refinedOffset)
+                    } else {
+                        listState.scrollToItem(index = safeIndex, scrollOffset = refinedOffset)
+                    }
+                }
+            }
+        }
+    }
+
+    // Lock the active lyric dead-center whenever the line advances or viewport initializes
+    LaunchedEffect(activeIndex, isUserBrowsing, viewportHeightPx, lines) {
         if (!isUserBrowsing && lines.isNotEmpty() && viewportHeightPx > 0) {
-            val focalOffset = -(viewportHeightPx * 0.28f).toInt()
-            listState.animateScrollToItem(
-                index = activeIndex,
-                scrollOffset = focalOffset
-            )
+            val animate = hasInitialCentered
+            scrollActiveLineToDeadCenter(targetIndex = activeIndex, animate = animate)
+            hasInitialCentered = true
         }
     }
 
@@ -475,11 +539,12 @@ private fun AppleMusicSyncedLyricsList(
 
             LazyColumn(
                 state = listState,
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                contentPadding = PaddingValues(top = 36.dp, bottom = 140.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(top = halfViewportDp, bottom = halfViewportDp),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .nestedScroll(userScrollDetector)
                     .onSizeChanged { viewportHeightPx = it.height }
                     .verticalEdgeFadeMask()
             ) {
@@ -493,31 +558,31 @@ private fun AppleMusicSyncedLyricsList(
                         isCurrent -> 1.0f
                         distance == 1 -> if (isPast) 0.30f else 0.48f
                         distance == 2 -> if (isPast) 0.18f else 0.28f
-                        else -> 0.14f
+                        else -> 0.13f
                     }
 
                     val targetBlur = when {
                         isUserBrowsing -> 0.dp
                         isCurrent -> 0.dp
-                        distance == 1 -> 1.4.dp
-                        distance == 2 -> 2.6.dp
-                        else -> 3.8.dp
+                        distance == 1 -> 1.5.dp
+                        distance == 2 -> 2.8.dp
+                        else -> 4.0.dp
                     }
 
                     val targetScale = when {
                         isCurrent -> 1.04f
-                        distance == 1 -> 0.99f
-                        else -> 0.96f
+                        distance == 1 -> 0.985f
+                        else -> 0.955f
                     }
 
                     val animatedAlpha by animateFloatAsState(
                         targetValue = targetAlpha,
-                        animationSpec = tween(durationMillis = 320),
+                        animationSpec = tween(durationMillis = 340),
                         label = "apple_lyric_alpha"
                     )
                     val animatedBlur by animateDpAsState(
                         targetValue = targetBlur,
-                        animationSpec = tween(durationMillis = 320),
+                        animationSpec = tween(durationMillis = 340),
                         label = "apple_lyric_blur"
                     )
                     val animatedScale by animateFloatAsState(
@@ -527,6 +592,11 @@ private fun AppleMusicSyncedLyricsList(
                             stiffness = Spring.StiffnessMediumLow
                         ),
                         label = "apple_lyric_scale"
+                    )
+                    val animatedGlowAlpha by animateFloatAsState(
+                        targetValue = if (isCurrent) 0.70f else 0f,
+                        animationSpec = tween(durationMillis = 340),
+                        label = "apple_lyric_glow"
                     )
 
                     val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && animatedBlur > 0.1.dp) {
@@ -556,9 +626,9 @@ private fun AppleMusicSyncedLyricsList(
                                 fontSize = 26.sp,
                                 lineHeight = 35.sp,
                                 letterSpacing = (-0.4).sp,
-                                shadow = if (isCurrent) {
+                                shadow = if (animatedGlowAlpha > 0.02f) {
                                     Shadow(
-                                        color = accent.copy(alpha = 0.65f),
+                                        color = accent.copy(alpha = animatedGlowAlpha),
                                         blurRadius = 22f
                                     )
                                 } else {
@@ -600,8 +670,7 @@ private fun AppleMusicSyncedLyricsList(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         isUserBrowsing = false
                         scope.launch {
-                            val focalOffset = -(viewportHeightPx * 0.28f).toInt()
-                            listState.animateScrollToItem(activeIndex, focalOffset)
+                            scrollActiveLineToDeadCenter(targetIndex = activeIndex, animate = true)
                         }
                     }
                     .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -632,8 +701,8 @@ private fun Modifier.verticalEdgeFadeMask(): Modifier = this
         drawRect(
             brush = Brush.verticalGradient(
                 0.0f to Color.Transparent,
-                0.09f to Color.Black,
-                0.84f to Color.Black,
+                0.13f to Color.Black,
+                0.86f to Color.Black,
                 1.0f to Color.Transparent
             ),
             blendMode = BlendMode.DstIn
