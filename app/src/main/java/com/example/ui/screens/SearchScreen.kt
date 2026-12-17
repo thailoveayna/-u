@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.MusicRegion
 import com.example.data.SeasonalTrendEngine
 import com.example.model.SearchHistoryEntry
 import com.example.model.Track
@@ -75,6 +77,7 @@ import com.example.viewmodel.SearchUiState
 @Composable
 fun SearchScreen(
     searchState: SearchUiState,
+    activeRegion: MusicRegion,
     history: List<SearchHistoryEntry>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
@@ -84,6 +87,7 @@ fun SearchScreen(
     onApplySuggestion: (String) -> Unit,
     onSubmitSearch: (String?) -> Unit,
     onDeleteHistory: (String) -> Unit,
+    onOpenRegionPicker: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
@@ -91,7 +95,9 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
-    val seasonalSuggestions = remember { SeasonalTrendEngine.seasonalSearchQuickTerms() }
+    val seasonalSuggestions = remember(activeRegion) {
+        SeasonalTrendEngine.seasonalSearchQuickTerms(activeRegion)
+    }
     val historyTermsSet = remember(history) { history.map { it.query.lowercase() }.toSet() }
 
     Column(
@@ -99,13 +105,52 @@ fun SearchScreen(
             .fillMaxSize()
             .padding(top = 12.dp)
     ) {
-        Text(
-            text = stringResource(R.string.nav_search),
-            style = MaterialTheme.typography.headlineMedium,
-            color = InkPrimary,
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
-        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.nav_search),
+                style = MaterialTheme.typography.headlineMedium,
+                color = InkPrimary
+            )
+            GlassSurface(
+                shape = RoundedCornerShape(50),
+                containerColor = AuraCyan.copy(alpha = 0.14f),
+                borderColor = AuraCyan.copy(alpha = 0.44f),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .tactilePressScale(pressedScale = 0.94f, enableHaptic = true) {
+                        keyboardController?.hide()
+                        onOpenRegionPicker()
+                    }
+                    .testTag("search_region_priority_chip")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = stringResource(R.string.search_region_priority_cd),
+                        tint = AuraCyan,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "${activeRegion.flag} ${stringResource(R.string.search_region_priority_badge, activeRegion.name)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = InkPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Frosted Glass Live Predictive Search Bar
         GlassSurface(
@@ -294,11 +339,15 @@ fun SearchScreen(
                     }
                 }
 
-                // Seasonal & Trending Quick Suggestions
+                // Seasonal & Trending Quick Suggestions (adapted to active region)
                 item(key = "seasonal_quick_terms") {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = stringResource(R.string.search_seasonal_suggestions),
+                        text = if (activeRegion.code == "GLOBAL") {
+                            stringResource(R.string.search_seasonal_suggestions)
+                        } else {
+                            "${stringResource(R.string.search_seasonal_suggestions)} • ${activeRegion.flag} ${activeRegion.name}"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = InkSecondary
                     )
@@ -336,12 +385,23 @@ fun SearchScreen(
 
                 if (searchState.suggestions.isNotEmpty()) {
                     item(key = "predictions_header") {
-                        Text(
-                            text = stringResource(R.string.search_predictions_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = AuraCyan,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.search_predictions_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AuraCyan,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${activeRegion.flag} ${stringResource(R.string.search_region_priority_badge, activeRegion.name)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkMuted
+                            )
+                        }
                     }
                     item(key = "predictions_card") {
                         GlassSurface(

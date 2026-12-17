@@ -89,6 +89,12 @@ data class SearchHistoryEntry(
     val query: String
 )
 
+data class ListeningHistoryEntry(
+    val track: Track,
+    val playCount: Int = 1,
+    val lastPlayedAtMs: Long = System.currentTimeMillis()
+)
+
 data class LyricsLine(
     val timeMs: Long,
     val text: String

@@ -245,6 +245,81 @@ class AppPreferences(context: Context) {
         }
     }
 
+    // --- Persistent Listening History (feeds Quick Picks & Recently Played) ---
+
+    fun loadListeningHistory(): List<com.example.model.ListeningHistoryEntry> {
+        val raw = prefs.getString(KEY_LISTENING_HISTORY, null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            val result = ArrayList<com.example.model.ListeningHistoryEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "")
+                val title = obj.optString("title", "")
+                if (id.isBlank() || title.isBlank()) continue
+                val source = runCatching {
+                    com.example.model.TrackSource.valueOf(obj.optString("src", "PIPED"))
+                }.getOrDefault(com.example.model.TrackSource.PIPED)
+                val mood = runCatching {
+                    com.example.model.MoodCategory.valueOf(obj.optString("mood", "ALL"))
+                }.getOrDefault(com.example.model.MoodCategory.ALL)
+                val track = com.example.model.Track(
+                    id = id,
+                    title = title,
+                    artist = obj.optString("artist", "Unknown Artist"),
+                    thumbnailUrl = obj.optString("thumb", ""),
+                    durationSec = obj.optInt("dur", 0),
+                    sourceType = source,
+                    streamUrl = obj.optString("url", ""),
+                    moodTag = mood,
+                    streamCount = obj.optLong("views", 0L),
+                    vibeBadge = obj.optString("vibe", "")
+                )
+                result.add(
+                    com.example.model.ListeningHistoryEntry(
+                        track = track,
+                        playCount = obj.optInt("count", 1).coerceAtLeast(1),
+                        lastPlayedAtMs = obj.optLong("ts", System.currentTimeMillis())
+                    )
+                )
+            }
+            result.sortedByDescending { it.lastPlayedAtMs }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveListeningHistory(entries: List<com.example.model.ListeningHistoryEntry>) {
+        try {
+            val arr = org.json.JSONArray()
+            entries.take(50).forEach { entry ->
+                val track = entry.track
+                arr.put(
+                    org.json.JSONObject().apply {
+                        put("id", track.id)
+                        put("title", track.title)
+                        put("artist", track.artist)
+                        put("thumb", track.thumbnailUrl)
+                        put("dur", track.durationSec)
+                        put("src", track.sourceType.name)
+                        put("url", track.streamUrl)
+                        put("mood", track.moodTag.name)
+                        put("views", track.streamCount)
+                        put("vibe", track.vibeBadge)
+                        put("count", entry.playCount)
+                        put("ts", entry.lastPlayedAtMs)
+                    }
+                )
+            }
+            prefs.edit().putString(KEY_LISTENING_HISTORY, arr.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun clearListeningHistory() {
+        prefs.edit().remove(KEY_LISTENING_HISTORY).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "aura_app_prefs"
         private const val KEY_FIRST_LAUNCH_DONE = "has_completed_first_launch"
@@ -266,5 +341,6 @@ class AppPreferences(context: Context) {
         private const val KEY_EQ_VIRTUALIZER = "eq_virtualizer"
         private const val KEY_EQ_PREAMP_DB = "eq_preamp_db"
         private const val KEY_STREAM_URL_CACHE = "persisted_stream_url_cache_v1"
+        private const val KEY_LISTENING_HISTORY = "listening_history_v1"
     }
 }

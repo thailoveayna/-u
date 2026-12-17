@@ -149,6 +149,7 @@ private fun AuraMusicAppShell(
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
+    val listeningHistory by viewModel.listeningHistory.collectAsStateWithLifecycle()
 
     val settingsUi by viewModel.userSettingsState.collectAsStateWithLifecycle()
     val likedSongsUi by viewModel.likedSongsState.collectAsStateWithLifecycle()
@@ -368,6 +369,7 @@ private fun AuraMusicAppShell(
                                         MainNavTab.HOME -> HomeScreen(
                                             homeState = homeState,
                                             activeRegion = activeRegion,
+                                            listeningHistory = listeningHistory,
                                             currentTrackId = playerState.currentTrack?.id,
                                             likedTrackIds = likedTrackIds,
                                             isChristmasDecorEnabled = visualEffects.snowfallEnabled,
@@ -375,6 +377,7 @@ private fun AuraMusicAppShell(
                                             topContentPadding = homeTopContentPadding,
                                             bottomContentPadding = bottomContentPadding,
                                             onRefresh = viewModel::refreshHomeFeed,
+                                            onClearListeningHistory = viewModel::clearListeningHistory,
                                             onSelectSeasonalEvent = viewModel::selectSeasonalEvent,
                                             onToggleChristmasDecor = {
                                                 viewModel.setSnowfallEnabled(!visualEffects.snowfallEnabled)
@@ -413,6 +416,7 @@ private fun AuraMusicAppShell(
 
                                         MainNavTab.SEARCH -> SearchScreen(
                                             searchState = searchState,
+                                            activeRegion = activeRegion,
                                             history = searchHistory,
                                             currentTrackId = playerState.currentTrack?.id,
                                             likedTrackIds = likedTrackIds,
@@ -422,6 +426,7 @@ private fun AuraMusicAppShell(
                                             onApplySuggestion = viewModel::applySuggestionText,
                                             onSubmitSearch = viewModel::submitSearch,
                                             onDeleteHistory = viewModel::deleteSearchHistoryEntry,
+                                            onOpenRegionPicker = { showRegionModal = true },
                                             onPlayTrack = { track, list ->
                                                 viewModel.playTrack(track, list, QueueContext.DISCOVERY)
                                             },

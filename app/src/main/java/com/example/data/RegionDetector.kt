@@ -25,7 +25,33 @@ data class MusicRegion(
     val ytTrendingQuery: String,
     val scTrendingQuery: String,
     val moodRegionTag: String
-)
+) {
+    val languageCode: String
+        get() = when (code.uppercase()) {
+            "VN" -> "vi"
+            "KR" -> "ko"
+            "JP" -> "ja"
+            "TH" -> "th"
+            "ID" -> "id"
+            "FR" -> "fr"
+            "DE" -> "de"
+            "BR" -> "pt"
+            else -> "en"
+        }
+
+    val acceptLanguageHeader: String
+        get() = when (code.uppercase()) {
+            "VN" -> "vi-VN,vi;q=0.95,en;q=0.5"
+            "KR" -> "ko-KR,ko;q=0.95,en;q=0.5"
+            "JP" -> "ja-JP,ja;q=0.95,en;q=0.5"
+            "TH" -> "th-TH,th;q=0.95,en;q=0.5"
+            "ID" -> "id-ID,id;q=0.95,en;q=0.5"
+            "FR" -> "fr-FR,fr;q=0.95,en;q=0.5"
+            "DE" -> "de-DE,de;q=0.95,en;q=0.5"
+            "BR" -> "pt-BR,pt;q=0.95,en;q=0.5"
+            else -> "en-US,en;q=0.9"
+        }
+}
 
 data class RegionDetectionResult(
     val region: MusicRegion,

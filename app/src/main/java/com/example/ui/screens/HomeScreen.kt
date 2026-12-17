@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,7 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -34,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -49,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MusicRegion
 import com.example.data.SeasonalEventInfo
+import com.example.model.ListeningHistoryEntry
 import com.example.model.MoodCategory
 import com.example.model.Track
 import com.example.model.formatDuration
@@ -273,6 +278,7 @@ fun FloatingHomeTopBar(
 fun HomeScreen(
     homeState: HomeFeedState,
     activeRegion: MusicRegion,
+    listeningHistory: List<ListeningHistoryEntry>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
     isChristmasDecorEnabled: Boolean,
@@ -280,6 +286,7 @@ fun HomeScreen(
     topContentPadding: Dp,
     bottomContentPadding: Dp,
     onRefresh: () -> Unit,
+    onClearListeningHistory: () -> Unit,
     onSelectSeasonalEvent: (SeasonalEventInfo) -> Unit,
     onToggleChristmasDecor: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
@@ -311,20 +318,44 @@ fun HomeScreen(
             }
         }
 
-        // Quick Picks 2-Column Crisp Dark Grid
+        // Quick Picks 2-Column Crisp Dark Grid (personalized from Listening History)
         item(key = "quick_picks_section") {
+            val quickPickQueue = (homeState.quickPicks + homeState.trendingTracks).distinctBy { it.id }
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = stringResource(R.string.quick_picks),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = InkPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.quick_picks),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = InkPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (homeState.isQuickPicksPersonalized) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.testTag("quick_picks_personalized_subtitle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = AuraCyan,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.quick_picks_from_history),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AuraCyan.copy(alpha = 0.92f),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
                     IconButton(
                         onClick = onRefresh,
                         modifier = Modifier
@@ -338,7 +369,7 @@ fun HomeScreen(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 if (homeState.isLoading && homeState.quickPicks.isEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassShimmerRow()
@@ -357,7 +388,7 @@ fun HomeScreen(
                                         track = track,
                                         isActive = track.id == currentTrackId,
                                         accentColor = accentColor,
-                                        onClick = { onPlayTrack(track, homeState.trendingTracks) },
+                                        onClick = { onPlayTrack(track, quickPickQueue) },
                                         modifier = Modifier
                                             .weight(1f)
                                             .appleSlidePopIn(
@@ -370,6 +401,72 @@ fun HomeScreen(
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recently Played / Listening History Horizontal Rail
+        if (listeningHistory.isNotEmpty()) {
+            item(key = "listening_history_section") {
+                val historyTracks = listeningHistory.map { it.track }
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            tint = AuraCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.listening_history_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = InkPrimary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onClearListeningHistory,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("clear_listening_history_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.listening_history_clear),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = InkSecondary
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.testTag("listening_history_row")
+                    ) {
+                        itemsIndexed(
+                            items = listeningHistory.take(15),
+                            key = { _, entry -> "hist_${entry.track.id}" }
+                        ) { idx, entry ->
+                            ListeningHistoryCard(
+                                entry = entry,
+                                isActive = entry.track.id == currentTrackId,
+                                accentColor = accentColor,
+                                onClick = { onPlayTrack(entry.track, historyTracks) },
+                                modifier = Modifier
+                                    .animateItem()
+                                    .appleSlidePopIn(
+                                        index = idx,
+                                        key = "hist_card_${entry.track.id}"
+                                    )
+                            )
                         }
                     }
                 }
@@ -482,6 +579,9 @@ private fun QuickPickDarkTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isHistoryTag = track.vibeBadge == "Nghe gần đây" || track.vibeBadge == "Hợp gu nghe"
+    val badgeTint = if (track.vibeBadge == "Nghe gần đây") Color(0xFFFFD166) else AuraCyan
+
     GlassSurface(
         modifier = modifier
             .tactilePressScale(pressedScale = 0.96f, enableHaptic = true, onClick = onClick)
@@ -511,18 +611,114 @@ private fun QuickPickDarkTile(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    TrackSourceBadge(sourceType = track.sourceType, compact = true)
-                    Text(
-                        text = track.artist,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (isHistoryTag) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(badgeTint)
+                        )
+                        Text(
+                            text = track.vibeBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeTint,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        TrackSourceBadge(sourceType = track.sourceType, compact = true)
+                        Text(
+                            text = track.artist,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ListeningHistoryCard(
+    entry: ListeningHistoryEntry,
+    isActive: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val track = entry.track
+    Column(
+        modifier = modifier
+            .width(132.dp)
+            .tactilePressScale(pressedScale = 0.96f, enableHaptic = true, onClick = onClick)
+            .testTag("history_card_${track.id}")
+    ) {
+        Box {
+            TrackArtwork(track = track, size = 132.dp, cornerRadius = 14.dp)
+            if (entry.playCount > 1) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xCC0A0F1D))
+                        .border(0.75.dp, AuraCyan.copy(alpha = 0.45f), RoundedCornerShape(50))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.listening_history_plays, entry.playCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AuraCyan,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (isActive) accentColor else Color(0xCC0D1017))
+                    .border(
+                        1.dp,
+                        if (isActive) GlassBorderBright else Color.White.copy(alpha = 0.28f),
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Play ${track.title}",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = track.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (isActive) AuraCyan else Color.White,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = track.artist,
+            style = MaterialTheme.typography.labelSmall,
+            color = InkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

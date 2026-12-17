@@ -58,10 +58,12 @@ import kotlinx.coroutines.withContext
 
 import com.example.data.SeasonalEventInfo
 import com.example.data.SeasonalTrendEngine
+import com.example.model.ListeningHistoryEntry
 
 data class HomeFeedState(
     val selectedMood: MoodCategory = MoodCategory.ALL,
-    val quickPicks: List<Track> = DemoCatalog.tracks.take(4),
+    val quickPicks: List<Track> = DemoCatalog.tracks.take(6),
+    val isQuickPicksPersonalized: Boolean = false,
     val trendingTracks: List<Track> = DemoCatalog.tracks,
     val seasonalEvents: List<SeasonalEventInfo> = emptyList(),
     val selectedSeasonalEvent: SeasonalEventInfo? = null,
@@ -122,12 +124,17 @@ class AuraMusicViewModel(
     private val appPreferences = AppPreferences(appContext)
     private val audioOutputMonitor = AudioOutputMonitor(appContext)
 
+    private val _listeningHistory = MutableStateFlow<List<ListeningHistoryEntry>>(
+        appPreferences.loadListeningHistory()
+    )
+    val listeningHistory: StateFlow<List<ListeningHistoryEntry>> = _listeningHistory.asStateFlow()
+
     val playerController = AuraPlayerController(
         appContext = appContext,
         youtubeService = youtubeService,
         scope = viewModelScope,
         onToast = ::showToast,
-        onTrackChanged = ::loadLyricsForTrack
+        onTrackChanged = ::onActiveTrackChanged
     )
 
     val playerState: StateFlow<PlayerState> = playerController.state
@@ -365,10 +372,14 @@ class AuraMusicViewModel(
 
     private var homeJob: Job? = null
     private var hotTrendJob: Job? = null
+    private var historyPicksJob: Job? = null
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
     private var instantSearchJob: Job? = null
     private var diversitySeed: Int = 0
+    private var lastHomeBaseTracks: List<Track> = DemoCatalog.tracks
+    private var historyRecommendedTracks: List<Track> = emptyList()
+    private var lastHistoryRecommendationSeedId: String? = null
 
     init {
         val initialVisual = appPreferences.visualEffects.value
@@ -406,6 +417,11 @@ class AuraMusicViewModel(
                     audioBytePreCacheCount = 0
                 )
             }
+        }
+
+        // Hydrate history-driven personalized Quick Picks in background if listening history exists
+        if (_listeningHistory.value.isNotEmpty()) {
+            refreshHistorySeededQuickPicks(force = true)
         }
 
         // Initialize calendar-aware Seasonal Hot Trends (Christmas / Tết / Top Streams)
@@ -656,6 +672,155 @@ class AuraMusicViewModel(
         _homeState.value.selectedSeasonalEvent?.let { activeEvent ->
             loadHotTrends(activeEvent, _activeRegion.value, forceRefresh = true)
         }
+        if (_listeningHistory.value.isNotEmpty()) {
+            refreshHistorySeededQuickPicks(force = true)
+        }
+    }
+
+    fun clearListeningHistory() {
+        _listeningHistory.value = emptyList()
+        historyRecommendedTracks = emptyList()
+        lastHistoryRecommendationSeedId = null
+        historyPicksJob?.cancel()
+        viewModelScope.launch(Dispatchers.IO) {
+            appPreferences.clearListeningHistory()
+        }
+        rebuildCurrentQuickPicks()
+        showToast("Đã xoá lịch sử nghe")
+    }
+
+    private fun onActiveTrackChanged(track: Track) {
+        loadLyricsForTrack(track)
+        recordListeningHistory(track)
+    }
+
+    private fun recordListeningHistory(track: Track) {
+        if (track.sourceType == TrackSource.DEMO || track.id.isBlank()) return
+        val now = System.currentTimeMillis()
+        val updated = buildList<ListeningHistoryEntry> {
+            val existing = _listeningHistory.value.firstOrNull { it.track.id == track.id }
+            add(
+                ListeningHistoryEntry(
+                    track = track,
+                    playCount = (existing?.playCount ?: 0) + 1,
+                    lastPlayedAtMs = now
+                )
+            )
+            _listeningHistory.value.forEach { entry ->
+                if (entry.track.id != track.id && size < 50) {
+                    add(entry)
+                }
+            }
+        }
+        _listeningHistory.value = updated
+        viewModelScope.launch(Dispatchers.IO) {
+            appPreferences.saveListeningHistory(updated)
+        }
+        rebuildCurrentQuickPicks()
+        refreshHistorySeededQuickPicks(force = false)
+    }
+
+    private fun refreshHistorySeededQuickPicks(force: Boolean) {
+        val history = _listeningHistory.value
+        val seedEntries = history
+            .filter { it.track.sourceType == TrackSource.PIPED || it.track.sourceType == TrackSource.SOUNDCLOUD }
+            .take(3)
+        val primarySeed = seedEntries.firstOrNull()?.track ?: return
+        if (!force && primarySeed.id == lastHistoryRecommendationSeedId && historyRecommendedTracks.isNotEmpty()) {
+            return
+        }
+        lastHistoryRecommendationSeedId = primarySeed.id
+        historyPicksJob?.cancel()
+        historyPicksJob = viewModelScope.launch {
+            val excludeIds = history.take(12).map { it.track.id }.toSet()
+            val seedsToQuery = seedEntries.take(2)
+            val gathered = mutableListOf<Track>()
+            for (entry in seedsToQuery) {
+                val related = runCatching {
+                    youtubeService.fetchRelatedTracks(
+                        seedTrack = entry.track,
+                        excludeIds = excludeIds + gathered.map { it.id },
+                        forceRefresh = force
+                    )
+                }.getOrDefault(emptyList())
+                gathered.addAll(related.take(5).map { it.copy(vibeBadge = "Hợp gu nghe") })
+            }
+            if (gathered.isNotEmpty()) {
+                historyRecommendedTracks = gathered.distinctBy { it.id }
+                rebuildCurrentQuickPicks()
+            }
+        }
+    }
+
+    private fun buildPersonalizedQuickPicks(
+        mood: MoodCategory,
+        baseTracks: List<Track>
+    ): Pair<List<Track>, Boolean> {
+        val history = _listeningHistory.value
+        if (mood != MoodCategory.ALL || history.isEmpty()) {
+            return baseTracks.take(6) to false
+        }
+
+        val picks = ArrayList<Track>(6)
+        val seenIds = HashSet<String>()
+        val seenArtists = HashSet<String>()
+
+        fun tryAdd(candidate: Track, allowSameArtist: Boolean = false): Boolean {
+            if (picks.size >= 6) return false
+            if (candidate.id in seenIds) return false
+            val artistKey = candidate.artist.trim().lowercase()
+            if (!allowSameArtist && artistKey.isNotEmpty() && artistKey in seenArtists) return false
+            seenIds.add(candidate.id)
+            if (artistKey.isNotEmpty()) seenArtists.add(artistKey)
+            picks.add(candidate)
+            return true
+        }
+
+        // 1. Up to 2 favorite / recently replayed tracks from listening history
+        val historyRanked = history.sortedWith(
+            compareByDescending<ListeningHistoryEntry> { it.playCount.coerceAtMost(5) * 3 + if (System.currentTimeMillis() - it.lastPlayedAtMs < 6 * 3600_000L) 4 else 0 }
+                .thenByDescending { it.lastPlayedAtMs }
+        )
+        var addedFromHistory = 0
+        for (entry in historyRanked) {
+            if (addedFromHistory >= 2) break
+            if (tryAdd(entry.track.copy(vibeBadge = "Nghe gần đây"))) {
+                addedFromHistory++
+            }
+        }
+
+        // 2. Up to 3 fresh taste-matched tracks recommended from the user's listening history
+        var addedFromRelated = 0
+        for (rec in historyRecommendedTracks) {
+            if (addedFromRelated >= 3) break
+            if (tryAdd(rec)) {
+                addedFromRelated++
+            }
+        }
+
+        // 3. Fill remaining slots up to 6 with diverse discovery tracks
+        for (track in baseTracks) {
+            if (picks.size >= 6) break
+            tryAdd(track)
+        }
+        if (picks.size < 6) {
+            for (track in baseTracks) {
+                if (picks.size >= 6) break
+                tryAdd(track, allowSameArtist = true)
+            }
+        }
+        return picks to true
+    }
+
+    private fun rebuildCurrentQuickPicks() {
+        val current = _homeState.value
+        val (picks, personalized) = buildPersonalizedQuickPicks(current.selectedMood, lastHomeBaseTracks)
+        _homeState.update {
+            it.copy(
+                quickPicks = picks,
+                isQuickPicksPersonalized = personalized
+            )
+        }
     }
 
     private fun applyHomeTracks(
@@ -665,12 +830,18 @@ class AuraMusicViewModel(
         usedFallback: Boolean,
         stillLoading: Boolean
     ) {
-        val quickPicks = allTracks.take(4)
-        val trending = if (allTracks.size > 4) allTracks.drop(4) + allTracks.take(4) else allTracks
+        if (mood == MoodCategory.ALL && allTracks.isNotEmpty()) {
+            lastHomeBaseTracks = allTracks
+        }
+        val (quickPicks, isPersonalized) = buildPersonalizedQuickPicks(mood, allTracks)
+        val quickPickIds = quickPicks.map { it.id }.toSet()
+        val remaining = allTracks.filterNot { it.id in quickPickIds }
+        val trending = if (remaining.size >= 6) remaining + allTracks.filter { it.id in quickPickIds } else allTracks
         _homeState.update {
             it.copy(
                 selectedMood = mood,
                 quickPicks = quickPicks,
+                isQuickPicksPersonalized = isPersonalized,
                 trendingTracks = trending,
                 isLoading = stillLoading,
                 activeInstance = activeInstance,
@@ -796,12 +967,28 @@ class AuraMusicViewModel(
             return
         }
 
-        // Stage 0 (0ms): Local history prefix/contains matches so predictions feel instantaneous
-        val localHistoryMatches = (searchHistoryState.value as? UiState.Success)?.data
+        // Stage 0 (0ms): Local search history + Listening History matches for instant zero-latency hints
+        val searchHistoryMatches = (searchHistoryState.value as? UiState.Success)?.data
             ?.map { it.query }
             ?.filter { it.contains(trimmed, ignoreCase = true) && !it.equals(trimmed, ignoreCase = true) }
-            ?.take(3)
+            ?.take(2)
             .orEmpty()
+        val listeningHistoryMatches = _listeningHistory.value
+            .mapNotNull { entry ->
+                when {
+                    entry.track.title.contains(trimmed, ignoreCase = true) -> entry.track.title
+                    entry.track.artist.contains(trimmed, ignoreCase = true) -> entry.track.artist
+                    else -> null
+                }
+            }
+            .distinctBy { it.lowercase() }
+            .filterNot { it.equals(trimmed, ignoreCase = true) }
+            .take(2)
+        val localHistoryMatches = (searchHistoryMatches + listeningHistoryMatches)
+            .distinctBy { it.lowercase() }
+            .take(3)
+
+        val activeRegionSnapshot = _activeRegion.value
 
         _searchState.update {
             it.copy(
@@ -813,10 +1000,10 @@ class AuraMusicViewModel(
             )
         }
 
-        // Stage 1 (150ms debounce): YouTube Suggest predictive autocomplete keywords
+        // Stage 1 (150ms debounce): Location-aware YouTube Suggest predictive autocomplete keywords
         suggestionJob = viewModelScope.launch {
             delay(150L)
-            val remote = youtubeService.fetchSearchSuggestions(trimmed, _activeRegion.value)
+            val remote = youtubeService.fetchSearchSuggestions(trimmed, activeRegionSnapshot)
             if (_searchState.value.query.trim() != trimmed) return@launch
             val merged = buildList<String> {
                 localHistoryMatches.forEach { if (none { ex -> ex.equals(it, ignoreCase = true) }) add(it) }
@@ -830,13 +1017,14 @@ class AuraMusicViewModel(
             }
         }
 
-        // Stage 2 (320ms debounce): Instant live track previews for direct tap-to-play while typing
+        // Stage 2 (320ms debounce): Region-prioritized instant live track previews while typing
         if (trimmed.length >= 2) {
             instantSearchJob = viewModelScope.launch {
                 delay(320L)
                 if (_searchState.value.query.trim() != trimmed) return@launch
                 val preview = youtubeService.searchMusic(
                     query = trimmed,
+                    region = activeRegionSnapshot,
                     onPartialResult = { partial ->
                         if (_searchState.value.query.trim() == trimmed && !_searchState.value.hasSearched) {
                             _searchState.update {
@@ -867,6 +1055,7 @@ class AuraMusicViewModel(
     fun submitSearch(queryOverride: String? = null) {
         val q = (queryOverride ?: _searchState.value.query).trim()
         if (q.isEmpty()) return
+        val activeRegionSnapshot = _activeRegion.value
         suggestionJob?.cancel()
         instantSearchJob?.cancel()
         _searchState.update {
@@ -886,6 +1075,7 @@ class AuraMusicViewModel(
             var prefetched = false
             val result = youtubeService.searchMusic(
                 query = q,
+                region = activeRegionSnapshot,
                 onPartialResult = { partial ->
                     if (partial.tracks.isNotEmpty()) {
                         _searchState.update {

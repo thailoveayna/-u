@@ -70,33 +70,69 @@ object SeasonalTrendEngine {
         }
     }
 
-    fun seasonalSearchQuickTerms(now: Calendar = Calendar.getInstance()): List<String> {
+    fun seasonalSearchQuickTerms(
+        region: MusicRegion = RegionCatalog.GLOBAL,
+        now: Calendar = Calendar.getInstance()
+    ): List<String> {
         val month = now.get(Calendar.MONTH) + 1
+        val isVn = region.code == "VN"
         return when {
-            month == 12 || month == 11 -> listOf(
-                "Nhạc Giáng Sinh",
+            isVn && (month == 12 || month == 11) -> listOf(
+                "Nhạc Giáng Sinh Việt",
                 "Last Christmas",
                 "Nhạc Tết 2027",
                 "Sơn Tùng M-TP",
+                "HIEUTHUHAI",
                 "V-Pop chill",
-                "K-Pop hot trend",
-                "Acoustic đêm khuya"
+                "Ballad Việt buồn"
             )
-            month == 1 || month == 2 -> listOf(
+            isVn && (month == 1 || month == 2) -> listOf(
                 "Nhạc Tết sôi động",
                 "Tết Đong Đầy",
                 "Đi Về Nhà",
                 "V-Pop Top Hits",
-                "Lo-fi chill",
-                "US-UK Billboard"
+                "Wren Evans",
+                "Lo-fi Việt chill"
+            )
+            isVn -> listOf(
+                "Top Trending Việt Nam",
+                "V-Pop mới nhất",
+                "Indie Việt chill",
+                "Rap Việt hot",
+                "Ballad Việt",
+                "Remix Việt Nam"
+            )
+            region.code == "KR" -> listOf(
+                "K-Pop Top Hits",
+                "Christmas K-Pop",
+                "NewJeans",
+                "Aespa",
+                "K-R&B chill",
+                "Seoul night drive"
+            )
+            region.code == "JP" -> listOf(
+                "J-Pop Top Charts",
+                "YOASOBI",
+                "Fujii Kaze",
+                "City Pop Japan",
+                "Winter J-Pop",
+                "Anime OST"
+            )
+            month == 12 || month == 11 -> listOf(
+                "Christmas Hits",
+                "All I Want For Christmas",
+                "Last Christmas",
+                "Top Global Streams",
+                "Lo-fi winter chill",
+                "K-Pop viral"
             )
             else -> listOf(
-                "Top Trending Việt Nam",
-                "Indie Ballad",
+                "Top Trending ${region.name}",
+                "Global Top 50",
+                "Indie Acoustic",
                 "US-UK Top Hits",
-                "K-Pop viral",
                 "Lo-fi chill",
-                "Rap Việt hot"
+                "Night drive"
             )
         }
     }

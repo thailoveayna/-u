@@ -75,6 +75,18 @@ class YouTubeMusicService(
             "https://inv.nadeko.net",
             "https://yewtu.be"
         )
+
+        private val VIETNAMESE_DIACRITIC_REGEX = Regex("[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]")
+
+        private val VIETNAMESE_MUSIC_HINTS = listOf(
+            "việt", "vietnam", "viet nam", "vpop", "v-pop", "nhạc", "nhac", "tết", "tet",
+            "remix", "lofi", "vietsub", "karaoke", "bolero", "sơn tùng", "son tung",
+            "hieuthuhai", "đen vâu", "den vau", "hoàng thùy linh", "mỹ tâm", "hà anh tuấn",
+            "bùi anh tuấn", "vũ.", "tlinh", "wren evans", "low g", "mck", "grey d",
+            "hoàng dũng", "phan mạnh quỳnh", "đức phúc", "erik", "hòa minzy", "mono",
+            "trúc nhân", "soobin", "bích phương", "min", "amee", "karik", "justatee",
+            "b ray", "binz", "andree", "rhyder", "quang hùng", "tăng duy tân", "jack"
+        )
     }
 
     private data class CachedStream(
@@ -393,7 +405,8 @@ class YouTubeMusicService(
     }
 
     /**
-     * Ultra-fast live predictive search suggestions powered by YouTube's official autocomplete API.
+     * Ultra-fast location-aware predictive search suggestions powered by YouTube's autocomplete API.
+     * Prioritizes predictions matching the user's active region & language (e.g., Việt Nam).
      */
     suspend fun fetchSearchSuggestions(
         query: String,
@@ -402,8 +415,8 @@ class YouTubeMusicService(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()
         val isoRegion = if (region.code == "GLOBAL") "US" else region.code
-        val lang = if (isoRegion == "VN") "vi" else "en"
-        val cacheKey = "${trimmed.lowercase()}|$isoRegion"
+        val lang = region.languageCode
+        val cacheKey = "${trimmed.lowercase()}|$isoRegion|$lang"
         suggestionCache[cacheKey]?.let { (cached, ts) ->
             if (System.currentTimeMillis() - ts <= SEARCH_CACHE_TTL_MS) {
                 return@withContext cached
@@ -415,31 +428,83 @@ class YouTubeMusicService(
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+            .header("Accept-Language", region.acceptLanguageHeader)
             .get()
             .build()
 
-        val suggestions = runCatching {
+        val rawSuggestions = runCatching {
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use emptyList()
                 val body = response.body?.string() ?: return@use emptyList()
                 val arr = JSONArray(body)
                 val items = arr.optJSONArray(1) ?: return@use emptyList()
-                buildList {
+                buildList<String> {
                     for (i in 0 until items.length()) {
                         val term = items.optString(i, "").trim()
                         if (term.isNotEmpty() && !term.equals(trimmed, ignoreCase = true)) {
                             add(term)
                         }
-                        if (size >= 8) break
+                        if (size >= 12) break
                     }
                 }
             }
         }.getOrDefault(emptyList())
 
-        if (suggestions.isNotEmpty()) {
-            suggestionCache[cacheKey] = suggestions to System.currentTimeMillis()
+        val prioritized = prioritizeSuggestionsForRegion(rawSuggestions, region).take(8)
+        if (prioritized.isNotEmpty()) {
+            suggestionCache[cacheKey] = prioritized to System.currentTimeMillis()
         }
-        suggestions
+        prioritized
+    }
+
+    private fun prioritizeSuggestionsForRegion(
+        suggestions: List<String>,
+        region: MusicRegion
+    ): List<String> {
+        if (suggestions.size <= 1 || region.code == "GLOBAL" || region.code == "US" || region.code == "GB") {
+            return suggestions
+        }
+        return suggestions.mapIndexed { idx, term ->
+            val score = regionAffinityScore(term, region) * 10 - idx
+            term to score
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    private fun prioritizeTracksForRegion(
+        tracks: List<Track>,
+        region: MusicRegion
+    ): List<Track> {
+        if (tracks.size <= 1 || region.code == "GLOBAL" || region.code == "US" || region.code == "GB") {
+            return tracks
+        }
+        return tracks.mapIndexed { idx, track ->
+            val text = "${track.title} ${track.artist}"
+            val affinity = regionAffinityScore(text, region)
+            // Keep exact relevance order strong while gently floating local-region tracks to the top
+            val score = (affinity * 5) - idx
+            track to score
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    private fun regionAffinityScore(text: String, region: MusicRegion): Int {
+        if (text.isBlank()) return 0
+        val lower = text.lowercase()
+        return when (region.code.uppercase()) {
+            "VN" -> {
+                var score = 0
+                if (VIETNAMESE_DIACRITIC_REGEX.containsMatchIn(text)) score += 3
+                if (VIETNAMESE_MUSIC_HINTS.any { lower.contains(it) }) score += 2
+                score
+            }
+            "KR" -> if (text.any { it in '\uAC00'..'\uD7A3' } || lower.contains("kpop") || lower.contains("k-pop")) 3 else 0
+            "JP" -> if (text.any { it in '\u3040'..'\u30FF' } || lower.contains("jpop") || lower.contains("j-pop")) 3 else 0
+            "TH" -> if (text.any { it in '\u0E00'..'\u0E7F' } || lower.contains("thailand") || lower.contains("t-pop")) 3 else 0
+            "ID" -> if (lower.contains("indonesia") || lower.contains("indo") || lower.contains("lagu")) 2 else 0
+            "FR" -> if (lower.contains("français") || lower.contains("france") || lower.contains("chanson")) 2 else 0
+            "DE" -> if (lower.contains("deutsch") || lower.contains("germany") || lower.contains("musik")) 2 else 0
+            "BR" -> if (lower.contains("brasil") || lower.contains("brazil") || lower.contains("sertanejo") || lower.contains("funk")) 2 else 0
+            else -> 0
+        }
     }
 
     suspend fun fetchHomeFeed(
@@ -579,6 +644,7 @@ class YouTubeMusicService(
 
     suspend fun searchMusic(
         query: String,
+        region: MusicRegion = activeRegion,
         onPartialResult: ((DiscoveryResult) -> Unit)? = null
     ): DiscoveryResult = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
@@ -586,7 +652,7 @@ class YouTubeMusicService(
             return@withContext DiscoveryResult(emptyList(), lastHealthyInstance, false)
         }
 
-        val cacheKey = "${trimmed.lowercase()}|${customInstanceUrl.trim()}"
+        val cacheKey = "${trimmed.lowercase()}|${region.code}|${customInstanceUrl.trim()}"
         searchCache[cacheKey]?.let { cached ->
             if (System.currentTimeMillis() - cached.cachedAtMs <= SEARCH_CACHE_TTL_MS) {
                 return@withContext cached.result
@@ -595,7 +661,8 @@ class YouTubeMusicService(
 
         val custom = customInstanceUrl.trim().trimEnd('/')
         val hasCustomInstance = custom.startsWith("http://") || custom.startsWith("https://")
-        val isoRegion = if (activeRegion.code == "GLOBAL") "US" else activeRegion.code
+        val isoRegion = if (region.code == "GLOBAL") "US" else region.code
+        val langCode = region.languageCode
 
         val (ytTracks, scTracks, activeLabel) = coroutineScope {
             val scDeferred = async {
@@ -609,17 +676,19 @@ class YouTubeMusicService(
                 fetchYouTubeTracksFast(
                     query = trimmed,
                     isoRegion = isoRegion,
+                    hlCode = langCode,
                     isTrending = false,
                     hasCustomInstance = hasCustomInstance
                 )
             }
 
-            // Deliver YouTube search results right away (~250ms) without blocking on SoundCloud
+            // Deliver region-prioritized YouTube results right away (~250ms) without blocking on SoundCloud
             val (yt, ytSource) = ytDeferred.await()
-            if (yt.isNotEmpty() && !scDeferred.isCompleted) {
+            val prioritizedYt = prioritizeTracksForRegion(yt, region)
+            if (prioritizedYt.isNotEmpty() && !scDeferred.isCompleted) {
                 onPartialResult?.invoke(
                     DiscoveryResult(
-                        tracks = yt,
+                        tracks = prioritizedYt,
                         activeInstance = ytSource ?: ENGINE_YT_INNERTUBE,
                         usedFallback = false
                     )
@@ -628,15 +697,15 @@ class YouTubeMusicService(
 
             val sc = scDeferred.await()
             val label = when {
-                yt.isNotEmpty() && sc.isNotEmpty() -> ENGINE_DIRECT
-                yt.isNotEmpty() -> ytSource ?: ENGINE_YT_INNERTUBE
+                prioritizedYt.isNotEmpty() && sc.isNotEmpty() -> ENGINE_DIRECT
+                prioritizedYt.isNotEmpty() -> ytSource ?: ENGINE_YT_INNERTUBE
                 sc.isNotEmpty() -> ENGINE_SOUNDCLOUD
                 else -> null
             }
-            Triple(yt, sc, label)
+            Triple(prioritizedYt, sc, label)
         }
 
-        val combined = interleaveTracks(ytTracks, scTracks)
+        val combined = prioritizeTracksForRegion(interleaveTracks(ytTracks, scTracks), region)
         if (combined.isNotEmpty()) {
             lastHealthyInstance = activeLabel
             val result = DiscoveryResult(
@@ -674,11 +743,12 @@ class YouTubeMusicService(
         query: String,
         isoRegion: String,
         isTrending: Boolean,
-        hasCustomInstance: Boolean
+        hasCustomInstance: Boolean,
+        hlCode: String = activeRegion.languageCode
     ): Pair<List<Track>, String?> {
         if (!hasCustomInstance) {
             // Engine A: Direct YouTube Music InnerTube JSON POST (~250ms)
-            val ytMusicDirect = runCatching { searchInnerTubeMusic(query, isoRegion) }
+            val ytMusicDirect = runCatching { searchInnerTubeMusic(query, isoRegion, hlCode) }
                 .onFailure { Log.w(TAG, "InnerTube Music search failed for '$query': ${it.message}") }
                 .getOrDefault(emptyList())
             if (ytMusicDirect.isNotEmpty()) {
@@ -686,7 +756,7 @@ class YouTubeMusicService(
             }
 
             // Engine B: Direct YouTube Standard InnerTube JSON POST (~250ms)
-            val ytStdDirect = runCatching { searchInnerTubeStandard(query, isoRegion) }
+            val ytStdDirect = runCatching { searchInnerTubeStandard(query, isoRegion, hlCode) }
                 .onFailure { Log.w(TAG, "InnerTube Standard search failed for '$query': ${it.message}") }
                 .getOrDefault(emptyList())
             if (ytStdDirect.isNotEmpty()) {
@@ -1010,11 +1080,15 @@ class YouTubeMusicService(
     // Engine 0: Direct InnerTube Music & Standard Search (~250ms JSON API)
     // -------------------------------------------------------------------------
 
-    private fun searchInnerTubeMusic(query: String, glCode: String): List<Track> {
+    private fun searchInnerTubeMusic(
+        query: String,
+        glCode: String,
+        hlCode: String = activeRegion.languageCode
+    ): List<Track> {
         val clientJson = JSONObject().apply {
             put("clientName", "WEB_REMIX")
             put("clientVersion", "1.20241127.01.00")
-            put("hl", "en")
+            put("hl", hlCode)
             put("gl", glCode)
         }
         val payload = JSONObject().apply {
@@ -1152,11 +1226,15 @@ class YouTubeMusicService(
         )
     }
 
-    private fun searchInnerTubeStandard(query: String, glCode: String): List<Track> {
+    private fun searchInnerTubeStandard(
+        query: String,
+        glCode: String,
+        hlCode: String = activeRegion.languageCode
+    ): List<Track> {
         val clientJson = JSONObject().apply {
             put("clientName", "WEB")
             put("clientVersion", "2.20241126.01.00")
-            put("hl", "en")
+            put("hl", hlCode)
             put("gl", glCode)
         }
         val payload = JSONObject().apply {
