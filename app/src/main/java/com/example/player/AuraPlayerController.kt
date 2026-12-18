@@ -71,6 +71,7 @@ data class PlayerState(
     val currentIndex: Int = -1,
     val queueContext: QueueContext = QueueContext.DISCOVERY,
     val relatedTrackIds: Set<String> = emptySet(),
+    val priorityTrackIds: Set<String> = emptySet(),
     val isLoadingRelated: Boolean = false,
     val relatedSeedTitle: String? = null,
     val isPlaying: Boolean = false,
@@ -1021,15 +1022,132 @@ class AuraPlayerController(
     }
 
     fun addToQueue(track: Track) {
-        _state.update { current ->
-            if (current.queue.any { it.id == track.id }) {
-                onToast("Already in Up Next queue")
-                current
-            } else {
-                onToast("Added \"${track.title}\" to Up Next")
-                current.copy(queue = current.queue + track)
-            }
+        selectKtvSong(track)
+    }
+
+    /**
+     * KTV Room "Select Song" action:
+     * - If nothing is playing yet, starts singing immediately and returns 0.
+     * - Otherwise appends to the user KTV queue (ahead of auto-fill related tracks if present)
+     *   and returns its 1-based slot number in Up Next.
+     */
+    fun selectKtvSong(track: Track): Int {
+        val current = _state.value
+        if (current.currentTrack == null || current.queue.isEmpty()) {
+            playTrack(track, listOf(track), QueueContext.DISCOVERY)
+            return 0
         }
+        val existingIdx = current.queue.indexOfFirst { it.id == track.id }
+        if (existingIdx > current.currentIndex) {
+            // Already waiting in queue — make sure it's promoted out of auto-related into user KTV queue
+            _state.update { it.copy(relatedTrackIds = it.relatedTrackIds - track.id) }
+            return existingIdx - current.currentIndex
+        }
+        if (existingIdx == current.currentIndex) {
+            return 0
+        }
+
+        val mutable = current.queue.toMutableList()
+        // Insert before auto-fill related tracks so user-selected KTV songs always play before auto-fill
+        val firstAutoIdx = ((current.currentIndex + 1)..mutable.lastIndex)
+            .firstOrNull { mutable[it].id in current.relatedTrackIds }
+        val insertIdx = firstAutoIdx ?: mutable.size
+        mutable.add(insertIdx, track)
+        releasePreloadedDeck()
+        plannedShuffleNextIndex = null
+        _state.update {
+            it.copy(
+                queue = mutable,
+                relatedTrackIds = it.relatedTrackIds - track.id
+            )
+        }
+        return (insertIdx - current.currentIndex).coerceAtLeast(1)
+    }
+
+    /**
+     * KTV Room "Priority" action:
+     * Moves or inserts [track] directly into slot #1 (immediately after the currently singing track)
+     * and marks it with the KTV Priority badge.
+     */
+    fun prioritizeKtvSong(track: Track): Boolean {
+        val current = _state.value
+        if (current.currentTrack == null || current.queue.isEmpty()) {
+            playTrack(track, listOf(track), QueueContext.DISCOVERY)
+            return true
+        }
+        if (current.currentTrack.id == track.id) {
+            replayCurrentSong()
+            return false
+        }
+        val mutable = current.queue.toMutableList()
+        val existingIdx = mutable.indexOfFirst { it.id == track.id }
+        var curIdx = current.currentIndex
+        if (existingIdx >= 0) {
+            mutable.removeAt(existingIdx)
+            if (existingIdx < curIdx) curIdx--
+        }
+        val targetIdx = (curIdx + 1).coerceIn(0, mutable.size)
+        mutable.add(targetIdx, track)
+        releasePreloadedDeck()
+        plannedShuffleNextIndex = null
+        _state.update {
+            it.copy(
+                queue = mutable,
+                currentIndex = curIdx,
+                relatedTrackIds = it.relatedTrackIds - track.id,
+                priorityTrackIds = it.priorityTrackIds + track.id
+            )
+        }
+        return true
+    }
+
+    fun prioritizeQueueIndex(index: Int): Track? {
+        val current = _state.value
+        if (index !in current.queue.indices || index <= current.currentIndex) return null
+        val target = current.queue[index]
+        prioritizeKtvSong(target)
+        return target
+    }
+
+    fun replayCurrentSong() {
+        val current = _state.value
+        if (current.currentTrack == null) return
+        seekTo(0L)
+        if (!current.isPlaying) {
+            mediaController?.play()
+        }
+    }
+
+    /**
+     * Swaps the currently playing track in-place with a dedicated Karaoke Beat version
+     * without disturbing the rest of the KTV room queue.
+     */
+    fun replaceActiveTrackWithBeat(beatTrack: Track) {
+        val current = _state.value
+        val activeIdx = current.currentIndex
+        if (current.queue.isEmpty() || activeIdx !in current.queue.indices) {
+            playTrack(beatTrack, listOf(beatTrack), QueueContext.DISCOVERY)
+            return
+        }
+        cancelActiveCrossfade()
+        releasePreloadedDeck()
+        plannedShuffleNextIndex = null
+        val mutable = current.queue.toMutableList()
+        mutable[activeIdx] = beatTrack
+        recordSessionPlayed(beatTrack.id)
+        _state.update {
+            it.copy(
+                queue = mutable,
+                currentTrack = beatTrack,
+                currentIndex = activeIdx,
+                positionMs = 0L,
+                durationMs = beatTrack.durationSec * 1000L,
+                isBuffering = true
+            )
+        }
+        onTrackChanged(beatTrack)
+        updateAmbientPalette(beatTrack)
+        loadAndPlayTrack(beatTrack)
     }
 
     fun addToQueueSilent(track: Track) {
@@ -1126,7 +1244,8 @@ class AuraPlayerController(
             it.copy(
                 queue = mutable,
                 currentIndex = nextIndex,
-                relatedTrackIds = it.relatedTrackIds - removed.id
+                relatedTrackIds = it.relatedTrackIds - removed.id,
+                priorityTrackIds = it.priorityTrackIds - removed.id
             )
         }
         if (wasActive) {
@@ -1145,10 +1264,11 @@ class AuraPlayerController(
                 queue = listOf(active),
                 currentIndex = 0,
                 relatedTrackIds = emptySet(),
+                priorityTrackIds = emptySet(),
                 isLoadingRelated = false
             )
         }
-        onToast("Cleared upcoming tracks")
+        onToast("Cleared KTV Queue")
     }
 
     private suspend fun resolvePlayableMedia(

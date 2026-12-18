@@ -82,9 +82,59 @@ object AuraEqualizerBus {
 }
 
 /**
+ * Real-time Karaoke Vocal Remover settings (Center-Channel Mid-Side DSP with Bass Retention).
+ */
+data class VocalRemoverSettings(
+    val enabled: Boolean = false,
+    val strength: Float = 0.88f // 0.0f = guide vocal intact, 1.0f = maximum center-vocal cut
+)
+
+/**
+ * Zero-latency in-process bus for real-time Karaoke Vocal Removal shared across playback decks.
+ */
+object KaraokeVocalRemoverBus {
+    private val _settings = MutableStateFlow(VocalRemoverSettings())
+    val settings: StateFlow<VocalRemoverSettings> = _settings.asStateFlow()
+
+    @Volatile
+    var current: VocalRemoverSettings = VocalRemoverSettings()
+        private set
+
+    fun update(newSettings: VocalRemoverSettings) {
+        val normalized = newSettings.copy(
+            strength = newSettings.strength.coerceIn(0f, 1f)
+        )
+        current = normalized
+        _settings.value = normalized
+    }
+
+    fun toggle(): VocalRemoverSettings {
+        val next = current.copy(enabled = !current.enabled)
+        update(next)
+        return next
+    }
+
+    fun setEnabled(enabled: Boolean): VocalRemoverSettings {
+        val next = current.copy(enabled = enabled)
+        update(next)
+        return next
+    }
+
+    fun setStrength(strength: Float): VocalRemoverSettings {
+        val next = current.copy(
+            enabled = true,
+            strength = strength.coerceIn(0f, 1f)
+        )
+        update(next)
+        return next
+    }
+}
+
+/**
  * Real-time 64-bit Biquad IIR Studio Equalizer + Sub-Bass Shelf + Mid-Side Stereo Virtualizer
- * with soft-knee saturation limiter. Works identically on every Android device, Bluetooth
- * headset, speaker, and across both crossfade playback decks.
+ * + Frequency-Selective Karaoke Vocal Remover (preserves <180Hz bass punch & >5.2kHz shimmer
+ * while suppressing center-panned lead vocals). Works identically on every Android device,
+ * Bluetooth speaker, and across all playback decks with zero audio interruption.
  */
 @UnstableApi
 class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
@@ -190,6 +240,46 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             a2 = rawA2 / rawA0
         }
 
+        fun setLowPass(sampleRate: Double, freqHz: Double, q: Double = 0.7071) {
+            val safeFreq = freqHz.coerceIn(30.0, sampleRate * 0.45)
+            val w0 = 2.0 * PI * safeFreq / sampleRate
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+
+            val rawB0 = (1.0 - cosW0) * 0.5
+            val rawB1 = 1.0 - cosW0
+            val rawB2 = (1.0 - cosW0) * 0.5
+            val rawA0 = 1.0 + alpha
+            val rawA1 = -2.0 * cosW0
+            val rawA2 = 1.0 - alpha
+
+            b0 = rawB0 / rawA0
+            b1 = rawB1 / rawA0
+            b2 = rawB2 / rawA0
+            a1 = rawA1 / rawA0
+            a2 = rawA2 / rawA0
+        }
+
+        fun setHighPass(sampleRate: Double, freqHz: Double, q: Double = 0.7071) {
+            val safeFreq = freqHz.coerceIn(30.0, sampleRate * 0.45)
+            val w0 = 2.0 * PI * safeFreq / sampleRate
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+
+            val rawB0 = (1.0 + cosW0) * 0.5
+            val rawB1 = -(1.0 + cosW0)
+            val rawB2 = (1.0 + cosW0) * 0.5
+            val rawA0 = 1.0 + alpha
+            val rawA1 = -2.0 * cosW0
+            val rawA2 = 1.0 - alpha
+
+            b0 = rawB0 / rawA0
+            b1 = rawB1 / rawA0
+            b2 = rawB2 / rawA0
+            a1 = rawA1 / rawA0
+            a2 = rawA2 / rawA0
+        }
+
         private fun setPassthrough() {
             b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
         }
@@ -205,6 +295,11 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
     // 5 main EQ bands + 1 dedicated sub-bass boost shelf
     private val bandFilters = Array(5) { BiquadFilter() }
     private val subBassFilter = BiquadFilter()
+    // Karaoke Vocal Remover crossover filters for Mid channel (preserve <180Hz kick/bass & >5.2kHz shimmer)
+    private val vocalMidBassLowPass = BiquadFilter()
+    private val vocalMidAirHighPass = BiquadFilter()
+    private var smoothedVocalStrength = 0.0
+
     private var appliedSettings: EqualizerSettings? = null
     private var sampleRateHz = 44100.0
     private var channelCount = 2
@@ -216,6 +311,10 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             channelCount = inputAudioFormat.channelCount
             bandFilters.forEach { it.ensureChannels(channelCount) }
             subBassFilter.ensureChannels(channelCount)
+            vocalMidBassLowPass.ensureChannels(1)
+            vocalMidAirHighPass.ensureChannels(1)
+            vocalMidBassLowPass.setLowPass(sampleRateHz, freqHz = 180.0, q = 0.7071)
+            vocalMidAirHighPass.setHighPass(sampleRateHz, freqHz = 5200.0, q = 0.7071)
             appliedSettings = null
             inputAudioFormat
         } else {
@@ -252,47 +351,83 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        val settings = AuraEqualizerBus.current
+        val eqSettings = AuraEqualizerBus.current
+        val vocalSettings = KaraokeVocalRemoverBus.current
+        val targetVocalStrength = if (vocalSettings.enabled) vocalSettings.strength.toDouble().coerceIn(0.0, 1.0) else 0.0
+        val vocalRemoverActive = targetVocalStrength > 0.005 || smoothedVocalStrength > 0.005
+
         val outputBuffer = replaceOutputBuffer(remaining)
 
-        if (!settings.enabled) {
+        if (!eqSettings.enabled && !vocalRemoverActive) {
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
             return
         }
 
-        refreshCoefficientsIfNeeded(settings)
+        if (eqSettings.enabled) {
+            refreshCoefficientsIfNeeded(eqSettings)
+        }
 
         val channels = channelCount.coerceAtLeast(1)
-        val stereoWidth = 1.0 + (settings.virtualizer.toDouble() * 0.75) // 1.0 = normal, 1.75 = wide surround
-        val isStereo = channels == 2 && settings.virtualizer > 0.01f
+        val stereoWidth = if (eqSettings.enabled) 1.0 + (eqSettings.virtualizer.toDouble() * 0.75) else 1.0
+        val useStereoPipeline = channels == 2 && (vocalRemoverActive || (eqSettings.enabled && eqSettings.virtualizer > 0.01f))
         val frameSizeBytes = channels * 2
         val totalFrames = remaining / frameSizeBytes
         val basePos = inputBuffer.position()
+        val smoothCoeff = 0.0035 // ~6ms click-free fade on toggle
 
-        if (isStereo) {
+        if (useStereoPipeline) {
             for (frame in 0 until totalFrames) {
                 val offset = basePos + frame * 4
                 var left = inputBuffer.getShort(offset).toDouble() / 32768.0
                 var right = inputBuffer.getShort(offset + 2).toDouble() / 32768.0
 
-                left *= preampLinear
-                right *= preampLinear
+                // 1) Real-time Frequency-Selective Karaoke Vocal Removal (Mid-Side)
+                if (vocalRemoverActive) {
+                    smoothedVocalStrength += (targetVocalStrength - smoothedVocalStrength) * smoothCoeff
+                    val s = smoothedVocalStrength
+                    if (s > 0.001) {
+                        val mid = 0.5 * (left + right)
+                        val side = 0.5 * (left - right)
 
-                for (b in 0 until 5) {
-                    left = bandFilters[b].process(left, 0)
-                    right = bandFilters[b].process(right, 1)
-                }
-                if (settings.bassBoost > 0.01f) {
-                    left = subBassFilter.process(left, 0)
-                    right = subBassFilter.process(right, 1)
+                        // Keep <180Hz bass/kick punch & >5.2kHz cymbal shimmer while carving out lead vocals
+                        val midBass = vocalMidBassLowPass.process(mid, 0)
+                        val midAir = vocalMidAirHighPass.process(mid, 0)
+                        val midVocalBand = mid - midBass - midAir
+
+                        val processedMid = midBass * (1.0 + 0.14 * s) +
+                            midAir * (1.0 - 0.30 * s) +
+                            midVocalBand * (1.0 - 0.96 * s)
+                        val processedSide = side * (1.0 + 0.34 * s)
+
+                        left = processedMid + processedSide
+                        right = processedMid - processedSide
+                    }
+                } else {
+                    smoothedVocalStrength = 0.0
                 }
 
-                // Mid-Side stereo widening virtualizer
-                val mid = 0.5 * (left + right)
-                val side = 0.5 * (left - right) * stereoWidth
-                left = mid + side
-                right = mid - side
+                // 2) Optional 5-Band Studio Equalizer & Virtualizer
+                if (eqSettings.enabled) {
+                    left *= preampLinear
+                    right *= preampLinear
+
+                    for (b in 0 until 5) {
+                        left = bandFilters[b].process(left, 0)
+                        right = bandFilters[b].process(right, 1)
+                    }
+                    if (eqSettings.bassBoost > 0.01f) {
+                        left = subBassFilter.process(left, 0)
+                        right = subBassFilter.process(right, 1)
+                    }
+
+                    if (eqSettings.virtualizer > 0.01f) {
+                        val mid = 0.5 * (left + right)
+                        val side = 0.5 * (left - right) * stereoWidth
+                        left = mid + side
+                        right = mid - side
+                    }
+                }
 
                 outputBuffer.putShort(softLimitToShort(left))
                 outputBuffer.putShort(softLimitToShort(right))
@@ -302,12 +437,14 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             var ch = 0
             for (i in 0 until totalSamples) {
                 var sample = inputBuffer.getShort(basePos + i * 2).toDouble() / 32768.0
-                sample *= preampLinear
-                for (b in 0 until 5) {
-                    sample = bandFilters[b].process(sample, ch)
-                }
-                if (settings.bassBoost > 0.01f) {
-                    sample = subBassFilter.process(sample, ch)
+                if (eqSettings.enabled) {
+                    sample *= preampLinear
+                    for (b in 0 until 5) {
+                        sample = bandFilters[b].process(sample, ch)
+                    }
+                    if (eqSettings.bassBoost > 0.01f) {
+                        sample = subBassFilter.process(sample, ch)
+                    }
                 }
                 outputBuffer.putShort(softLimitToShort(sample))
                 ch = (ch + 1) % channels
@@ -330,10 +467,13 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         bandFilters.forEach { it.resetState() }
         subBassFilter.resetState()
+        vocalMidBassLowPass.resetState()
+        vocalMidAirHighPass.resetState()
     }
 
     override fun onReset() {
         onFlush()
         appliedSettings = null
+        smoothedVocalStrength = 0.0
     }
 }

@@ -30,7 +30,9 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -63,10 +65,14 @@ import com.example.model.LocalAppLanguage
 import com.example.model.MoodCategory
 import com.example.model.Track
 import com.example.model.formatDuration
+import com.example.model.isKaraokeBeat
 import com.example.model.localizedLabel
 import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
+import com.example.ui.components.KaraokeBeatBadge
+import com.example.ui.components.KtvNeonMagenta
+import com.example.ui.components.KtvStageCyan
 import com.example.ui.components.SeasonalHotTrendSection
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
@@ -90,6 +96,8 @@ import com.example.viewmodel.HomeFeedState
 @Composable
 fun FloatingHomeTopBar(
     isEqualizerEnabled: Boolean,
+    ktvQueueCount: Int = 0,
+    onOpenStage: () -> Unit = {},
     onOpenEqualizer: () -> Unit,
     onImportLocalAudio: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -117,8 +125,80 @@ fun FloatingHomeTopBar(
                 .statusBarsPadding()
                 .padding(top = 6.dp, bottom = 12.dp, start = 14.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            // Left AuraKaraoke Brand + Live KTV Room Queue Counter Pill
+            Row(
+                modifier = Modifier
+                    .height(48.dp)
+                    .liquidBackdropGlass(
+                        shape = pillShape,
+                        cornerRadius = 24.dp,
+                        blurRadius = 4.5.dp,
+                        refractionHeight = 16.dp,
+                        refractionAmount = 30.dp,
+                        surfaceTint = Color(0x280A0D15),
+                        fallbackColor = Color(0xDF12141E),
+                        borderHighlightAlpha = 0.56f,
+                        accentBorderTint = if (ktvQueueCount > 0) KtvStageCyan else KtvNeonMagenta,
+                        overscanMargin = 18.dp
+                    )
+                    .clip(pillShape)
+                    .tactilePressScale(pressedScale = 0.95f, enableHaptic = true, onClick = onOpenStage)
+                    .padding(horizontal = 12.dp)
+                    .testTag("home_karaoke_brand_pill"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(listOf(KtvStageCyan, KtvNeonMagenta))
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = stringResource(R.string.app_name),
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+                if (ktvQueueCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(KtvStageCyan.copy(alpha = 0.22f))
+                            .border(0.75.dp, KtvStageCyan.copy(alpha = 0.60f), RoundedCornerShape(50))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.QueueMusic,
+                            contentDescription = null,
+                            tint = KtvStageCyan,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "$ktvQueueCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KtvStageCyan,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
             // Right Action Liquid Glass Pill (EQ | + Local Audio | Settings Gear)
             Row(
                 modifier = Modifier
@@ -317,6 +397,7 @@ fun HomeScreen(
     onDownloadTrack: (Track) -> Unit,
     onRemoveOfflineTrack: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    onPrioritizeKtvSong: (Track) -> Unit = {},
     onAddToPlaylist: (Track) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -592,6 +673,7 @@ fun HomeScreen(
                     onClick = { onPlayTrack(track, homeState.trendingTracks) },
                     onLikeClick = { onToggleLike(track) },
                     onAddToQueue = { onAddToQueue(track) },
+                    onPrioritizeKtv = { onPrioritizeKtvSong(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
                     downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
                     onDownloadClick = { onDownloadTrack(track) },
@@ -774,33 +856,13 @@ private fun TrendingEditorialCard(
     ) {
         Box {
             TrackArtwork(track = track, size = 160.dp, cornerRadius = 16.dp)
-            if (track.vibeBadge.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xCC0A0F1D))
-                        .border(0.75.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(50))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = track.vibeBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AuraCyan,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-            } else {
-                TrackSourceBadge(
-                    sourceType = track.sourceType,
-                    compact = true,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                )
-            }
+            KaraokeBeatBadge(
+                isBeat = track.isKaraokeBeat,
+                compact = true,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

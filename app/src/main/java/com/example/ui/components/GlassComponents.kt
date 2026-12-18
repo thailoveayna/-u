@@ -46,7 +46,9 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -78,6 +80,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -86,6 +89,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
+import com.example.R
 import com.example.data.DemoCatalog
 import java.io.File
 import com.example.model.AmbientPalette
@@ -93,6 +97,7 @@ import com.example.model.DownloadStatus
 import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.formatDuration
+import com.example.model.isKaraokeBeat
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
 import com.example.ui.theme.AuraViolet
@@ -547,6 +552,7 @@ fun GlassTrackRow(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier,
+    onPrioritizeKtv: (() -> Unit)? = null,
     downloadStatus: DownloadStatus = DownloadStatus.Idle,
     onDownloadClick: (() -> Unit)? = null,
     onRemoveDownloadClick: (() -> Unit)? = null,
@@ -567,11 +573,6 @@ fun GlassTrackRow(
         animationSpec = tween(260),
         label = "track_row_border"
     )
-    val heartScale by animateFloatAsState(
-        targetValue = if (isLiked) 1.15f else 1.0f,
-        animationSpec = AuraMotion.AppleBouncyIconSpring,
-        label = "track_row_heart_scale"
-    )
 
     GlassSurface(
         modifier = modifier
@@ -580,14 +581,14 @@ fun GlassTrackRow(
         shape = RoundedCornerShape(18.dp),
         containerColor = rowBg,
         borderColor = rowBorder,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+        contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
         ) {
-            TrackArtwork(track = track, size = 52.dp, cornerRadius = 12.dp)
-            Spacer(modifier = Modifier.width(12.dp))
+            TrackArtwork(track = track, size = 50.dp, cornerRadius = 12.dp)
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
@@ -596,12 +597,12 @@ fun GlassTrackRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    TrackSourceBadge(sourceType = track.sourceType, compact = true)
+                    KaraokeBeatBadge(isBeat = track.isKaraokeBeat, compact = true)
                     Text(
                         text = track.artist,
                         style = MaterialTheme.typography.bodySmall,
@@ -619,30 +620,41 @@ fun GlassTrackRow(
                     }
                 }
             }
-            if (supportsOfflineDownload) {
-                TrackDownloadActionButton(
-                    status = downloadStatus,
-                    onDownload = { onDownloadClick?.invoke() },
-                    onRemoveDownload = { onRemoveDownloadClick?.invoke() },
-                    modifier = Modifier.testTag("track_download_${track.id}")
-                )
-            }
+            // 1-tap KTV Select Song (+ Add to Room Queue)
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onLikeClick()
+                    onAddToQueue()
                 },
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("track_ktv_select_${track.id}")
             ) {
                 Icon(
-                    imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = if (isLiked) "Unlike track" else "Like track",
-                    tint = if (isLiked) AuraRose else InkSecondary,
-                    modifier = Modifier.graphicsLayer {
-                        scaleX = heartScale
-                        scaleY = heartScale
-                    }
+                    imageVector = Icons.Default.PlaylistAdd,
+                    contentDescription = stringResource(R.string.ktv_select_song),
+                    tint = KtvStageCyan,
+                    modifier = Modifier.size(22.dp)
                 )
+            }
+            // 1-tap KTV Prioritize #1 (Sing Next)
+            if (onPrioritizeKtv != null) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPrioritizeKtv()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("track_ktv_prioritize_${track.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VerticalAlignTop,
+                        contentDescription = stringResource(R.string.ktv_prioritize_song),
+                        tint = KtvPriorityAmber,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
             }
             Box {
                 IconButton(
@@ -661,14 +673,35 @@ fun GlassTrackRow(
                     containerColor = Color(0xFF171926)
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Add to Up Next", color = InkPrimary) },
+                        text = { Text(stringResource(R.string.ktv_select_song), color = KtvStageCyan) },
                         onClick = {
                             menuExpanded = false
                             onAddToQueue()
                         }
                     )
+                    if (onPrioritizeKtv != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.ktv_prioritize_song), color = KtvPriorityAmber) },
+                            onClick = {
+                                menuExpanded = false
+                                onPrioritizeKtv()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
-                        text = { Text("Add to Playlist", color = InkPrimary) },
+                        text = {
+                            Text(
+                                text = if (isLiked) "♥ ${stringResource(R.string.liked_songs)}" else "♡ ${stringResource(R.string.liked_songs)}",
+                                color = if (isLiked) AuraRose else InkPrimary
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onLikeClick()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.add_to_playlist), color = InkPrimary) },
                         onClick = {
                             menuExpanded = false
                             onAddToPlaylist()

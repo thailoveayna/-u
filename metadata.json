@@ -1,6 +1,6 @@
 {
-  "name": "AuraMusic",
-  "description": "Glassmorphic ad-free YouTube Music client with dynamic album ambient lighting, Piped/Invidious streaming, synced LRCLIB lyrics, Media3 background playback, and cloud sync.",
+  "name": "AuraKaraoke",
+  "description": "Liquid Glass KTV Karaoke app with Beat-first songbook, real-time DSP vocal remover, 120fps word-synced stage lyrics, and KTV priority queue.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -38,6 +38,7 @@ import com.example.model.UiState
 import com.example.model.UserPlaylist
 import com.example.model.UserSettings
 import com.example.model.formatFileSize
+import com.example.model.isKaraokeBeat
 import com.example.model.sanitizeFirestoreId
 import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputMonitor
@@ -49,8 +50,10 @@ import com.example.player.DiscoveryChorusPreviewPlayer
 import com.example.player.DiscoveryPreviewState
 import com.example.player.EqualizerPreset
 import com.example.player.EqualizerSettings
+import com.example.player.KaraokeVocalRemoverBus
 import com.example.player.PlayerState
 import com.example.player.QueueContext
+import com.example.player.VocalRemoverSettings
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -93,7 +96,14 @@ data class SearchUiState(
     val results: List<Track> = emptyList(),
     val isSearching: Boolean = false,
     val hasSearched: Boolean = false,
+    val beatPriorityOnly: Boolean = true,
     val activeInstance: String? = null
+)
+
+data class KaraokeStageState(
+    val lyricOffsetMs: Long = 0L,
+    val largeLyrics: Boolean = true,
+    val isFindingBeat: Boolean = false
 )
 
 data class DiscoveryDeckState(
@@ -181,6 +191,10 @@ class AuraMusicViewModel(
     @Volatile private var isDiscoveryTabVisible: Boolean = false
     val audioSpectrum: StateFlow<AudioSpectrumFrame> = AudioSpectrumBus.spectrum
     val equalizerSettings: StateFlow<EqualizerSettings> = AuraEqualizerBus.settings
+    val vocalRemoverSettings: StateFlow<VocalRemoverSettings> = KaraokeVocalRemoverBus.settings
+    private val _karaokeStageState = MutableStateFlow(KaraokeStageState())
+    val karaokeStageState: StateFlow<KaraokeStageState> = _karaokeStageState.asStateFlow()
+    private var findBeatJob: Job? = null
     val audioOutputDevice: StateFlow<AudioOutputDevice> = audioOutputMonitor.activeDevice
     val visualEffects: StateFlow<VisualEffectsPrefs> = appPreferences.visualEffects
     val activeLanguage: StateFlow<AppLanguage> = appPreferences.selectedLanguage
@@ -759,6 +773,10 @@ class AuraMusicViewModel(
     }
 
     private fun onActiveTrackChanged(track: Track) {
+        _karaokeStageState.update { it.copy(lyricOffsetMs = 0L, isFindingBeat = false) }
+        if (track.isKaraokeBeat && KaraokeVocalRemoverBus.current.enabled) {
+            KaraokeVocalRemoverBus.setEnabled(false)
+        }
         loadLyricsForTrack(track)
         recordListeningHistory(track)
     }
@@ -1106,6 +1124,7 @@ class AuraMusicViewModel(
                 val preview = youtubeService.searchMusic(
                     query = trimmed,
                     region = activeRegionSnapshot,
+                    prioritizeKaraokeBeat = _searchState.value.beatPriorityOnly,
                     onPartialResult = { partial ->
                         if (_searchState.value.query.trim() == trimmed && !_searchState.value.hasSearched) {
                             val topInstant = partial.tracks.take(6)
@@ -1181,6 +1200,7 @@ class AuraMusicViewModel(
             val result = youtubeService.searchMusic(
                 query = q,
                 region = activeRegionSnapshot,
+                prioritizeKaraokeBeat = _searchState.value.beatPriorityOnly,
                 onPartialResult = { partial ->
                     if (partial.tracks.isNotEmpty()) {
                         _searchState.update {
@@ -1264,8 +1284,109 @@ class AuraMusicViewModel(
         playerController.playTrack(track, queueContext, origin)
     }
 
+    fun toggleSearchBeatPriority() {
+        val next = !_searchState.value.beatPriorityOnly
+        _searchState.update { it.copy(beatPriorityOnly = next) }
+        val q = _searchState.value.query.trim()
+        if (q.isNotEmpty()) {
+            if (_searchState.value.hasSearched) {
+                submitSearch(q)
+            } else {
+                updateSearchQuery(q)
+            }
+        }
+    }
+
     fun addToQueue(track: Track) {
-        playerController.addToQueue(track)
+        selectKtvSong(track)
+    }
+
+    fun selectKtvSong(track: Track, addedToastTemplate: String? = null) {
+        discoveryPreviewPlayer.stopPreview()
+        val slot = playerController.selectKtvSong(track)
+        if (slot > 0) {
+            val msg = if (!addedToastTemplate.isNullOrBlank()) {
+                addedToastTemplate.format(track.title, slot)
+            } else {
+                "Đã chọn \"${track.title}\" (#$slot)"
+            }
+            showToast(msg)
+        }
+    }
+
+    fun prioritizeKtvSong(track: Track, prioritizedToastTemplate: String? = null) {
+        discoveryPreviewPlayer.stopPreview()
+        val prioritized = playerController.prioritizeKtvSong(track)
+        if (prioritized) {
+            val msg = if (!prioritizedToastTemplate.isNullOrBlank()) {
+                prioritizedToastTemplate.format(track.title)
+            } else {
+                "Đã ưu tiên \"${track.title}\" lên vị trí #1!"
+            }
+            showToast(msg)
+        }
+    }
+
+    fun prioritizeQueueIndex(index: Int, prioritizedToastTemplate: String? = null) {
+        val promoted = playerController.prioritizeQueueIndex(index) ?: return
+        val msg = if (!prioritizedToastTemplate.isNullOrBlank()) {
+            prioritizedToastTemplate.format(promoted.title)
+        } else {
+            "Đã ưu tiên \"${promoted.title}\" lên vị trí #1!"
+        }
+        showToast(msg)
+    }
+
+    fun replayCurrentSong(toastText: String? = null) {
+        playerController.replayCurrentSong()
+        if (!toastText.isNullOrBlank()) {
+            showToast(toastText)
+        }
+    }
+
+    fun toggleVocalRemover(onLabel: String? = null, offLabel: String? = null) {
+        val updated = KaraokeVocalRemoverBus.toggle()
+        val label = if (updated.enabled) onLabel else offLabel
+        if (!label.isNullOrBlank()) {
+            showToast(label)
+        }
+    }
+
+    fun setVocalRemoverStrength(strength: Float) {
+        KaraokeVocalRemoverBus.setStrength(strength)
+    }
+
+    fun nudgeLyricOffset(deltaMs: Long) {
+        _karaokeStageState.update { state ->
+            state.copy(lyricOffsetMs = (state.lyricOffsetMs + deltaMs).coerceIn(-10_000L, 10_000L))
+        }
+    }
+
+    fun resetLyricOffset() {
+        _karaokeStageState.update { it.copy(lyricOffsetMs = 0L) }
+    }
+
+    fun toggleLargeLyrics() {
+        _karaokeStageState.update { it.copy(largeLyrics = !it.largeLyrics) }
+    }
+
+    fun findAndSwitchToBeat(switchedToastTemplate: String, fallbackToast: String) {
+        val active = playerState.value.currentTrack ?: return
+        if (_karaokeStageState.value.isFindingBeat) return
+        findBeatJob?.cancel()
+        findBeatJob = viewModelScope.launch {
+            _karaokeStageState.update { it.copy(isFindingBeat = true) }
+            val beatTrack = youtubeService.findKaraokeBeatAlternative(active, _activeRegion.value)
+            _karaokeStageState.update { it.copy(isFindingBeat = false) }
+            if (beatTrack != null && beatTrack.id != active.id) {
+                KaraokeVocalRemoverBus.setEnabled(false)
+                playerController.replaceActiveTrackWithBeat(beatTrack)
+                showToast(switchedToastTemplate.format(beatTrack.title))
+            } else {
+                KaraokeVocalRemoverBus.setEnabled(true)
+                showToast(fallbackToast)
+            }
+        }
     }
 
     // --- Tinder-Style Music Discovery Card Deck ---

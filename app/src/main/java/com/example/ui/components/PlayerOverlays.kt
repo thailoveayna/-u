@@ -54,10 +54,12 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -115,6 +117,7 @@ import com.example.model.Track
 import com.example.model.UserPlaylist
 import com.example.model.UserSettings
 import com.example.model.formatDurationMs
+import com.example.model.isKaraokeBeat
 import com.example.player.PlayerState
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
@@ -142,6 +145,7 @@ enum class MainNavTab(
 fun FloatingMiniPlayer(
     playerState: PlayerState,
     isLiked: Boolean,
+    isVocalRemoverEnabled: Boolean = false,
     onExpand: () -> Unit,
     onDragExpandStart: () -> Unit = {},
     onDragExpandDelta: (Float) -> Unit = {},
@@ -300,13 +304,37 @@ fun FloatingMiniPlayer(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = animatedTrack.artist,
-                                style = MaterialTheme.typography.bodySmall.copy(shadow = crispShadow),
-                                color = Color.White.copy(alpha = 0.84f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            val upcomingKtvCount = (playerState.queue.size - playerState.currentIndex - 1).coerceAtLeast(0)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                KaraokeBeatBadge(isBeat = animatedTrack.isKaraokeBeat, compact = true)
+                                if (isVocalRemoverEnabled) {
+                                    Icon(
+                                        imageVector = Icons.Default.MicOff,
+                                        contentDescription = stringResource(R.string.karaoke_vocal_remove_on),
+                                        tint = KtvNeonMagenta,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                Text(
+                                    text = animatedTrack.artist,
+                                    style = MaterialTheme.typography.bodySmall.copy(shadow = crispShadow),
+                                    color = Color.White.copy(alpha = 0.84f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (upcomingKtvCount > 0) {
+                                    Text(
+                                        text = "+$upcomingKtvCount",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = KtvStageCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }

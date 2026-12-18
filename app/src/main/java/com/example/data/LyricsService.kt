@@ -33,7 +33,7 @@ class LyricsService(
         private val INLINE_WORD_TAG_REGEX = Regex("""[<\[]((\d{1,2}):(\d{2})(?:\.(\d{1,3}))?)[>\]]""")
         private val WHITESPACE_SPLIT_REGEX = Regex("""\s+""")
         private val PAREN_NOISE_REGEX = Regex(
-            """[\(\[\{][^)\]}]*(?:official|video|mv|m/v|audio|lyric|vietsub|karaoke|visualizer|hd|4k|live|prod\.|feat\.|ft\.|remix|speed up|slowed|reverb)[^)\]}]*[\)\]\}]""",
+            """[\(\[\{][^)\]}]*(?:official|video|mv|m/v|audio|lyric|vietsub|karaoke|beat|instrumental|off\s*vocal|tone|tông|nhạc\s*sống|nhac\s*song|ktv|visualizer|hd|4k|live|prod\.|feat\.|ft\.|remix|speed up|slowed|reverb|伴奏|カラオケ)[^)\]}]*[\)\]\}]""",
             RegexOption.IGNORE_CASE
         )
         private val TRAILING_PIPE_REGEX = Regex("""\s*[\|•]\s*.*$""")
@@ -453,8 +453,16 @@ class LyricsService(
         return input
             .let { TRAILING_PIPE_REGEX.replace(it, "") }
             .let { PAREN_NOISE_REGEX.replace(it, "") }
-            .replace(Regex("""\b(?:Official\s+MV|Official\s+Music\s+Video|M/V|MV)\b""", RegexOption.IGNORE_CASE), "")
+            .replace(
+                Regex(
+                    """\b(?:Official\s+MV|Official\s+Music\s+Video|M/V|MV|Karaoke|Beat\s+Chuẩn|Beat\s+Chuan|Beat\s+Gốc|Beat\s+Goc|Beat|Instrumental|Off\s*Vocal|Backing\s*Track|Tone\s+Nam|Tone\s+Nữ|Tone\s+Nu|Tông\s+Nam|Tông\s+Nữ|Nhạc\s+Sống|Nhac\s+Song|KTV|HD|4K)\b|伴奏|消音|カラオケ|オフボーカル""",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
             .replace(" - Topic", "", ignoreCase = true)
+            .replace(Regex("""\s*[-–—]\s*$"""), "")
+            .replace(Regex("""^\s*[-–—]\s*"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim()
     }
@@ -462,7 +470,13 @@ class LyricsService(
     private fun cleanArtistText(input: String): String {
         return input
             .replace(" - Topic", "", ignoreCase = true)
-            .replace(Regex("""\b(?:Official|VEVO|Music|Channel|Records|Entertainment)\b""", RegexOption.IGNORE_CASE), "")
+            .replace(
+                Regex(
+                    """\b(?:Official|VEVO|Music|Channel|Records|Entertainment|Karaoke|Beat|KTV|Production|Studio)\b|伴奏|カラオケ""",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
             .let { FEAT_TAIL_REGEX.replace(it, "") }
             .replace(Regex("""\s+"""), " ")
             .trim()

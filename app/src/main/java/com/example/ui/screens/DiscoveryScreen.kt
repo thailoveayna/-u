@@ -89,8 +89,10 @@ import com.example.model.MoodCategory
 import com.example.model.Track
 import com.example.model.formatDuration
 import com.example.model.formatDurationMs
+import com.example.model.isKaraokeBeat
 import com.example.model.localizedLabel
 import com.example.player.DiscoveryPreviewState
+import com.example.ui.components.KaraokeBeatBadge
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
 import com.example.ui.components.tactilePressScale
@@ -683,6 +685,7 @@ private fun DiscoveryTrackCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                KaraokeBeatBadge(isBeat = track.isKaraokeBeat, compact = false)
                 TrackSourceBadge(sourceType = track.sourceType)
                 if (!track.vibeBadge.isNullOrBlank()) {
                     Box(

@@ -106,6 +106,7 @@ fun LibraryScreen(
     onDownloadTrack: (Track) -> Unit,
     onRemoveOfflineTrack: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    onPrioritizeKtvSong: (Track) -> Unit = {},
     onAddToPlaylist: (Track) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
     onRenamePlaylist: (String, String) -> Unit,
@@ -179,6 +180,7 @@ fun LibraryScreen(
                 onDownloadTrack = onDownloadTrack,
                 onRemoveOfflineTrack = onRemoveOfflineTrack,
                 onAddToQueue = onAddToQueue,
+                onPrioritizeKtvSong = onPrioritizeKtvSong,
                 onAddToPlaylist = onAddToPlaylist,
                 onRename = { renameTarget = activePlaylist },
                 onDelete = {
@@ -203,6 +205,7 @@ fun LibraryScreen(
                 onDownloadTrack = onDownloadTrack,
                 onRemoveOfflineTrack = onRemoveOfflineTrack,
                 onAddToQueue = onAddToQueue,
+                onPrioritizeKtvSong = onPrioritizeKtvSong,
                 onAddToPlaylist = onAddToPlaylist
             )
         } else if (route == "offline") {
@@ -225,6 +228,7 @@ fun LibraryScreen(
                 onDownloadTrack = onDownloadTrack,
                 onRemoveOfflineTrack = onRemoveOfflineTrack,
                 onAddToQueue = onAddToQueue,
+                onPrioritizeKtvSong = onPrioritizeKtvSong,
                 onAddToPlaylist = onAddToPlaylist,
                 emptyMessage = stringResource(R.string.offline_downloads_empty)
             )
@@ -478,6 +482,7 @@ fun LibraryScreen(
                         onClick = { onPlayTrack(track, localTracks) },
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },
+                        onPrioritizeKtv = { onPrioritizeKtvSong(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         modifier = Modifier
                             .animateItem()
@@ -714,6 +719,7 @@ private fun PlaylistDetailView(
     onDownloadTrack: (Track) -> Unit,
     onRemoveOfflineTrack: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    onPrioritizeKtvSong: (Track) -> Unit = {},
     onAddToPlaylist: (Track) -> Unit,
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
@@ -811,6 +817,7 @@ private fun PlaylistDetailView(
                     onClick = { onPlayTrack(track, tracks) },
                     onLikeClick = { onToggleLike(track) },
                     onAddToQueue = { onAddToQueue(track) },
+                    onPrioritizeKtv = { onPrioritizeKtvSong(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
                     downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
                     onDownloadClick = { onDownloadTrack(track) },

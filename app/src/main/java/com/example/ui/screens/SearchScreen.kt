@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -63,6 +65,7 @@ import com.example.model.Track
 import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
+import com.example.ui.components.KtvStageCyan
 import com.example.ui.components.appleSlidePopIn
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
@@ -95,6 +98,8 @@ fun SearchScreen(
     onDownloadTrack: (Track) -> Unit,
     onRemoveOfflineTrack: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    onPrioritizeKtvSong: (Track) -> Unit = {},
+    onToggleBeatPriority: () -> Unit = {},
     onAddToPlaylist: (Track) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -250,7 +255,57 @@ fun SearchScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Karaoke Beat Priority Filter Chip (ON by default)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val beatOn = searchState.beatPriorityOnly
+            Row(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (beatOn) KtvStageCyan.copy(alpha = 0.22f)
+                        else Color.White.copy(alpha = 0.08f)
+                    )
+                    .border(
+                        width = 0.9.dp,
+                        color = if (beatOn) KtvStageCyan.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.20f),
+                        shape = RoundedCornerShape(50)
+                    )
+                    .tactilePressScale(
+                        pressedScale = 0.94f,
+                        enableHaptic = true,
+                        onClick = onToggleBeatPriority
+                    )
+                    .padding(horizontal = 12.dp)
+                    .testTag("search_beat_priority_chip"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = null,
+                    tint = if (beatOn) KtvStageCyan else InkSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = stringResource(R.string.karaoke_beat_priority_chip),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (beatOn) Color.White else InkSecondary,
+                    fontWeight = if (beatOn) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -501,6 +556,7 @@ fun SearchScreen(
                             },
                             onLikeClick = { onToggleLike(track) },
                             onAddToQueue = { onAddToQueue(track) },
+                            onPrioritizeKtv = { onPrioritizeKtvSong(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
                             downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
                             onDownloadClick = { onDownloadTrack(track) },
@@ -540,6 +596,7 @@ fun SearchScreen(
                         onClick = { onPlayTrack(track, searchState.results) },
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },
+                        onPrioritizeKtv = { onPrioritizeKtvSong(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
                         onDownloadClick = { onDownloadTrack(track) },

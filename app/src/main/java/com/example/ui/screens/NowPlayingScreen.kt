@@ -82,6 +82,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
@@ -146,10 +147,12 @@ import com.example.model.SleepTimerMode
 import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.formatDurationMs
+import com.example.model.isKaraokeBeat
 import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputType
 import com.example.player.AudioSpectrumFrame
 import com.example.player.PlayerState
+import com.example.player.VocalRemoverSettings
 import androidx.compose.ui.graphics.lerp
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppleMusicLyricsStage
@@ -158,6 +161,10 @@ import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.FullBleedDissolvedArtwork
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.InlineMinimalLyricLine
+import com.example.ui.components.KaraokeBeatBadge
+import com.example.ui.components.KaraokeStageControlDeck
+import com.example.ui.components.KtvPriorityAmber
+import com.example.ui.components.KtvStageCyan
 import com.example.ui.components.LocalLiquidBackdropState
 import com.example.ui.components.MediaVolumeControlRow
 import com.example.ui.components.TrackArtwork
@@ -166,6 +173,7 @@ import com.example.ui.components.liquidBackdropGlass
 import com.example.ui.components.liquidBackdropSource
 import com.example.ui.components.rememberLiquidBackdropState
 import com.example.ui.components.tactilePressScale
+import com.example.viewmodel.KaraokeStageState
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
 import com.example.ui.theme.GlassBorderSubtle
@@ -212,12 +220,21 @@ fun NowPlayingScreen(
     onRemoveQueueItem: (Int) -> Unit,
     onClearUpcomingQueue: () -> Unit,
     onRefreshRelatedQueue: () -> Unit,
-    onRetryLyrics: () -> Unit
+    onRetryLyrics: () -> Unit,
+    vocalRemoverSettings: VocalRemoverSettings = VocalRemoverSettings(),
+    karaokeStageState: KaraokeStageState = KaraokeStageState(),
+    onToggleVocalRemover: () -> Unit = {},
+    onVocalStrengthChange: (Float) -> Unit = {},
+    onFindBeat: () -> Unit = {},
+    onReplaySong: () -> Unit = {},
+    onPrioritizeQueueIndex: (Int) -> Unit = {},
+    onNudgeLyricOffset: (Long) -> Unit = {},
+    onResetLyricOffset: () -> Unit = {}
 ) {
-    var activeTab by remember { mutableStateOf(PlayerTab.PLAYER) }
+    var activeTab by remember { mutableStateOf(PlayerTab.LYRICS) }
     BackHandler {
-        if (activeTab != PlayerTab.PLAYER) {
-            activeTab = PlayerTab.PLAYER
+        if (activeTab != PlayerTab.LYRICS) {
+            activeTab = PlayerTab.LYRICS
         } else {
             onCollapse()
         }
@@ -589,11 +606,13 @@ fun NowPlayingScreen(
                             PlayerTab.UP_NEXT -> QueueTabContent(
                                 queue = playerState.queue,
                                 currentIndex = playerState.currentIndex,
+                                priorityTrackIds = playerState.priorityTrackIds,
                                 relatedTrackIds = playerState.relatedTrackIds,
                                 isLoadingRelated = playerState.isLoadingRelated,
                                 relatedSeedTitle = playerState.relatedSeedTitle,
                                 accent = accent,
                                 onJumpTo = onJumpToQueueIndex,
+                                onPrioritizeItem = onPrioritizeQueueIndex,
                                 onMoveItem = onMoveQueueItem,
                                 onRemoveItem = onRemoveQueueItem,
                                 onClearUpcoming = onClearUpcomingQueue,
@@ -603,7 +622,7 @@ fun NowPlayingScreen(
                             PlayerTab.LYRICS -> AppleMusicLyricsStage(
                                 track = track,
                                 lyricsState = lyricsState,
-                                positionMs = playerState.positionMs,
+                                positionMs = (playerState.positionMs + karaokeStageState.lyricOffsetMs).coerceAtLeast(0L),
                                 accent = accent,
                                 onSeekTo = onSeekTo,
                                 onRetry = onRetryLyrics,
@@ -615,14 +634,44 @@ fun NowPlayingScreen(
                     }
                 }
 
+                val nextQueuedTrack = playerState.queue.getOrNull(playerState.currentIndex + 1)
+                val isNextPrioritized = nextQueuedTrack != null && nextQueuedTrack.id in playerState.priorityTrackIds
+                val upcomingQueueCount = (playerState.queue.size - playerState.currentIndex - 1).coerceAtLeast(0)
+
+                // Neon Stage Karaoke Control Deck (Vocal Cut + Strength + Find Beat + Replay + Next + Sync + Next #1 Strip)
+                if (activeTab != PlayerTab.UP_NEXT) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    KaraokeStageControlDeck(
+                        track = track,
+                        nextQueuedTrack = nextQueuedTrack,
+                        isNextPrioritized = isNextPrioritized,
+                        upcomingCount = upcomingQueueCount,
+                        vocalRemover = vocalRemoverSettings,
+                        stageState = karaokeStageState,
+                        showLyricSyncControls = activeTab == PlayerTab.LYRICS,
+                        onToggleVocalRemover = onToggleVocalRemover,
+                        onVocalStrengthChange = onVocalStrengthChange,
+                        onFindBeat = onFindBeat,
+                        onReplaySong = onReplaySong,
+                        onNextSong = onSkipNext,
+                        onOpenQueue = { activeTab = PlayerTab.UP_NEXT },
+                        onNudgeLyricOffset = onNudgeLyricOffset,
+                        onResetLyricOffset = onResetLyricOffset,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Bottom Utility Dock (Lyrics • Timer • Crystal Liquid Glass Audio Output Pill • Speed • Queue)
+                // Bottom Utility Dock (Lyrics • Timer • Crystal Liquid Glass Audio Output Pill • Speed • KTV Queue)
                 AppleBottomUtilityDock(
                     activeTab = activeTab,
                     audioOutputDevice = audioOutputDevice,
                     sleepTimerActive = playerState.sleepTimerMode != SleepTimerMode.OFF,
                     playbackSpeed = playerState.playbackSpeed,
+                    upcomingQueueCount = upcomingQueueCount,
                     accent = accent,
                     onToggleLyrics = {
                         activeTab = if (activeTab == PlayerTab.LYRICS) PlayerTab.PLAYER else PlayerTab.LYRICS
@@ -631,7 +680,7 @@ fun NowPlayingScreen(
                     onOpenAudioOutput = onOpenAudioOutput,
                     onOpenPlaybackSpeed = onOpenPlaybackSpeed,
                     onToggleQueue = {
-                        activeTab = if (activeTab == PlayerTab.UP_NEXT) PlayerTab.PLAYER else PlayerTab.UP_NEXT
+                        activeTab = if (activeTab == PlayerTab.UP_NEXT) PlayerTab.LYRICS else PlayerTab.UP_NEXT
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1270,6 +1319,7 @@ private fun AppleBottomUtilityDock(
     audioOutputDevice: AudioOutputDevice,
     sleepTimerActive: Boolean,
     playbackSpeed: Float,
+    upcomingQueueCount: Int = 0,
     accent: Color,
     onToggleLyrics: () -> Unit,
     onOpenSleepTimer: () -> Unit,
@@ -1378,18 +1428,37 @@ private fun AppleBottomUtilityDock(
             )
         }
 
-        // Up Next Queue button
+        // KTV Room Queue button with live count badge
         DockMinimalCircleButton(
             active = activeTab == PlayerTab.UP_NEXT,
             onClick = onToggleQueue,
             modifier = Modifier.testTag("player_tab_up_next")
         ) {
-            Icon(
-                imageVector = Icons.Default.QueueMusic,
-                contentDescription = "Up Next Queue",
-                tint = if (activeTab == PlayerTab.UP_NEXT) Color.White else Color.White.copy(alpha = 0.78f),
-                modifier = Modifier.size(22.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.QueueMusic,
+                    contentDescription = stringResource(R.string.ktv_queue_title),
+                    tint = if (activeTab == PlayerTab.UP_NEXT) KtvStageCyan else Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(22.dp)
+                )
+                if (upcomingQueueCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .clip(CircleShape)
+                            .background(KtvStageCyan)
+                            .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (upcomingQueueCount > 9) "9+" else "$upcomingQueueCount",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                            color = Color(0xFF06131C),
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1607,11 +1676,13 @@ private fun ResonantWaveSeekBar(
 private fun QueueTabContent(
     queue: List<Track>,
     currentIndex: Int,
+    priorityTrackIds: Set<String> = emptySet(),
     relatedTrackIds: Set<String>,
     isLoadingRelated: Boolean,
     relatedSeedTitle: String?,
     accent: Color,
     onJumpTo: (Int) -> Unit,
+    onPrioritizeItem: (Int) -> Unit = {},
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
     onClearUpcoming: () -> Unit,
@@ -1641,7 +1712,7 @@ private fun QueueTabContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${stringResource(R.string.up_next_title)} (${queue.size})",
+                    text = "${stringResource(R.string.ktv_queue_title)} (${queue.size})",
                     style = MaterialTheme.typography.titleLarge,
                     color = Color.White,
                     fontWeight = FontWeight.Bold
@@ -1705,6 +1776,8 @@ private fun QueueTabContent(
             ) {
                 itemsIndexed(queue, key = { _, t -> t.id }) { index, track ->
                     val isCurrent = index == currentIndex
+                    val ktvSlot = index - currentIndex
+                    val isPrioritized = ktvSlot > 0 && track.id in priorityTrackIds
                     val isRelated = index > currentIndex && track.id in relatedTrackIds
 
                     Column(
@@ -1748,11 +1821,13 @@ private fun QueueTabContent(
                             shape = RoundedCornerShape(16.dp),
                             containerColor = when {
                                 isCurrent -> accent.copy(alpha = 0.24f)
+                                isPrioritized -> KtvPriorityAmber.copy(alpha = 0.14f)
                                 isRelated -> AuraCyan.copy(alpha = 0.09f)
                                 else -> GlassFillLight
                             },
                             borderColor = when {
                                 isCurrent -> accent.copy(alpha = 0.72f)
+                                isPrioritized -> KtvPriorityAmber.copy(alpha = 0.62f)
                                 isRelated -> AuraCyan.copy(alpha = 0.32f)
                                 else -> GlassBorderSubtle
                             },
@@ -1763,49 +1838,80 @@ private fun QueueTabContent(
                                 .testTag("queue_item_$index")
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                TrackArtwork(track = track, size = 44.dp, cornerRadius = 10.dp)
+                                // KTV Slot Number (#1, #2, ...) or Artwork
+                                if (ktvSlot > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(28.dp)
+                                            .padding(end = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "#$ktvSlot",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (ktvSlot == 1 || isPrioritized) KtvPriorityAmber else KtvStageCyan,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                                TrackArtwork(track = track, size = 42.dp, cornerRadius = 10.dp)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = track.title,
                                         style = MaterialTheme.typography.titleSmall,
                                         color = if (isCurrent) Color.White else InkPrimary,
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        fontWeight = if (isCurrent || ktvSlot == 1) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
+                                        KaraokeBeatBadge(isBeat = track.isKaraokeBeat, compact = true)
+                                        if (isPrioritized) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(KtvPriorityAmber.copy(alpha = 0.22f))
+                                                    .border(0.6.dp, KtvPriorityAmber.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.ktv_priority_badge),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                    color = KtvPriorityAmber,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                         Text(
-                                            text = if (isCurrent) "Đang phát • ${track.artist}" else track.artist,
+                                            text = track.artist,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (isCurrent) AuraCyan else InkSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        if (isRelated) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(50))
-                                                    .background(AuraCyan.copy(alpha = 0.18f))
-                                                    .border(0.6.dp, AuraCyan.copy(alpha = 0.45f), RoundedCornerShape(50))
-                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = stringResource(R.string.related_vibe_chip),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = AuraCyan,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
                                     }
                                 }
-                                if (index > 0) {
+                                // 1-tap KTV Promote to #1 (Priority) for any song behind #1
+                                if (ktvSlot > 1) {
+                                    IconButton(
+                                        onClick = { onPrioritizeItem(index) },
+                                        modifier = Modifier.testTag("queue_prioritize_$index")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.VerticalAlignTop,
+                                            contentDescription = stringResource(R.string.ktv_prioritize_song),
+                                            tint = KtvPriorityAmber,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                if (index > 0 && ktvSlot <= 1) {
                                     IconButton(
                                         onClick = { onMoveItem(index, index - 1) },
                                         modifier = Modifier.testTag("queue_move_up_$index")

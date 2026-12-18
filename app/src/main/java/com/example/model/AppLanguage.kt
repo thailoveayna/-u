@@ -62,30 +62,30 @@ val LocalAppLanguage = staticCompositionLocalOf { AppLanguage.ENGLISH }
 fun MoodCategory.localizedLabel(language: AppLanguage): String = when (language) {
     AppLanguage.VIETNAMESE -> when (this) {
         MoodCategory.ALL -> "Tất cả"
-        MoodCategory.CHILL -> "Thư giãn"
-        MoodCategory.FOCUS -> "Tập trung"
-        MoodCategory.WORKOUT -> "Tập luyện"
-        MoodCategory.LATE_NIGHT -> "Đêm muộn"
-        MoodCategory.ENERGIZE -> "Năng lượng"
-        MoodCategory.INDIE -> "Indie"
+        MoodCategory.CHILL -> "Bolero & Trữ tình"
+        MoodCategory.FOCUS -> "Acoustic"
+        MoodCategory.WORKOUT -> "Remix & Quẩy"
+        MoodCategory.LATE_NIGHT -> "Nhạc Trẻ Hot"
+        MoodCategory.ENERGIZE -> "Song Ca"
+        MoodCategory.INDIE -> "Nhạc Ngoại"
     }
     AppLanguage.ENGLISH -> label
     AppLanguage.CHINESE -> when (this) {
         MoodCategory.ALL -> "全部"
-        MoodCategory.CHILL -> "放松"
-        MoodCategory.FOCUS -> "专注"
-        MoodCategory.WORKOUT -> "运动"
-        MoodCategory.LATE_NIGHT -> "深夜"
-        MoodCategory.ENERGIZE -> "活力"
-        MoodCategory.INDIE -> "独立"
+        MoodCategory.CHILL -> "抒情经典"
+        MoodCategory.FOCUS -> "民谣吉他"
+        MoodCategory.WORKOUT -> "劲爆派对"
+        MoodCategory.LATE_NIGHT -> "流行热歌"
+        MoodCategory.ENERGIZE -> "情歌对唱"
+        MoodCategory.INDIE -> "欧美金曲"
     }
     AppLanguage.JAPANESE -> when (this) {
         MoodCategory.ALL -> "すべて"
-        MoodCategory.CHILL -> "チル"
-        MoodCategory.FOCUS -> "集中"
-        MoodCategory.WORKOUT -> "ワークアウト"
-        MoodCategory.LATE_NIGHT -> "深夜"
-        MoodCategory.ENERGIZE -> "エナジー"
-        MoodCategory.INDIE -> "インディー"
+        MoodCategory.CHILL -> "バラード"
+        MoodCategory.FOCUS -> "アコースティック"
+        MoodCategory.WORKOUT -> "パーティー"
+        MoodCategory.LATE_NIGHT -> "人気ヒット"
+        MoodCategory.ENERGIZE -> "デュエット"
+        MoodCategory.INDIE -> "洋楽ヒット"
     }
 }

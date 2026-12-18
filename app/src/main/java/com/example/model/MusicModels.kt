@@ -26,13 +26,13 @@ enum class AudioQuality(val label: String) {
 }
 
 enum class MoodCategory(val label: String, val searchQuery: String) {
-    ALL("All", "trending music hits"),
-    CHILL("Chill", "chill lo-fi ambient beats"),
-    FOCUS("Focus", "deep focus synth instrumental"),
-    WORKOUT("Workout", "electronic workout bass energy"),
-    LATE_NIGHT("Late Night", "late night synthwave midnight drive"),
-    ENERGIZE("Energize", "upbeat indie pop dance"),
-    INDIE("Indie", "indie dreamy acoustic electronic")
+    ALL("All", "karaoke beat hits"),
+    CHILL("Ballad", "karaoke bolero ballad beat"),
+    FOCUS("Acoustic", "karaoke acoustic guitar beat"),
+    WORKOUT("Party", "karaoke remix dance party beat"),
+    LATE_NIGHT("Pop Hits", "karaoke pop hits beat"),
+    ENERGIZE("Duet", "karaoke duet song ca beat"),
+    INDIE("Global", "karaoke english pop hits instrumental")
 }
 
 enum class RepeatMode {
@@ -69,6 +69,28 @@ data class Track(
     val vibeBadge: String = "",
     val isOfficialChannel: Boolean = false
 )
+
+private val KARAOKE_BEAT_REGEX = Regex(
+    """(?i)\b(karaoke|beat|instrumental|off\s*vocal|backing\s*track|minus\s*one|nhạc\s*sống|nhac\s*song|tone\s*nam|tone\s*nữ|tone\s*nu|tông\s*nam|tông\s*nữ|no\s*vocal|ktv)\b|伴奏|カラオケ|オフボーカル"""
+)
+
+private val KARAOKE_TITLE_STRIP_REGEX = Regex(
+    """(?i)[\(\[\{][^)\]}]*(?:karaoke|beat|instrumental|tone|tông|nam|nữ|nu|nhạc\s*sống|nhac\s*song|off\s*vocal|ktv|hd|4k|lyrics?|official|mv|m/v|伴奏|カラオケ)[^)\]}]*[\)\]\}]|\b(?:karaoke|beat\s*chuẩn|beat\s*chuan|beat\s*gốc|beat\s*goc|beat|instrumental|off\s*vocal|backing\s*track|tone\s*nam|tone\s*nữ|tone\s*nu|tông\s*nam|tông\s*nữ|nhạc\s*sống|nhac\s*song|ktv|hd|4k)\b|伴奏|カラオケ|オフボーカル"""
+)
+
+val Track.isKaraokeBeat: Boolean
+    get() = KARAOKE_BEAT_REGEX.containsMatchIn(title) ||
+        KARAOKE_BEAT_REGEX.containsMatchIn(artist) ||
+        KARAOKE_BEAT_REGEX.containsMatchIn(vibeBadge)
+
+fun Track.karaokeCleanTitle(): String {
+    val stripped = KARAOKE_TITLE_STRIP_REGEX.replace(title, " ")
+        .replace(Regex("""\s*[\|•–—-]+\s*$"""), "")
+        .replace(Regex("""^\s*[\|•–—-]+\s*"""), "")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    return stripped.ifBlank { title.trim() }
+}
 
 sealed interface DownloadStatus {
     data object Idle : DownloadStatus
