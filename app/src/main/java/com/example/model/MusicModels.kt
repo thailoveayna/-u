@@ -112,9 +112,18 @@ data class ListeningHistoryEntry(
     val lastPlayedAtMs: Long = System.currentTimeMillis()
 )
 
+data class LyricWord(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
 data class LyricsLine(
     val timeMs: Long,
-    val text: String
+    val text: String,
+    val endTimeMs: Long = 0L,
+    val words: List<LyricWord> = emptyList(),
+    val hasNativeWordSync: Boolean = false
 )
 
 sealed interface LyricsState {

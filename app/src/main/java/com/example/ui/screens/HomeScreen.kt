@@ -102,9 +102,9 @@ fun FloatingHomeTopBar(
             .drawBehind {
                 drawRect(
                     brush = Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.65f),
-                        0.55f to Color.Black.copy(alpha = 0.36f),
-                        0.82f to Color.Black.copy(alpha = 0.12f),
+                        0.0f to Color.Black.copy(alpha = 0.50f),
+                        0.48f to Color.Black.copy(alpha = 0.22f),
+                        0.80f to Color.Black.copy(alpha = 0.06f),
                         1.0f to Color.Transparent
                     )
                 )
@@ -132,13 +132,14 @@ fun FloatingHomeTopBar(
                         .liquidBackdropGlass(
                             shape = pillShape,
                             cornerRadius = 21.dp,
-                            blurRadius = 18.dp,
-                            refractionHeight = 12.dp,
-                            refractionAmount = 16.dp,
-                            surfaceTint = Color(0x660B141D),
-                            fallbackColor = Color(0xDF131A26),
-                            borderHighlightAlpha = 0.42f,
-                            accentBorderTint = AuraCyan
+                            blurRadius = 4.5.dp,
+                            refractionHeight = 16.dp,
+                            refractionAmount = 28.dp,
+                            surfaceTint = Color(0x280A111A),
+                            fallbackColor = Color(0xD9131A26),
+                            borderHighlightAlpha = 0.54f,
+                            accentBorderTint = AuraCyan,
+                            overscanMargin = 16.dp
                         )
                         .clip(pillShape)
                         .tactilePressScale(
@@ -190,12 +191,13 @@ fun FloatingHomeTopBar(
                                     .liquidBackdropGlass(
                                         shape = pillShape,
                                         cornerRadius = 21.dp,
-                                        blurRadius = 18.dp,
-                                        refractionHeight = 12.dp,
-                                        refractionAmount = 16.dp,
-                                        surfaceTint = Color(0x660A0C12),
-                                        fallbackColor = Color(0xDF13151E),
-                                        borderHighlightAlpha = 0.36f
+                                        blurRadius = 4.5.dp,
+                                        refractionHeight = 16.dp,
+                                        refractionAmount = 28.dp,
+                                        surfaceTint = Color(0x280A0D15),
+                                        fallbackColor = Color(0xD913151E),
+                                        borderHighlightAlpha = 0.50f,
+                                        overscanMargin = 16.dp
                                     )
                                     .clip(pillShape)
                             }
@@ -227,12 +229,13 @@ fun FloatingHomeTopBar(
                 .liquidBackdropGlass(
                     shape = pillShape,
                     cornerRadius = 24.dp,
-                    blurRadius = 20.dp,
-                    refractionHeight = 13.dp,
-                    refractionAmount = 18.dp,
-                    surfaceTint = Color(0x6E0A0C12),
-                    fallbackColor = Color(0xE612141E),
-                    borderHighlightAlpha = 0.44f
+                    blurRadius = 4.5.dp,
+                    refractionHeight = 18.dp,
+                    refractionAmount = 32.dp,
+                    surfaceTint = Color(0x2A0A0D15),
+                    fallbackColor = Color(0xDF12141E),
+                    borderHighlightAlpha = 0.56f,
+                    overscanMargin = 18.dp
                 )
                 .clip(pillShape)
                 .padding(horizontal = 2.dp),

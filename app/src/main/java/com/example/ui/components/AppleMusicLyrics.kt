@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -309,7 +310,10 @@ fun AppleMusicLyricsStage(
     accent: Color,
     onSeekTo: (Long) -> Unit,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPlaying: Boolean = true,
+    isBuffering: Boolean = false,
+    playbackSpeed: Float = 1.0f
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         when (lyricsState) {
@@ -332,6 +336,9 @@ fun AppleMusicLyricsStage(
                     lines = lyricsState.lines,
                     sourceLabel = lyricsState.source,
                     positionMs = positionMs,
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
+                    playbackSpeed = playbackSpeed,
                     accent = accent,
                     onSeekTo = onSeekTo
                 )
@@ -425,6 +432,9 @@ private fun AppleMusicSyncedLyricsList(
     lines: List<LyricsLine>,
     sourceLabel: String,
     positionMs: Long,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    playbackSpeed: Float,
     accent: Color,
     onSeekTo: (Long) -> Unit
 ) {
@@ -437,8 +447,17 @@ private fun AppleMusicSyncedLyricsList(
     var userScrollToken by remember(lines) { mutableIntStateOf(0) }
     var hasInitialCentered by remember(lines) { mutableStateOf(false) }
 
-    val activeIndex = remember(lines, positionMs) {
-        lines.indexOfLast { it.timeMs <= positionMs + 240L }.coerceAtLeast(0)
+    val smoothPositionState = rememberSmoothLyricPositionMs(
+        positionMs = positionMs,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+        playbackSpeed = playbackSpeed
+    )
+
+    val activeIndex by remember(lines) {
+        derivedStateOf {
+            lines.indexOfLast { it.timeMs <= smoothPositionState.value + 70L }.coerceAtLeast(0)
+        }
     }
 
     // Detect ONLY physical finger dragging / user-initiated scroll — NEVER programmatic auto-scroll
@@ -619,32 +638,74 @@ private fun AppleMusicSyncedLyricsList(
                             .testTag("lyric_line_$index"),
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        Text(
-                            text = line.text,
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 26.sp,
-                                lineHeight = 35.sp,
-                                letterSpacing = (-0.4).sp,
-                                shadow = if (animatedGlowAlpha > 0.02f) {
-                                    Shadow(
-                                        color = accent.copy(alpha = animatedGlowAlpha),
-                                        blurRadius = 22f
-                                    )
-                                } else {
-                                    null
+                        if (isCurrent) {
+                            val nextLineTime = lines.getOrNull(index + 1)?.timeMs
+                            val hasInterludeGap = nextLineTime != null &&
+                                line.endTimeMs > 0L &&
+                                (nextLineTime - line.endTimeMs) >= 2400L
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        scaleX = animatedScale
+                                        scaleY = animatedScale
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                    }
+                            ) {
+                                AppleMusicWordByWordLine(
+                                    line = line,
+                                    smoothPositionState = smoothPositionState,
+                                    accent = accent,
+                                    isPastLine = false,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                if (hasInterludeGap && nextLineTime != null) {
+                                    val livePos = smoothPositionState.value
+                                    val showDots = livePos > line.endTimeMs + 250L && livePos < nextLineTime - 120L
+                                    AnimatedVisibility(
+                                        visible = showDots,
+                                        enter = fadeIn(tween(280)),
+                                        exit = fadeOut(tween(200))
+                                    ) {
+                                        val gapSpan = (nextLineTime - line.endTimeMs).coerceAtLeast(1L).toFloat()
+                                        val dotProgress = ((livePos - line.endTimeMs).toFloat() / gapSpan).coerceIn(0f, 1f)
+                                        AppleMusicInterludeDots(
+                                            progress = dotProgress,
+                                            accent = accent
+                                        )
+                                    }
                                 }
-                            ),
-                            color = Color.White.copy(alpha = animatedAlpha),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    scaleX = animatedScale
-                                    scaleY = animatedScale
-                                    transformOrigin = TransformOrigin(0f, 0.5f)
-                                }
-                                .then(blurModifier)
-                        )
+                            }
+                        } else {
+                            Text(
+                                text = line.text,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 26.sp,
+                                    lineHeight = 35.sp,
+                                    letterSpacing = (-0.4).sp,
+                                    shadow = if (animatedGlowAlpha > 0.02f) {
+                                        Shadow(
+                                            color = accent.copy(alpha = animatedGlowAlpha),
+                                            blurRadius = 22f
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                ),
+                                color = Color.White.copy(alpha = animatedAlpha),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        scaleX = animatedScale
+                                        scaleY = animatedScale
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                    }
+                                    .then(blurModifier)
+                            )
+                        }
                     }
                 }
             }

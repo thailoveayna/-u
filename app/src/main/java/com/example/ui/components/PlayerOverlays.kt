@@ -84,8 +84,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -178,14 +180,15 @@ fun FloatingMiniPlayer(
             .liquidBackdropGlass(
                 shape = miniShape,
                 cornerRadius = 24.dp,
-                blurRadius = 20.dp,
-                refractionHeight = 14.dp,
-                refractionAmount = 20.dp,
+                blurRadius = 4.5.dp,
+                refractionHeight = 18.dp,
+                refractionAmount = 32.dp,
                 chromaticAberration = true,
-                surfaceTint = Color(0x780B0D14),
-                fallbackColor = Color(0xE812141E),
-                borderHighlightAlpha = 0.40f,
-                accentBorderTint = animatedAccent
+                surfaceTint = Color(0x2C0A0D15),
+                fallbackColor = Color(0xE012141E),
+                borderHighlightAlpha = 0.56f,
+                accentBorderTint = animatedAccent,
+                overscanMargin = 18.dp
             )
             .clip(miniShape)
             .pointerInput(track.id) {
@@ -279,9 +282,14 @@ fun FloatingMiniPlayer(
                         TrackArtwork(track = animatedTrack, size = 46.dp, cornerRadius = 12.dp)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
+                            val crispShadow = Shadow(
+                                color = Color.Black.copy(alpha = 0.55f),
+                                offset = Offset(0f, 1.5f),
+                                blurRadius = 5f
+                            )
                             Text(
                                 text = animatedTrack.title,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(shadow = crispShadow),
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -289,8 +297,8 @@ fun FloatingMiniPlayer(
                             )
                             Text(
                                 text = animatedTrack.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = InkSecondary,
+                                style = MaterialTheme.typography.bodySmall.copy(shadow = crispShadow),
+                                color = Color.White.copy(alpha = 0.84f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -401,13 +409,14 @@ fun FloatingBottomNavBar(
                 .liquidBackdropGlass(
                     shape = dockShape,
                     cornerRadius = 31.dp,
-                    blurRadius = 22.dp,
-                    refractionHeight = 16.dp,
-                    refractionAmount = 24.dp,
+                    blurRadius = 4.5.dp,
+                    refractionHeight = 20.dp,
+                    refractionAmount = 36.dp,
                     chromaticAberration = true,
-                    surfaceTint = Color(0x6E0A0C12),
-                    fallbackColor = Color(0xEB11131C),
-                    borderHighlightAlpha = 0.42f
+                    surfaceTint = Color(0x280A0D15),
+                    fallbackColor = Color(0xE211131C),
+                    borderHighlightAlpha = 0.58f,
+                    overscanMargin = 20.dp
                 )
                 .clip(dockShape)
                 .padding(horizontal = 6.dp, vertical = 5.dp)
@@ -429,7 +438,7 @@ fun FloatingBottomNavBar(
                 label = "dock_sliding_pill_alpha"
             )
 
-            // Smooth spring-gliding glass pill indicator behind Home | Library
+            // Smooth spring-gliding luminous glass pill indicator behind Home | Library
             if (indicatorAlpha > 0.01f) {
                 Box(
                     modifier = Modifier
@@ -438,8 +447,8 @@ fun FloatingBottomNavBar(
                         .fillMaxHeight()
                         .graphicsLayer { alpha = indicatorAlpha }
                         .clip(RoundedCornerShape(28.dp))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(0.85.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(28.dp))
+                        .background(Color.White.copy(alpha = 0.20f))
+                        .border(1.dp, Color.White.copy(alpha = 0.40f), RoundedCornerShape(28.dp))
                 )
             }
 
@@ -516,14 +525,15 @@ fun FloatingBottomNavBar(
                 .liquidBackdropGlass(
                     shape = CircleShape,
                     cornerRadius = 31.dp,
-                    blurRadius = 22.dp,
-                    refractionHeight = 16.dp,
-                    refractionAmount = 24.dp,
+                    blurRadius = 4.5.dp,
+                    refractionHeight = 22.dp,
+                    refractionAmount = 38.dp,
                     chromaticAberration = true,
-                    surfaceTint = if (isSearchSelected) accentColor.copy(alpha = 0.28f) else Color(0x6E0A0C12),
-                    fallbackColor = if (isSearchSelected) accentColor.copy(alpha = 0.36f) else Color(0xEB11131C),
-                    borderHighlightAlpha = if (isSearchSelected) 0.58f else 0.42f,
-                    accentBorderTint = if (isSearchSelected) AuraCyan else null
+                    surfaceTint = if (isSearchSelected) accentColor.copy(alpha = 0.24f) else Color(0x280A0D15),
+                    fallbackColor = if (isSearchSelected) accentColor.copy(alpha = 0.36f) else Color(0xE211131C),
+                    borderHighlightAlpha = if (isSearchSelected) 0.64f else 0.58f,
+                    accentBorderTint = if (isSearchSelected) AuraCyan else null,
+                    overscanMargin = 20.dp
                 )
                 .clip(CircleShape)
                 .tactilePressScale(

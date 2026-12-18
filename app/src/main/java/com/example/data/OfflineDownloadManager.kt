@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.example.model.AudioQuality
 import com.example.model.DownloadStatus
+import com.example.model.LyricWord
 import com.example.model.LyricsLine
 import com.example.model.LyricsState
 import com.example.model.MoodCategory
@@ -109,10 +110,42 @@ class OfflineDownloadManager(
                             val item = arr.optJSONObject(i) ?: continue
                             val text = item.optString("x", "").trim()
                             if (text.isNotEmpty()) {
-                                lines.add(LyricsLine(timeMs = item.optLong("t", 0L), text = text))
+                                val wArr = item.optJSONArray("w")
+                                val words = if (wArr != null && wArr.length() > 0) {
+                                    ArrayList<LyricWord>(wArr.length()).apply {
+                                        for (wIdx in 0 until wArr.length()) {
+                                            val wObj = wArr.optJSONObject(wIdx) ?: continue
+                                            val wText = wObj.optString("x", "").trim()
+                                            if (wText.isNotEmpty()) {
+                                                add(
+                                                    LyricWord(
+                                                        text = wText,
+                                                        startMs = wObj.optLong("s", 0L),
+                                                        endMs = wObj.optLong("e", 0L)
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    emptyList()
+                                }
+                                lines.add(
+                                    LyricsLine(
+                                        timeMs = item.optLong("t", 0L),
+                                        text = text,
+                                        endTimeMs = item.optLong("e", 0L),
+                                        words = words,
+                                        hasNativeWordSync = item.optBoolean("n", false)
+                                    )
+                                )
                             }
                         }
-                        if (lines.isNotEmpty()) LyricsState.Synced(lines, source) else null
+                        if (lines.isNotEmpty()) {
+                            LyricsState.Synced(LyricsService.enrichWordTimings(lines), source)
+                        } else {
+                            null
+                        }
                     }
                     "PLAIN" -> {
                         val plain = obj.optString("plain", "").trim()
@@ -440,7 +473,24 @@ class OfflineDownloadManager(
                 put("source", "${state.source} (Offline)")
                 val arr = JSONArray()
                 state.lines.forEach { line ->
-                    arr.put(JSONObject().put("t", line.timeMs).put("x", line.text))
+                    val lineObj = JSONObject()
+                        .put("t", line.timeMs)
+                        .put("x", line.text)
+                        .put("e", line.endTimeMs)
+                        .put("n", line.hasNativeWordSync)
+                    if (line.hasNativeWordSync && line.words.isNotEmpty()) {
+                        val wArr = JSONArray()
+                        line.words.forEach { w ->
+                            wArr.put(
+                                JSONObject()
+                                    .put("x", w.text)
+                                    .put("s", w.startMs)
+                                    .put("e", w.endMs)
+                            )
+                        }
+                        lineObj.put("w", wArr)
+                    }
+                    arr.put(lineObj)
                 }
                 put("lines", arr)
             }

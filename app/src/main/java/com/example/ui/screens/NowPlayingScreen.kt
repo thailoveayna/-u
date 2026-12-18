@@ -32,6 +32,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
@@ -83,6 +85,8 @@ import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -146,12 +150,16 @@ import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputType
 import com.example.player.AudioSpectrumFrame
 import com.example.player.PlayerState
+import androidx.compose.ui.graphics.lerp
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppleMusicLyricsStage
+import com.example.ui.components.AudioSpecTelemetryBadge
 import com.example.ui.components.ChristmasSnowfallOverlay
+import com.example.ui.components.FullBleedDissolvedArtwork
 import com.example.ui.components.GlassSurface
-import com.example.ui.components.LiveLyricsRibbon
+import com.example.ui.components.InlineMinimalLyricLine
 import com.example.ui.components.LocalLiquidBackdropState
+import com.example.ui.components.MediaVolumeControlRow
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
 import com.example.ui.components.liquidBackdropGlass
@@ -262,11 +270,28 @@ fun NowPlayingScreen(
         }
     }
 
-    Box(
+    val artworkDragX = remember { Animatable(0f) }
+    var artworkSwipeDirection by remember { mutableIntStateOf(1) }
+    val artworkScope = rememberCoroutineScope()
+
+    val richTintTop = remember(playerState.ambientPalette.primary) {
+        lerp(playerState.ambientPalette.primary, Color(0xFF0B0F18), 0.36f)
+    }
+    val richTintMid = remember(playerState.ambientPalette.secondary) {
+        lerp(playerState.ambientPalette.secondary, Color(0xFF090D16), 0.44f)
+    }
+    val richTintBottom = remember(playerState.ambientPalette.secondary) {
+        lerp(playerState.ambientPalette.secondary, Color(0xFF070A12), 0.62f)
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(sheetNestedScrollConnection)
     ) {
+        val fullBleedHeight = (maxHeight * 0.55f).coerceIn(280.dp, 500.dp)
+        val lowerGradientHeight = maxHeight * 0.62f
+
         // Dedicated Sibling Backdrop Source for Now Playing Liquid Glass chrome
         Box(
             modifier = Modifier
@@ -275,21 +300,87 @@ fun NowPlayingScreen(
         ) {
             AmbientGlowBackground(
                 palette = playerState.ambientPalette,
-                intensity = 1.45f
+                intensity = 1.42f
             )
 
-            // Soft Apple Music-style bottom vignette so white controls float crisply with zero heavy card
+            // Luminous album-tinted tonal wash so lower controls stay vibrant and legible
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
+                            0.0f to richTintTop.copy(alpha = 0.52f),
+                            0.44f to richTintMid.copy(alpha = 0.62f),
+                            0.74f to richTintBottom.copy(alpha = 0.80f),
+                            1.0f to Color(0xD605070D)
+                        )
+                    )
+            )
+
+            // Edge-to-edge full-bleed album artwork dissolving smoothly downward into the ambient canvas
+            AnimatedVisibility(
+                visible = activeTab == PlayerTab.PLAYER,
+                enter = fadeIn(tween(260)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(fullBleedHeight)
+                    .align(Alignment.TopCenter)
+            ) {
+                val dragFraction = (abs(artworkDragX.value) / 360f).coerceIn(0f, 1f)
+                AnimatedContent(
+                    targetState = track,
+                    transitionSpec = {
+                        val dir = artworkSwipeDirection
+                        (slideInHorizontally(
+                            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+                        ) { dir * (it / 3) } + fadeIn(tween(260))) togetherWith
+                            (slideOutHorizontally(tween(190)) { -dir * (it / 3) } + fadeOut(tween(180)))
+                    },
+                    contentKey = { it.id },
+                    label = "full_bleed_artwork_switch"
+                ) { animatedTrack ->
+                    FullBleedDissolvedArtwork(
+                        track = animatedTrack,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationX = artworkDragX.value * 0.65f
+                                alpha = 1f - (dragFraction * 0.35f)
+                            }
+                    )
+                }
+            }
+
+            // Subtle top status-bar glaze so status bar icons & drag pill stay legible over bright art
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
                             colors = listOf(
-                                Color(0x28000000),
-                                Color.Transparent,
-                                Color(0x52050609),
-                                Color(0xA6040508)
+                                Color.Black.copy(alpha = 0.34f),
+                                Color.Black.copy(alpha = 0.12f),
+                                Color.Transparent
                             )
+                        )
+                    )
+            )
+
+            // Soft lower readability gradient starting at the artwork dissolve seam
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(lowerGradientHeight)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.24f to richTintMid.copy(alpha = 0.36f),
+                            0.62f to richTintBottom.copy(alpha = 0.68f),
+                            1.0f to Color(0xB804060C)
                         )
                     )
             )
@@ -307,10 +398,10 @@ fun NowPlayingScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 22.dp, vertical = 6.dp),
+                    .padding(horizontal = 22.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Apple Music minimal drag handle pill (1:1 finger-tracked swipe down or tap to collapse)
+                // Minimal drag handle pill (1:1 finger-tracked swipe down or tap to collapse)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -335,20 +426,20 @@ fun NowPlayingScreen(
                             )
                         }
                         .clickable { onCollapse() }
-                        .padding(top = 8.dp, bottom = 12.dp)
+                        .padding(top = 6.dp, bottom = 8.dp)
                         .testTag("collapse_now_playing_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
                             .width(42.dp)
-                            .height(5.dp)
+                            .height(4.5.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.40f))
+                            .background(Color.White.copy(alpha = 0.46f))
                     )
                 }
 
-                // Compact Mini Track Header when browsing Lyrics or Up Next (Apple Music pattern)
+                // Compact Mini Track Header when browsing Lyrics or Up Next
                 AnimatedVisibility(
                     visible = activeTab != PlayerTab.PLAYER,
                     enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { -it / 3 },
@@ -444,7 +535,7 @@ fun NowPlayingScreen(
                     }
                 }
 
-                // Main Content Area: Player / Lyrics / Up Next with Apple Music vertical slide-scale transition
+                // Main Content Area: Player / Lyrics / Up Next
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -474,6 +565,8 @@ fun NowPlayingScreen(
                                 isLiked = isLiked,
                                 downloadStatus = downloadStatus,
                                 accent = accent,
+                                artworkDragX = artworkDragX,
+                                onSwipeDirectionChange = { artworkSwipeDirection = it },
                                 onTogglePlayPause = onTogglePlayPause,
                                 onSkipNext = onSkipNext,
                                 onSkipPrevious = onSkipPrevious,
@@ -484,7 +577,13 @@ fun NowPlayingScreen(
                                 onDownloadTrack = { onDownloadTrack(track) },
                                 onRemoveOfflineTrack = { onRemoveOfflineTrack(track) },
                                 onOpenAddToPlaylist = onOpenAddToPlaylist,
-                                onOpenLyrics = { activeTab = PlayerTab.LYRICS }
+                                onOpenAudioOutput = onOpenAudioOutput,
+                                onOpenSleepTimer = onOpenSleepTimer,
+                                onOpenPlaybackSpeed = onOpenPlaybackSpeed,
+                                onOpenLyrics = { activeTab = PlayerTab.LYRICS },
+                                onSheetDragStart = onSheetDragStart,
+                                onSheetDragDelta = onSheetDragDelta,
+                                onSheetDragEnd = onSheetDragEnd
                             )
 
                             PlayerTab.UP_NEXT -> QueueTabContent(
@@ -507,15 +606,18 @@ fun NowPlayingScreen(
                                 positionMs = playerState.positionMs,
                                 accent = accent,
                                 onSeekTo = onSeekTo,
-                                onRetry = onRetryLyrics
+                                onRetry = onRetryLyrics,
+                                isPlaying = playerState.isPlaying,
+                                isBuffering = playerState.isBuffering,
+                                playbackSpeed = playerState.playbackSpeed
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                // Apple Music Minimal Bottom Utility Dock (Lyrics • Timer • Audio Output Glass Pill • Speed • Queue)
+                // Bottom Utility Dock (Lyrics • Timer • Crystal Liquid Glass Audio Output Pill • Speed • Queue)
                 AppleBottomUtilityDock(
                     activeTab = activeTab,
                     audioOutputDevice = audioOutputDevice,
@@ -549,6 +651,8 @@ private fun AppleMinimalPlayerContent(
     isLiked: Boolean,
     downloadStatus: DownloadStatus,
     accent: Color,
+    artworkDragX: Animatable<Float, *>,
+    onSwipeDirectionChange: (Int) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -559,30 +663,23 @@ private fun AppleMinimalPlayerContent(
     onDownloadTrack: () -> Unit,
     onRemoveOfflineTrack: () -> Unit,
     onOpenAddToPlaylist: () -> Unit,
-    onOpenLyrics: () -> Unit
+    onOpenAudioOutput: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onOpenPlaybackSpeed: () -> Unit,
+    onOpenLyrics: () -> Unit,
+    onSheetDragStart: () -> Unit,
+    onSheetDragDelta: (Float) -> Unit,
+    onSheetDragEnd: (Float) -> Unit
 ) {
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragMs by remember { mutableFloatStateOf(0f) }
-    var swipeDirection by remember { mutableIntStateOf(1) }
-    val artworkDragX = remember { Animatable(0f) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
 
     val durationMs = playerState.durationMs.coerceAtLeast(1L)
     val displayedPosMs = if (isDraggingSlider) sliderDragMs.toLong() else playerState.positionMs.coerceIn(0L, durationMs)
     val remainingMs = (durationMs - displayedPosMs).coerceAtLeast(0L)
-
-    val hasInlineLyrics = when (lyricsState) {
-        is LyricsState.Synced -> lyricsState.lines.isNotEmpty()
-        is LyricsState.Plain -> lyricsState.text.isNotBlank()
-        LyricsState.Loading -> true
-        else -> false
-    }
-    val artworkWidthFraction by animateFloatAsState(
-        targetValue = if (hasInlineLyrics) 0.78f else 0.88f,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
-        label = "artwork_width_fraction"
-    )
 
     val liveBass by animateFloatAsState(
         targetValue = if (playerState.isPlaying) audioSpectrum.bass else 0f,
@@ -595,73 +692,35 @@ private fun AppleMinimalPlayerContent(
         label = "live_level"
     )
 
-    // Apple Music iconic artwork breathing: full proud size while playing, gently settles down when paused
-    val playingArtworkScale by animateFloatAsState(
-        targetValue = if (playerState.isPlaying) 1.0f else 0.88f,
-        animationSpec = spring(
-            dampingRatio = 0.78f,
-            stiffness = Spring.StiffnessLow
-        ),
-        label = "artwork_playing_scale"
-    )
-
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Subtle Crossfade / 30s Preload Whisper Pill (only shown when preloaded or crossfading)
+        // Transparent full-bleed hero artwork showcase & swipe zone
+        // Vertical swipe dismisses sheet 1:1; horizontal swipe skips tracks smoothly
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(26.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            val statusLabel = when {
-                playerState.isCrossfading -> "Sync Crossfading…"
-                !playerState.preloadedNextTrackTitle.isNullOrBlank() -> "Up Next Ready • ${playerState.preloadedNextTrackTitle}"
-                else -> null
-            }
-            androidx.compose.animation.AnimatedVisibility(
-                visible = statusLabel != null,
-                enter = fadeIn(tween(300)),
-                exit = fadeOut(tween(250))
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.GraphicEq,
-                        contentDescription = null,
-                        tint = if (playerState.isCrossfading) AuraCyan else Color.White.copy(alpha = 0.78f),
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = statusLabel.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 240.dp)
+                .weight(1f)
+                .pointerInput(track.id) {
+                    val velocityTracker = VelocityTracker()
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            velocityTracker.resetTracking()
+                            onSheetDragStart()
+                        },
+                        onDragEnd = {
+                            onSheetDragEnd(velocityTracker.calculateVelocity().y)
+                        },
+                        onDragCancel = {
+                            onSheetDragEnd(0f)
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            onSheetDragDelta(dragAmount)
+                        }
                     )
                 }
-            }
-        }
-
-        // Large Apple Music Hero Album Artwork (crisp HD, black-bar trimmed, swipe left/right to skip)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(artworkWidthFraction)
-                .widthIn(max = if (hasInlineLyrics) 308.dp else 356.dp)
-                .aspectRatio(1f)
                 .pointerInput(track.id) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
@@ -669,16 +728,16 @@ private fun AppleMinimalPlayerContent(
                             scope.launch {
                                 when {
                                     dx < -105f -> {
-                                        swipeDirection = 1
+                                        onSwipeDirectionChange(1)
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        artworkDragX.animateTo(-520f, tween(150))
+                                        artworkDragX.animateTo(-420f, tween(140))
                                         onSkipNext()
                                         artworkDragX.snapTo(0f)
                                     }
                                     dx > 105f -> {
-                                        swipeDirection = -1
+                                        onSwipeDirectionChange(-1)
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        artworkDragX.animateTo(520f, tween(150))
+                                        artworkDragX.animateTo(420f, tween(140))
                                         onSkipPrevious()
                                         artworkDragX.snapTo(0f)
                                     }
@@ -704,75 +763,59 @@ private fun AppleMinimalPlayerContent(
                         },
                         onHorizontalDrag = { _, delta ->
                             scope.launch {
-                                artworkDragX.snapTo((artworkDragX.value + delta).coerceIn(-380f, 380f))
+                                artworkDragX.snapTo((artworkDragX.value + delta).coerceIn(-340f, 340f))
                             }
                         }
                     )
                 },
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.TopCenter
         ) {
-            val dragFraction = (abs(artworkDragX.value) / 360f).coerceIn(0f, 1f)
-            AnimatedContent(
-                targetState = track,
-                transitionSpec = {
-                    val dir = swipeDirection
-                    (slideInHorizontally(
-                        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
-                    ) { dir * (it / 2) } + fadeIn(tween(240)) + scaleIn(initialScale = 0.90f, animationSpec = tween(240))) togetherWith
-                        (slideOutHorizontally(tween(180)) { -dir * (it / 2) } + fadeOut(tween(160)) + scaleOut(targetScale = 0.90f, animationSpec = tween(160)))
-                },
-                contentKey = { it.id },
-                label = "artwork_track_switch"
-            ) { animatedTrack ->
-                Box(
+            // Subtle Crossfade / 30s Preload Whisper Pill at top of artwork
+            val statusLabel = when {
+                playerState.isCrossfading -> "Sync Crossfading…"
+                !playerState.preloadedNextTrackTitle.isNullOrBlank() -> "Up Next • ${playerState.preloadedNextTrackTitle}"
+                else -> null
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = statusLabel != null,
+                enter = fadeIn(tween(260)),
+                exit = fadeOut(tween(220)),
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            translationX = artworkDragX.value
-                            rotationZ = (artworkDragX.value / 38f).coerceIn(-10f, 10f)
-                            val dynamicScale = playingArtworkScale * (1f + liveBass * 0.014f - dragFraction * 0.06f)
-                            scaleX = dynamicScale
-                            scaleY = dynamicScale
-                            alpha = 1f - (dragFraction * 0.30f)
-                        }
-                        .shadow(
-                            elevation = if (playerState.isPlaying) 32.dp else 12.dp,
-                            shape = RoundedCornerShape(20.dp),
-                            ambientColor = Color.Black,
-                            spotColor = accent.copy(alpha = 0.65f)
-                        )
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.34f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    TrackArtwork(
-                        track = animatedTrack,
-                        size = 340.dp,
-                        cornerRadius = 20.dp,
-                        isHero = true,
-                        modifier = Modifier.fillMaxSize()
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = if (playerState.isCrossfading) AuraCyan else Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = statusLabel.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 240.dp)
                     )
                 }
             }
         }
 
-        // Apple Music Live Synced Lyrics Ribbon directly inside Now Playing (tap to open full screen)
-        LiveLyricsRibbon(
-            lyricsState = lyricsState,
-            positionMs = displayedPosMs,
-            accent = accent,
-            onExpandLyrics = onOpenLyrics,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 4.dp)
-        )
-
-        Spacer(modifier = Modifier.height(if (hasInlineLyrics) 6.dp else 16.dp))
-
-        // Floating Apple Music Typography & Minimal Glass Action Buttons (no heavy box!)
+        // Lower Editorial Metadata, Inline Lyrics, Wave Seek Bar, Telemetry, Transport & Hardware Volume
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp)
+                .padding(horizontal = 2.dp)
         ) {
+            // 1. Editorial Track Title & Artist + Clean Minimal Actions (Download, Heart, Overflow)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -782,8 +825,8 @@ private fun AppleMinimalPlayerContent(
                         text = track.title,
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            fontSize = 22.sp,
-                            letterSpacing = (-0.3).sp
+                            fontSize = 23.sp,
+                            letterSpacing = (-0.35).sp
                         ),
                         color = Color.White,
                         maxLines = 1,
@@ -796,8 +839,8 @@ private fun AppleMinimalPlayerContent(
                     ) {
                         Text(
                             text = track.artist,
-                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                            color = Color.White.copy(alpha = 0.68f),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                            color = Color.White.copy(alpha = 0.78f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -806,94 +849,33 @@ private fun AppleMinimalPlayerContent(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // Compact circular Liquid Glass Heart button
-                val heartScale by animateFloatAsState(
-                    targetValue = if (isLiked) 1.16f else 1.0f,
-                    animationSpec = spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium),
-                    label = "now_playing_heart_scale"
-                )
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(40.dp)
-                        .liquidBackdropGlass(
-                            shape = CircleShape,
-                            cornerRadius = 20.dp,
-                            blurRadius = 16.dp,
-                            refractionHeight = 10.dp,
-                            refractionAmount = 14.dp,
-                            surfaceTint = Color(0x5210121A),
-                            fallbackColor = Color(0x99161924),
-                            borderHighlightAlpha = 0.30f
-                        )
-                        .clip(CircleShape)
-                        .tactilePressScale(
-                            pressedScale = 0.88f,
-                            enableHaptic = true,
-                            onClick = onToggleLike
-                        )
-                        .testTag("now_playing_like_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = if (isLiked) "Unlike song" else "Like song",
-                        tint = if (isLiked) AuraRose else Color.White.copy(alpha = 0.90f),
-                        modifier = Modifier
-                            .size(20.dp)
-                            .graphicsLayer {
-                                scaleX = heartScale
-                                scaleY = heartScale
-                            }
-                    )
-                }
-
                 Spacer(modifier = Modifier.width(4.dp))
 
+                // Minimal Offline Download button (48.dp touch target)
                 if (track.sourceType != TrackSource.LOCAL) {
-                    // Compact circular Liquid Glass Offline Download button
                     val downloadEmerald = Color(0xFF10B981)
                     val downloadAmber = Color(0xFFF59E0B)
-                    Box(
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            when (downloadStatus) {
+                                is DownloadStatus.Downloaded -> onRemoveOfflineTrack()
+                                is DownloadStatus.Downloading -> Unit
+                                DownloadStatus.Idle, is DownloadStatus.Failed -> onDownloadTrack()
+                            }
+                        },
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(40.dp)
-                            .liquidBackdropGlass(
-                                shape = CircleShape,
-                                cornerRadius = 20.dp,
-                                blurRadius = 16.dp,
-                                refractionHeight = 10.dp,
-                                refractionAmount = 14.dp,
-                                surfaceTint = Color(0x5210121A),
-                                fallbackColor = Color(0x99161924),
-                                borderHighlightAlpha = 0.30f,
-                                accentBorderTint = if (downloadStatus is DownloadStatus.Downloaded) downloadEmerald else null
-                            )
-                            .clip(CircleShape)
-                            .tactilePressScale(
-                                pressedScale = 0.88f,
-                                enableHaptic = true,
-                                onClick = {
-                                    when (downloadStatus) {
-                                        is DownloadStatus.Downloaded -> onRemoveOfflineTrack()
-                                        is DownloadStatus.Downloading -> Unit
-                                        DownloadStatus.Idle, is DownloadStatus.Failed -> onDownloadTrack()
-                                    }
-                                }
-                            )
-                            .testTag("now_playing_download_button"),
-                        contentAlignment = Alignment.Center
+                            .size(48.dp)
+                            .testTag("now_playing_download_button")
                     ) {
                         when (downloadStatus) {
                             is DownloadStatus.Downloading -> {
                                 CircularProgressIndicator(
                                     progress = { downloadStatus.progress.coerceIn(0.06f, 1f) },
                                     color = AuraCyan,
-                                    trackColor = Color.White.copy(alpha = 0.16f),
+                                    trackColor = Color.White.copy(alpha = 0.22f),
                                     strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                             is DownloadStatus.Downloaded -> {
@@ -901,7 +883,7 @@ private fun AppleMinimalPlayerContent(
                                     imageVector = Icons.Default.DownloadDone,
                                     contentDescription = "Downloaded offline — tap to remove",
                                     tint = downloadEmerald,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(23.dp)
                                 )
                             }
                             is DownloadStatus.Failed -> {
@@ -909,7 +891,7 @@ private fun AppleMinimalPlayerContent(
                                     imageVector = Icons.Default.Refresh,
                                     contentDescription = "Retry offline download",
                                     tint = downloadAmber,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             DownloadStatus.Idle -> {
@@ -917,51 +899,151 @@ private fun AppleMinimalPlayerContent(
                                     imageVector = Icons.Default.Download,
                                     contentDescription = "Download for offline playback",
                                     tint = Color.White.copy(alpha = 0.90f),
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(23.dp)
                                 )
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.width(4.dp))
                 }
 
-                // Compact circular Liquid Glass Add-to-Playlist button
-                Box(
+                // Minimal Heart / Favorite button (48.dp touch target)
+                val heartScale by animateFloatAsState(
+                    targetValue = if (isLiked) 1.16f else 1.0f,
+                    animationSpec = spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium),
+                    label = "now_playing_heart_scale"
+                )
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleLike()
+                    },
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(40.dp)
-                        .liquidBackdropGlass(
-                            shape = CircleShape,
-                            cornerRadius = 20.dp,
-                            blurRadius = 16.dp,
-                            refractionHeight = 10.dp,
-                            refractionAmount = 14.dp,
-                            surfaceTint = Color(0x5210121A),
-                            fallbackColor = Color(0x99161924),
-                            borderHighlightAlpha = 0.30f
-                        )
-                        .clip(CircleShape)
-                        .tactilePressScale(
-                            pressedScale = 0.88f,
-                            enableHaptic = true,
-                            onClick = onOpenAddToPlaylist
-                        )
-                        .testTag("now_playing_add_playlist_button"),
-                    contentAlignment = Alignment.Center
+                        .size(48.dp)
+                        .testTag("now_playing_like_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.PlaylistAdd,
-                        contentDescription = "Add to playlist",
-                        tint = Color.White.copy(alpha = 0.90f),
-                        modifier = Modifier.size(20.dp)
+                        imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = if (isLiked) "Unlike song" else "Like song",
+                        tint = if (isLiked) AuraRose else Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .size(24.dp)
+                            .graphicsLayer {
+                                scaleX = heartScale
+                                scaleY = heartScale
+                            }
                     )
+                }
+
+                // Overflow Menu (⋮) keeping playlist & audio options clean and accessible
+                Box {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showOverflowMenu = true
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("now_playing_more_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "More options",
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                        containerColor = Color(0xEB141824)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Add to playlist", color = Color.White) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.PlaylistAdd,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.90f)
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenAddToPlaylist()
+                            },
+                            modifier = Modifier.testTag("now_playing_add_playlist_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Audio output", color = Color.White) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Headphones,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.90f)
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenAudioOutput()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                val speedLabel = if (playerState.playbackSpeed == 1.0f) "1x" else "${playerState.playbackSpeed}x"
+                                Text("Playback speed ($speedLabel)", color = Color.White)
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.GraphicEq,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.90f)
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenPlaybackSpeed()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (playerState.sleepTimerMode != SleepTimerMode.OFF) "Sleep timer (On)" else "Sleep timer",
+                                    color = Color.White
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Timer,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.90f)
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenSleepTimer()
+                            }
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Floating Resonant Waveform Seek Bar (clean & airy directly over canvas)
+            // 2. Single-Line Inline Live Synced Lyric Preview directly above seek bar (tap to open full lyrics)
+            InlineMinimalLyricLine(
+                lyricsState = lyricsState,
+                positionMs = displayedPosMs,
+                onExpandLyrics = onOpenLyrics,
+                isPlaying = playerState.isPlaying && !isDraggingSlider,
+                isBuffering = playerState.isBuffering,
+                playbackSpeed = playerState.playbackSpeed,
+                accent = accent,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            // 3. Preserved Signature Resonant Waveform Seek Bar
             ResonantWaveSeekBar(
                 positionMs = displayedPosMs,
                 durationMs = durationMs,
@@ -982,27 +1064,37 @@ private fun AppleMinimalPlayerContent(
                     .testTag("now_playing_seek_bar")
             )
 
+            // 4. Timestamps + Centered Live Audio Format Telemetry Badge (🎧 194 kbps · 48 kHz)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = formatDurationMs(displayedPosMs),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = Color.White.copy(alpha = 0.58f)
+                    color = Color.White.copy(alpha = 0.72f)
                 )
+
+                AudioSpecTelemetryBadge(
+                    bitrateKbps = playerState.audioBitrateKbps,
+                    sampleRateHz = playerState.audioSampleRateHz,
+                    isOffline = downloadStatus is DownloadStatus.Downloaded || track.sourceType == TrackSource.LOCAL,
+                    onClick = onOpenAudioOutput
+                )
+
                 Text(
                     text = "-${formatDurationMs(remainingMs)}",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = Color.White.copy(alpha = 0.58f)
+                    color = Color.White.copy(alpha = 0.72f)
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Iconic Apple Music Airy Transport Row: Shuffle • Prev • Play/Pause Halo • Next • Repeat
+            // 5. Bold Airy Flat Transport Row (Shuffle • Prev • Large Flat Play/Pause • Next • Repeat)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1018,7 +1110,7 @@ private fun AppleMinimalPlayerContent(
 
                 IconButton(
                     onClick = {
-                        swipeDirection = -1
+                        onSwipeDirectionChange(-1)
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSkipPrevious()
                     },
@@ -1030,107 +1122,78 @@ private fun AppleMinimalPlayerContent(
                         imageVector = Icons.Default.SkipPrevious,
                         contentDescription = "Previous track",
                         tint = Color.White,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(40.dp)
                     )
                 }
 
-                // Hero Play/Pause with Refined Resonant Audio Halo + Liquid Glass feel
+                // Airy Bold Flat Play/Pause with subtle bass-reactive atmospheric glow (no heavy box)
                 Box(
-                    modifier = Modifier.size(90.dp),
+                    modifier = Modifier
+                        .size(78.dp)
+                        .clip(CircleShape)
+                        .tactilePressScale(
+                            pressedScale = 0.86f,
+                            enableHaptic = true,
+                            onClick = onTogglePlayPause
+                        )
+                        .testTag("now_playing_play_pause_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val center = Offset(size.width / 2f, size.height / 2f)
-                        val baseRadius = 35.dp.toPx()
                         val energy = (liveBass * 0.65f + liveLevel * 0.35f).coerceIn(0f, 1f)
                         if (playerState.isPlaying || energy > 0.02f) {
-                            val outerRadius = baseRadius + 4.dp.toPx() + energy * 9.dp.toPx()
+                            val glowRadius = 26.dp.toPx() + energy * 13.dp.toPx()
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     colors = listOf(
-                                        Color.White.copy(alpha = 0.16f + energy * 0.18f),
-                                        accent.copy(alpha = 0.14f + energy * 0.16f),
+                                        Color.White.copy(alpha = 0.16f + energy * 0.16f),
+                                        accent.copy(alpha = 0.10f + energy * 0.12f),
                                         Color.Transparent
                                     ),
                                     center = center,
-                                    radius = outerRadius + 6.dp.toPx()
+                                    radius = glowRadius
                                 ),
-                                radius = outerRadius + 6.dp.toPx(),
+                                radius = glowRadius,
                                 center = center
-                            )
-                            drawCircle(
-                                brush = Brush.sweepGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.32f + energy * 0.42f),
-                                        accent.copy(alpha = 0.42f + energy * 0.40f),
-                                        AuraCyan.copy(alpha = 0.35f + energy * 0.35f),
-                                        Color.White.copy(alpha = 0.32f + energy * 0.42f)
-                                    ),
-                                    center = center
-                                ),
-                                radius = outerRadius,
-                                center = center,
-                                style = Stroke(width = (1.4f + energy * 2.0f).dp.toPx())
                             )
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .size(70.dp)
-                            .graphicsLayer {
-                                val pulse = 1f + liveBass * 0.045f
-                                scaleX = pulse
-                                scaleY = pulse
-                            }
-                            .liquidBackdropGlass(
-                                shape = CircleShape,
-                                cornerRadius = 35.dp,
-                                blurRadius = 20.dp,
-                                refractionHeight = 14.dp,
-                                refractionAmount = 18.dp,
-                                surfaceTint = Color(0x36FFFFFF),
-                                fallbackColor = Color(0xE8F8FAFC),
-                                borderHighlightAlpha = 0.55f
+                    if (playerState.isBuffering) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.6.dp,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    } else {
+                        AnimatedContent(
+                            targetState = playerState.isPlaying,
+                            transitionSpec = {
+                                (scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)) + fadeIn(tween(130))) togetherWith
+                                    (scaleOut(tween(110)) + fadeOut(tween(110)))
+                            },
+                            label = "play_pause_icon_morph"
+                        ) { playing ->
+                            Icon(
+                                imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (playing) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .graphicsLayer {
+                                        val pulse = 1f + liveBass * 0.055f
+                                        scaleX = pulse
+                                        scaleY = pulse
+                                    }
                             )
-                            .clip(CircleShape)
-                            .tactilePressScale(
-                                pressedScale = 0.88f,
-                                enableHaptic = true,
-                                onClick = onTogglePlayPause
-                            )
-                            .testTag("now_playing_play_pause_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (playerState.isBuffering) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.4.dp,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        } else {
-                            AnimatedContent(
-                                targetState = playerState.isPlaying,
-                                transitionSpec = {
-                                    (scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)) + fadeIn(tween(140))) togetherWith
-                                        (scaleOut(tween(120)) + fadeOut(tween(120)))
-                                },
-                                label = "play_pause_icon_morph"
-                            ) { playing ->
-                                Icon(
-                                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playing) "Pause" else "Play",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(38.dp)
-                                )
-                            }
                         }
                     }
                 }
 
                 IconButton(
                     onClick = {
-                        swipeDirection = 1
+                        onSwipeDirectionChange(1)
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSkipNext()
                     },
@@ -1142,7 +1205,7 @@ private fun AppleMinimalPlayerContent(
                         imageVector = Icons.Default.SkipNext,
                         contentDescription = "Next track",
                         tint = Color.White,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(40.dp)
                     )
                 }
 
@@ -1154,6 +1217,13 @@ private fun AppleMinimalPlayerContent(
                     modifier = Modifier.testTag("repeat_button")
                 )
             }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // 6. Real Hardware-Synced Media Volume Control Slider (AudioManager.STREAM_MUSIC)
+            MediaVolumeControlRow(
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -1258,17 +1328,18 @@ private fun AppleBottomUtilityDock(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .padding(horizontal = 8.dp)
-                .height(38.dp)
+                .height(40.dp)
                 .liquidBackdropGlass(
                     shape = pillShape,
-                    cornerRadius = 19.dp,
-                    blurRadius = 18.dp,
-                    refractionHeight = 10.dp,
-                    refractionAmount = 14.dp,
-                    surfaceTint = if (isExternalDevice) accent.copy(alpha = 0.24f) else Color(0x540B0D14),
-                    fallbackColor = Color(0xB8141722),
-                    borderHighlightAlpha = 0.34f,
-                    accentBorderTint = if (isExternalDevice) AuraCyan else null
+                    cornerRadius = 20.dp,
+                    blurRadius = 4.5.dp,
+                    refractionHeight = 14.dp,
+                    refractionAmount = 24.dp,
+                    surfaceTint = if (isExternalDevice) accent.copy(alpha = 0.24f) else Color(0x2EFFFFFF),
+                    fallbackColor = Color(0x991C222D),
+                    borderHighlightAlpha = 0.50f,
+                    accentBorderTint = if (isExternalDevice) AuraCyan else null,
+                    overscanMargin = 14.dp
                 )
                 .clip(pillShape)
                 .tactilePressScale(pressedScale = 0.94f, enableHaptic = true, onClick = onOpenAudioOutput)
@@ -1278,14 +1349,14 @@ private fun AppleBottomUtilityDock(
             Icon(
                 imageVector = deviceIcon,
                 contentDescription = stringResource(R.string.audio_output_label),
-                tint = if (isExternalDevice) AuraCyan else Color.White.copy(alpha = 0.85f),
+                tint = if (isExternalDevice) AuraCyan else Color.White.copy(alpha = 0.92f),
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = audioOutputDevice.name,
                 style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.90f),
+                color = Color.White.copy(alpha = 0.92f),
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1302,7 +1373,7 @@ private fun AppleBottomUtilityDock(
             Text(
                 text = "${playbackSpeed}x",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (playbackSpeed != 1.0f) AuraCyan else Color.White.copy(alpha = 0.72f),
+                color = if (playbackSpeed != 1.0f) AuraCyan else Color.White.copy(alpha = 0.78f),
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -1316,7 +1387,7 @@ private fun AppleBottomUtilityDock(
             Icon(
                 imageVector = Icons.Default.QueueMusic,
                 contentDescription = "Up Next Queue",
-                tint = if (activeTab == PlayerTab.UP_NEXT) Color.White else Color.White.copy(alpha = 0.68f),
+                tint = if (activeTab == PlayerTab.UP_NEXT) Color.White else Color.White.copy(alpha = 0.78f),
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -1332,6 +1403,7 @@ private fun DockMinimalCircleButton(
 ) {
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(44.dp)
             .then(
                 if (active) {
@@ -1339,12 +1411,13 @@ private fun DockMinimalCircleButton(
                         .liquidBackdropGlass(
                             shape = CircleShape,
                             cornerRadius = 22.dp,
-                            blurRadius = 16.dp,
-                            refractionHeight = 10.dp,
-                            refractionAmount = 14.dp,
-                            surfaceTint = Color(0x40FFFFFF),
+                            blurRadius = 4.5.dp,
+                            refractionHeight = 14.dp,
+                            refractionAmount = 22.dp,
+                            surfaceTint = Color(0x36FFFFFF),
                             fallbackColor = Color(0x55FFFFFF),
-                            borderHighlightAlpha = 0.45f
+                            borderHighlightAlpha = 0.56f,
+                            overscanMargin = 14.dp
                         )
                         .clip(CircleShape)
                 } else {

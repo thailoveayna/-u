@@ -749,12 +749,13 @@ fun FrostedToastOverlay(
                 .liquidBackdropGlass(
                     shape = pillShape,
                     cornerRadius = 24.dp,
-                    blurRadius = 18.dp,
-                    refractionHeight = 10.dp,
-                    refractionAmount = 14.dp,
-                    surfaceTint = Color(0x8A0A0C12),
-                    fallbackColor = Color(0xE612141E),
-                    borderHighlightAlpha = 0.34f
+                    blurRadius = 5.dp,
+                    refractionHeight = 14.dp,
+                    refractionAmount = 24.dp,
+                    surfaceTint = Color(0x400A0D15),
+                    fallbackColor = Color(0xE212141E),
+                    borderHighlightAlpha = 0.50f,
+                    overscanMargin = 14.dp
                 )
                 .clip(pillShape)
                 .clickable(onClick = onDismiss)

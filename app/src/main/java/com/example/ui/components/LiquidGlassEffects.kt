@@ -110,13 +110,15 @@ fun Modifier.liquidBackdropSource(
 }
 
 /**
- * Rounded-rectangle Signed Distance Field (SDF) convex Liquid Glass lens shader (AGSL, API 33+).
- * Applies smooth optical magnification & subtle edge chromatic dispersion strictly along the outer
- * curved glass rim while keeping the interior creamy, readable, and free of boundary bleed.
+ * Rounded-rectangle Signed Distance Field (SDF) spherical-meniscus Liquid Glass shader (AGSL, API 33+).
+ * Runs over an overscanned backdrop slice so rim refraction pulls real neighboring pixels with zero
+ * clamping artifacts, creating iOS 26 / SimpMusic water-lens curvature, subtle body magnification,
+ * chromatic prism dispersion along the bevel, and dual-specular Fresnel caustics.
  */
 private const val SIMP_LIQUID_GLASS_LENS_AGSL = """
     uniform shader content;
     uniform float2 resolution;
+    uniform float overscan;
     uniform float cornerRadius;
     uniform float refractionHeight;
     uniform float refractionAmount;
@@ -132,17 +134,27 @@ private const val SIMP_LIQUID_GLASS_LENS_AGSL = """
             return content.eval(fragCoord);
         }
 
+        float2 totalSize = resolution + float2(overscan * 2.0);
+        float2 minCoord = float2(1.0);
+        float2 maxCoord = totalSize - float2(1.0);
+
+        // Convert overscanned buffer coordinate into pill-local coordinates
+        float2 localCoord = fragCoord - float2(overscan);
         float2 halfSize = resolution * 0.5;
         float r = clamp(cornerRadius, 1.0, min(halfSize.x, halfSize.y));
-        float2 p = fragCoord - halfSize;
+        float2 p = localCoord - halfSize;
 
         float dist = sdRoundedBox(p, halfSize, r);
         float depth = max(-dist, 0.0);
         float band = max(refractionHeight, 1.0);
 
-        // Flat center interior: return blurred vibrant backdrop cleanly without warping
+        // Subtle convex lens magnification across the entire glass body (~3.2%)
+        float2 bodyShift = p * 0.032;
+
         if (depth >= band) {
-            return content.eval(clamp(fragCoord, float2(0.5), resolution - float2(0.5)));
+            float2 centerSample = clamp(fragCoord - bodyShift, minCoord, maxCoord);
+            half4 c = content.eval(centerSample);
+            return half4(c.rgb, 1.0);
         }
 
         // Analytical outward surface normal via central differences on the rounded-box SDF
@@ -151,43 +163,43 @@ private const val SIMP_LIQUID_GLASS_LENS_AGSL = """
         float gy = sdRoundedBox(p + float2(0.0, eps), halfSize, r) - sdRoundedBox(p - float2(0.0, eps), halfSize, r);
         float2 normal = normalize(float2(gx, gy) + float2(0.0001));
 
-        // Smooth convex dome refraction profile: zero slope at inner edge, curved lens bend at rim
+        // Steep spherical water-meniscus refraction profile along the curved outer bevel
         float t = clamp(1.0 - depth / band, 0.0, 1.0);
-        float dome = t * t * (2.0 - t);
+        float meniscus = pow(t, 1.75) * (0.85 + 0.45 * t);
 
-        float2 offset = normal * (dome * refractionAmount);
-        float2 minCoord = float2(0.5);
-        float2 maxCoord = resolution - float2(0.5);
+        float2 offset = normal * (meniscus * refractionAmount) + bodyShift * (1.0 - 0.5 * t);
         float2 sampleCoord = clamp(fragCoord - offset, minCoord, maxCoord);
 
         half4 baseColor = content.eval(sampleCoord);
         half3 rgb = baseColor.rgb;
 
-        // Subtle optical dispersion strictly at the outer curved bevel
-        if (chromaStrength > 0.05 && dome > 0.06) {
-            float2 chromaShift = normal * (dome * chromaStrength);
+        // Visible prism chromatic aberration concentrated on the curved glass rim
+        if (chromaStrength > 0.05 && meniscus > 0.04) {
+            float2 chromaShift = normal * (meniscus * chromaStrength);
             half redCh = content.eval(clamp(sampleCoord + chromaShift, minCoord, maxCoord)).r;
             half blueCh = content.eval(clamp(sampleCoord - chromaShift, minCoord, maxCoord)).b;
-            rgb = half3(mix(rgb.r, redCh, 0.65), rgb.g, mix(rgb.b, blueCh, 0.65));
+            rgb = half3(mix(rgb.r, redCh, 0.78), rgb.g, mix(rgb.b, blueCh, 0.78));
         }
 
-        // Directional top-left glass caustic rim sheen (SimpMusic / iOS 26 Liquid Glass highlight)
-        float2 lightDir = normalize(float2(-0.52, -0.85));
+        // Dual-specular Fresnel rim caustics (crisp luminous water-glass edge)
+        float2 lightDir = normalize(float2(-0.46, -0.89));
         float topLeftRim = max(dot(normal, lightDir), 0.0);
         float bottomRightBounce = max(dot(normal, -lightDir), 0.0);
-        float caustic = (topLeftRim * 0.22 + bottomRightBounce * 0.08) * smoothstep(0.12, 1.0, t);
+        float fresnel = smoothstep(0.62, 1.0, t);
+        float caustic = (topLeftRim * 0.30 + bottomRightBounce * 0.14) * smoothstep(0.18, 1.0, t)
+            + fresnel * 0.11;
 
-        rgb = clamp(rgb + half3(caustic * 0.94, caustic * 0.97, caustic * 1.05), 0.0, 1.0);
+        rgb = clamp(rgb + half3(caustic * 0.96, caustic * 0.99, caustic * 1.06), 0.0, 1.0);
         return half4(rgb, 1.0);
     }
 """
 
 /**
- * Renders true SimpMusic / Kyant0-style Liquid Glass behind this composable by sampling the sibling
- * [LiquidBackdropState] through a 3-stage GPU RenderEffect chain:
- *   1. Color Vibrancy boost
- *   2. Gaussian Backdrop Blur (API 31+)
- *   3. Rounded-Box SDF Convex Lens Refraction + Subtle Edge Caustics (API 33+)
+ * Renders crystal-clear SimpMusic / iOS 26-style optical Liquid Glass behind this composable by
+ * sampling an overscanned slice of the sibling [LiquidBackdropState] through a 3-stage GPU chain:
+ *   1. Color Vibrancy + micro-contrast lift (vivid pass-through)
+ *   2. Crisp Light Backdrop Blur (API 31+, keeps scrolling art sharp enough to visibly refract)
+ *   3. Overscanned Rounded-Box SDF Spherical Meniscus Lens Refraction + Prism Caustics (API 33+)
  *
  * Foreground child content (text, icons, thumbnails) is drawn AFTER the glass layer and remains
  * 100% sharp and undistorted.
@@ -196,14 +208,15 @@ fun Modifier.liquidBackdropGlass(
     shape: Shape = RoundedCornerShape(28.dp),
     cornerRadius: Dp = 28.dp,
     backdropState: LiquidBackdropState? = null,
-    blurRadius: Dp = 18.dp,
-    refractionHeight: Dp = 14.dp,
-    refractionAmount: Dp = 20.dp,
+    blurRadius: Dp = 5.dp,
+    refractionHeight: Dp = 18.dp,
+    refractionAmount: Dp = 32.dp,
     chromaticAberration: Boolean = true,
-    surfaceTint: Color = Color(0x6E0A0C12),
-    fallbackColor: Color = Color(0xDB11131B),
-    borderHighlightAlpha: Float = 0.36f,
-    accentBorderTint: Color? = null
+    surfaceTint: Color = Color(0x2A0B0E16),
+    fallbackColor: Color = Color(0xD912151E),
+    borderHighlightAlpha: Float = 0.54f,
+    accentBorderTint: Color? = null,
+    overscanMargin: Dp = 18.dp
 ): Modifier = composed {
     val liquidEnabled = LocalLiquidGlassEnabled.current
     val resolvedBackdrop = backdropState ?: LocalLiquidBackdropState.current
@@ -223,12 +236,12 @@ fun Modifier.liquidBackdropGlass(
     }
 
     val vibrancyFilter = remember {
-        val satMatrix = ColorMatrix().apply { setSaturation(1.26f) }
+        val satMatrix = ColorMatrix().apply { setSaturation(1.38f) }
         val contrastMatrix = ColorMatrix(
             floatArrayOf(
-                1.04f, 0f, 0f, 0f, -4f,
-                0f, 1.04f, 0f, 0f, -4f,
-                0f, 0f, 1.04f, 0f, -2f,
+                1.06f, 0f, 0f, 0f, 4f,
+                0f, 1.06f, 0f, 0f, 4f,
+                0f, 0f, 1.06f, 0f, 6f,
                 0f, 0f, 0f, 1f, 0f
             )
         )
@@ -238,18 +251,19 @@ fun Modifier.liquidBackdropGlass(
 
     val borderColors = remember(borderHighlightAlpha, accentBorderTint) {
         val topSpec = Color.White.copy(alpha = borderHighlightAlpha)
-        val midSpec = (accentBorderTint ?: Color.White).copy(alpha = borderHighlightAlpha * 0.28f)
-        val lowSpec = Color.White.copy(alpha = borderHighlightAlpha * 0.14f)
-        val bottomBounce = (accentBorderTint ?: Color.White).copy(alpha = borderHighlightAlpha * 0.44f)
+        val midSpec = (accentBorderTint ?: Color.White).copy(alpha = borderHighlightAlpha * 0.24f)
+        val lowSpec = Color.White.copy(alpha = borderHighlightAlpha * 0.16f)
+        val bottomBounce = (accentBorderTint ?: Color.White).copy(alpha = borderHighlightAlpha * 0.52f)
         listOf(topSpec, midSpec, lowSpec, bottomBounce)
     }
 
     val topGlassGlossBrush = remember {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.09f),
+                Color.White.copy(alpha = 0.13f),
+                Color.White.copy(alpha = 0.02f),
                 Color.Transparent,
-                Color.Black.copy(alpha = 0.16f)
+                Color.Black.copy(alpha = 0.10f)
             )
         )
     }
@@ -257,7 +271,7 @@ fun Modifier.liquidBackdropGlass(
     val fallbackGlossBrush = remember {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.07f),
+                Color.White.copy(alpha = 0.09f),
                 Color.Transparent,
                 Color.Black.copy(alpha = 0.14f)
             )
@@ -268,6 +282,7 @@ fun Modifier.liquidBackdropGlass(
         object {
             var cachedW = -1
             var cachedH = -1
+            var cachedOverscan = -1
             var cachedDensity = -1f
             var cachedBlurPx = -1f
             var cachedCornerPx = -1f
@@ -321,14 +336,16 @@ fun Modifier.liquidBackdropGlass(
             if (canUseRealBackdrop && resolvedBackdrop != null) {
                 val dx = targetRootOffset.x - resolvedBackdrop.sourceRootOffset.x
                 val dy = targetRootOffset.y - resolvedBackdrop.sourceRootOffset.y
+                val overscanPx = overscanMargin.toPx().roundToInt().coerceIn(0, 96)
                 val blurPx = blurRadius.toPx().coerceAtLeast(1f)
                 val maxRadius = min(size.width, size.height) * 0.5f
                 val radiusPx = cornerRadius.toPx().coerceIn(1f, maxRadius.coerceAtLeast(1f))
-                val refractH = refractionHeight.toPx().coerceIn(4f, maxRadius.coerceAtLeast(4f))
+                val refractH = refractionHeight.toPx().coerceIn(6f, maxRadius.coerceAtLeast(6f))
                 val refractAmt = refractionAmount.toPx().coerceAtLeast(0f)
 
                 val effectDirty = sizeChanged ||
                     renderCache.composeRenderEffect == null ||
+                    renderCache.cachedOverscan != overscanPx ||
                     renderCache.cachedBlurPx != blurPx ||
                     renderCache.cachedCornerPx != radiusPx ||
                     renderCache.cachedRefractH != refractH ||
@@ -341,8 +358,9 @@ fun Modifier.liquidBackdropGlass(
                     val blurredVibrant = RenderEffect.createChainEffect(blurEffect, vibrancyEffect)
 
                     val finalEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lensShader != null) {
-                        val chromaPx = if (chromaticAberration) 2.2f * density else 0f
+                        val chromaPx = if (chromaticAberration) 3.2f * density else 0f
                         lensShader.setFloatUniform("resolution", size.width, size.height)
+                        lensShader.setFloatUniform("overscan", overscanPx.toFloat())
                         lensShader.setFloatUniform("cornerRadius", radiusPx)
                         lensShader.setFloatUniform("refractionHeight", refractH)
                         lensShader.setFloatUniform("refractionAmount", refractAmt)
@@ -357,6 +375,7 @@ fun Modifier.liquidBackdropGlass(
                     renderCache.composeRenderEffect = finalEffect.asComposeRenderEffect()
                     renderCache.cachedW = w
                     renderCache.cachedH = h
+                    renderCache.cachedOverscan = overscanPx
                     renderCache.cachedDensity = density
                     renderCache.cachedBlurPx = blurPx
                     renderCache.cachedCornerPx = radiusPx
@@ -367,14 +386,18 @@ fun Modifier.liquidBackdropGlass(
                     glassLayer.clip = true
                 }
 
-                glassLayer.record(size = IntSize(w, h)) {
-                    translate(left = -dx, top = -dy) {
+                val recordedW = w + overscanPx * 2
+                val recordedH = h + overscanPx * 2
+                glassLayer.record(size = IntSize(recordedW, recordedH)) {
+                    translate(left = overscanPx - dx, top = overscanPx - dy) {
                         drawLayer(resolvedBackdrop.sourceLayer)
                     }
                 }
 
                 clipPath(clipShapePath) {
-                    drawLayer(glassLayer)
+                    translate(left = -overscanPx.toFloat(), top = -overscanPx.toFloat()) {
+                        drawLayer(glassLayer)
+                    }
                     drawRect(color = surfaceTint)
                     drawRect(brush = topGlassGlossBrush)
                 }
@@ -388,11 +411,11 @@ fun Modifier.liquidBackdropGlass(
                 }
             }
 
-            // Crisp 3D directional glass rim border
+            // Crisp 3D directional Fresnel glass rim border
             drawOutline(
                 outline = outline,
                 brush = borderBrush,
-                style = Stroke(width = 1.dp.toPx())
+                style = Stroke(width = 1.15.dp.toPx())
             )
 
             // Draw foreground children completely crisp and undistorted

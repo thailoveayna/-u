@@ -12,11 +12,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -83,6 +85,9 @@ data class PlayerState(
     val ambientPalette: AmbientPalette = AmbientPalette(),
     val preloadedNextTrackTitle: String? = null,
     val isCrossfading: Boolean = false,
+    val audioBitrateKbps: Int? = null,
+    val audioSampleRateHz: Int? = null,
+    val audioCodecLabel: String? = null,
     val lastError: String? = null
 )
 
@@ -169,6 +174,11 @@ class AuraPlayerController(
             }
         }
 
+        override fun onTracksChanged(tracks: Tracks) {
+            if (isCrossfadingActive) return
+            updateAudioFormatTelemetry(tracks)
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (isCrossfadingActive) return
             val buffering = playbackState == Player.STATE_BUFFERING
@@ -178,6 +188,7 @@ class AuraPlayerController(
                 if (dur != null) {
                     _state.update { it.copy(durationMs = dur) }
                 }
+                mediaController?.currentTracks?.let { updateAudioFormatTelemetry(it) }
             }
             if (playbackState == Player.STATE_ENDED) {
                 AudioSpectrumBus.reset()
@@ -220,6 +231,69 @@ class AuraPlayerController(
     init {
         connectToService()
         startProgressTicker()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun updateAudioFormatTelemetry(tracks: Tracks) {
+        var selectedFormat: Format? = null
+        for (group in tracks.groups) {
+            if (group.type == C.TRACK_TYPE_AUDIO && group.isSelected) {
+                for (i in 0 until group.length) {
+                    if (group.isTrackSelected(i)) {
+                        selectedFormat = group.getTrackFormat(i)
+                        break
+                    }
+                }
+            }
+            if (selectedFormat != null) break
+        }
+
+        val rawBitrateBps = selectedFormat?.let { fmt ->
+            when {
+                fmt.averageBitrate > 0 -> fmt.averageBitrate
+                fmt.peakBitrate > 0 -> fmt.peakBitrate
+                fmt.bitrate > 0 -> fmt.bitrate
+                else -> -1
+            }
+        } ?: -1
+
+        val kbps = if (rawBitrateBps > 0) {
+            (rawBitrateBps / 1000).coerceIn(32, 3200)
+        } else {
+            // Estimate from active offline file size or configured quality tier when container omits bitrate
+            val active = _state.value.currentTrack
+            val offlineFile = active?.let { OfflineDownloadManager.getOfflineAudioFile(appContext, it.id) }
+            val durSec = (_state.value.durationMs / 1000L).takeIf { it > 10L }
+                ?: active?.durationSec?.toLong()?.takeIf { it > 10L }
+            if (offlineFile != null && durSec != null) {
+                ((offlineFile.length() * 8L) / (durSec * 1000L)).toInt().coerceIn(64, 1411)
+            } else {
+                when (audioQuality) {
+                    AudioQuality.HIGH -> 160
+                    AudioQuality.MEDIUM -> 128
+                    AudioQuality.DATA_SAVER -> 64
+                }
+            }
+        }
+
+        val sampleHz = selectedFormat?.sampleRate?.takeIf { it > 0 } ?: 48_000
+        val mime = selectedFormat?.sampleMimeType.orEmpty().lowercase()
+        val codec = when {
+            mime.contains("opus") -> "OPUS"
+            mime.contains("mp4a") || mime.contains("aac") -> "AAC"
+            mime.contains("flac") -> "FLAC"
+            mime.contains("mpeg") -> "MP3"
+            mime.contains("vorbis") -> "OGG"
+            else -> null
+        }
+
+        _state.update {
+            it.copy(
+                audioBitrateKbps = kbps,
+                audioSampleRateHz = sampleHz,
+                audioCodecLabel = codec
+            )
+        }
     }
 
     private fun connectToService() {
