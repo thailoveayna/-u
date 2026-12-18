@@ -45,6 +45,8 @@ import com.example.player.AudioSpectrumBus
 import com.example.player.AudioSpectrumFrame
 import com.example.player.AuraEqualizerBus
 import com.example.player.AuraPlayerController
+import com.example.player.DiscoveryChorusPreviewPlayer
+import com.example.player.DiscoveryPreviewState
 import com.example.player.EqualizerPreset
 import com.example.player.EqualizerSettings
 import com.example.player.PlayerState
@@ -92,6 +94,14 @@ data class SearchUiState(
     val isSearching: Boolean = false,
     val hasSearched: Boolean = false,
     val activeInstance: String? = null
+)
+
+data class DiscoveryDeckState(
+    val cards: List<Track> = emptyList(),
+    val selectedMood: MoodCategory = MoodCategory.ALL,
+    val isLoading: Boolean = false,
+    val canUndo: Boolean = false,
+    val likedSessionCount: Int = 0
 )
 
 sealed class AppUpdateStatus {
@@ -154,7 +164,21 @@ class AuraMusicViewModel(
         onTrackChanged = ::onActiveTrackChanged
     )
 
+    private val discoveryPreviewPlayer = DiscoveryChorusPreviewPlayer(
+        appContext = appContext,
+        youtubeService = youtubeService,
+        scope = viewModelScope
+    )
+
     val playerState: StateFlow<PlayerState> = playerController.state
+    val discoveryPreviewState: StateFlow<DiscoveryPreviewState> = discoveryPreviewPlayer.state
+    private val _discoveryState = MutableStateFlow(DiscoveryDeckState())
+    val discoveryState: StateFlow<DiscoveryDeckState> = _discoveryState.asStateFlow()
+    private val discoverySeenIds = LinkedHashSet<String>()
+    private val discoveryUndoStack = ArrayDeque<Track>()
+    private var discoveryDeckJob: Job? = null
+    private var discoverySeedCounter: Int = 1
+    @Volatile private var isDiscoveryTabVisible: Boolean = false
     val audioSpectrum: StateFlow<AudioSpectrumFrame> = AudioSpectrumBus.spectrum
     val equalizerSettings: StateFlow<EqualizerSettings> = AuraEqualizerBus.settings
     val audioOutputDevice: StateFlow<AudioOutputDevice> = audioOutputMonitor.activeDevice
@@ -438,6 +462,7 @@ class AuraMusicViewModel(
         }
         viewModelScope.launch(Dispatchers.IO) {
             youtubeService.hydratePersistedStreamCache(appPreferences.loadPersistedStreamUrls())
+            youtubeService.prewarmConnections()
             runCatching { com.example.data.NewPipeDownloaderImpl.ensureInitialized() }
         }
 
@@ -453,10 +478,11 @@ class AuraMusicViewModel(
             )
             viewModelScope.launch(Dispatchers.IO) {
                 youtubeService.prefetchAudioStreams(
-                    tracks = cachedStartup.take(6),
+                    tracks = cachedStartup.take(10),
                     quality = playerController.audioQuality,
                     appContext = appContext,
-                    audioBytePreCacheCount = 0
+                    audioBytePreCacheCount = 0,
+                    headPreCacheCount = 4
                 )
             }
         }
@@ -693,10 +719,11 @@ class AuraMusicViewModel(
             if (!result.usedFallback && result.tracks.isNotEmpty()) {
                 viewModelScope.launch(Dispatchers.IO) {
                     youtubeService.prefetchAudioStreams(
-                        tracks = result.tracks.take(4),
+                        tracks = result.tracks.take(6),
                         quality = playerController.audioQuality,
                         appContext = appContext,
-                        audioBytePreCacheCount = 0
+                        audioBytePreCacheCount = 0,
+                        headPreCacheCount = 2
                     )
                 }
             }
@@ -906,10 +933,11 @@ class AuraMusicViewModel(
                 applyHomeTracks(mood, memCached.tracks, memCached.activeInstance, memCached.usedFallback, stillLoading = false)
                 viewModelScope.launch(Dispatchers.IO) {
                     youtubeService.prefetchAudioStreams(
-                        tracks = memCached.tracks.take(6),
+                        tracks = memCached.tracks.take(10),
                         quality = playerController.audioQuality,
                         appContext = appContext,
-                        audioBytePreCacheCount = 0
+                        audioBytePreCacheCount = 0,
+                        headPreCacheCount = 4
                     )
                 }
                 return
@@ -919,6 +947,15 @@ class AuraMusicViewModel(
             val diskCached = appPreferences.loadCachedHomeTracks(region.code, mood.name)
             if (diskCached.isNotEmpty()) {
                 applyHomeTracks(mood, diskCached, activeInstance = "Cached", usedFallback = false, stillLoading = false)
+                viewModelScope.launch(Dispatchers.IO) {
+                    youtubeService.prefetchAudioStreams(
+                        tracks = diskCached.take(8),
+                        quality = playerController.audioQuality,
+                        appContext = appContext,
+                        audioBytePreCacheCount = 0,
+                        headPreCacheCount = 4
+                    )
+                }
             } else {
                 _homeState.update { it.copy(selectedMood = mood, isLoading = true) }
             }
@@ -947,10 +984,11 @@ class AuraMusicViewModel(
                             prefetchedInitial = true
                             viewModelScope.launch(Dispatchers.IO) {
                                 youtubeService.prefetchAudioStreams(
-                                    tracks = partial.tracks.take(6),
+                                    tracks = partial.tracks.take(10),
                                     quality = playerController.audioQuality,
                                     appContext = appContext,
-                                    audioBytePreCacheCount = 0
+                                    audioBytePreCacheCount = 0,
+                                    headPreCacheCount = 4
                                 )
                             }
                         }
@@ -971,10 +1009,11 @@ class AuraMusicViewModel(
                     appPreferences.saveCachedHomeTracks(region.code, mood.name, result.tracks)
                     if (!prefetchedInitial) {
                         youtubeService.prefetchAudioStreams(
-                            tracks = result.tracks.take(6),
+                            tracks = result.tracks.take(10),
                             quality = playerController.audioQuality,
                             appContext = appContext,
-                            audioBytePreCacheCount = 0
+                            audioBytePreCacheCount = 0,
+                            headPreCacheCount = 4
                         )
                     }
                 }
@@ -1069,21 +1108,45 @@ class AuraMusicViewModel(
                     region = activeRegionSnapshot,
                     onPartialResult = { partial ->
                         if (_searchState.value.query.trim() == trimmed && !_searchState.value.hasSearched) {
+                            val topInstant = partial.tracks.take(6)
                             _searchState.update {
                                 it.copy(
-                                    instantTracks = partial.tracks.take(6),
+                                    instantTracks = topInstant,
                                     isPredicting = false
                                 )
+                            }
+                            if (topInstant.isNotEmpty()) {
+                                viewModelScope.launch(Dispatchers.IO) {
+                                    youtubeService.prefetchAudioStreams(
+                                        tracks = topInstant.take(4),
+                                        quality = playerController.audioQuality,
+                                        appContext = appContext,
+                                        audioBytePreCacheCount = 0,
+                                        headPreCacheCount = 2
+                                    )
+                                }
                             }
                         }
                     }
                 )
                 if (_searchState.value.query.trim() == trimmed && !_searchState.value.hasSearched) {
+                    val topInstant = preview.tracks.take(6)
                     _searchState.update {
                         it.copy(
-                            instantTracks = preview.tracks.take(6),
+                            instantTracks = topInstant,
                             isPredicting = false
                         )
+                    }
+                    if (topInstant.isNotEmpty()) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            youtubeService.prefetchAudioStreams(
+                                tracks = topInstant.take(4),
+                                quality = playerController.audioQuality,
+                                appContext = appContext,
+                                audioBytePreCacheCount = 0,
+                                headPreCacheCount = 2
+                            )
+                        }
                     }
                 }
             }
@@ -1132,10 +1195,11 @@ class AuraMusicViewModel(
                             prefetched = true
                             viewModelScope.launch(Dispatchers.IO) {
                                 youtubeService.prefetchAudioStreams(
-                                    tracks = partial.tracks.take(5),
+                                    tracks = partial.tracks.take(6),
                                     quality = playerController.audioQuality,
                                     appContext = appContext,
-                                    audioBytePreCacheCount = 0
+                                    audioBytePreCacheCount = 0,
+                                    headPreCacheCount = 3
                                 )
                             }
                         }
@@ -1153,10 +1217,11 @@ class AuraMusicViewModel(
             if (!result.usedFallback && result.tracks.isNotEmpty() && !prefetched) {
                 viewModelScope.launch(Dispatchers.IO) {
                     youtubeService.prefetchAudioStreams(
-                        tracks = result.tracks.take(5),
+                        tracks = result.tracks.take(6),
                         quality = playerController.audioQuality,
                         appContext = appContext,
-                        audioBytePreCacheCount = 0
+                        audioBytePreCacheCount = 0,
+                        headPreCacheCount = 3
                     )
                 }
             }
@@ -1195,11 +1260,252 @@ class AuraMusicViewModel(
         queueContext: List<Track>? = null,
         origin: QueueContext = QueueContext.DISCOVERY
     ) {
+        discoveryPreviewPlayer.stopPreview()
         playerController.playTrack(track, queueContext, origin)
     }
 
     fun addToQueue(track: Track) {
         playerController.addToQueue(track)
+    }
+
+    // --- Tinder-Style Music Discovery Card Deck ---
+
+    fun setDiscoveryTabActive(active: Boolean) {
+        if (isDiscoveryTabVisible == active) return
+        isDiscoveryTabVisible = active
+        if (active) {
+            playerController.pauseIfPlaying()
+            val currentCards = _discoveryState.value.cards
+            if (currentCards.isEmpty()) {
+                loadDiscoveryDeck(forceRefresh = false)
+            } else {
+                startPreviewForTopDiscoveryCard(currentCards)
+            }
+        } else {
+            discoveryPreviewPlayer.stopPreview()
+        }
+    }
+
+    fun selectDiscoveryMood(mood: MoodCategory) {
+        if (_discoveryState.value.selectedMood == mood && _discoveryState.value.cards.isNotEmpty() && !_discoveryState.value.isLoading) {
+            return
+        }
+        discoveryPreviewPlayer.stopPreview()
+        _discoveryState.update {
+            it.copy(
+                selectedMood = mood,
+                cards = emptyList(),
+                isLoading = true
+            )
+        }
+        loadDiscoveryDeck(forceRefresh = true)
+    }
+
+    fun reloadDiscoveryDeck() {
+        discoverySeenIds.clear()
+        discoveryUndoStack.clear()
+        discoveryPreviewPlayer.stopPreview()
+        _discoveryState.update { it.copy(cards = emptyList(), canUndo = false, isLoading = true) }
+        loadDiscoveryDeck(forceRefresh = true)
+    }
+
+    private fun loadDiscoveryDeck(forceRefresh: Boolean) {
+        discoveryDeckJob?.cancel()
+        val targetMood = _discoveryState.value.selectedMood
+        val region = _activeRegion.value
+        val existingIds = _discoveryState.value.cards.map { it.id }.toSet()
+
+        // Instant zero-latency seed from already loaded Home + Hot Trend tracks when Mood == ALL
+        if (_discoveryState.value.cards.isEmpty() && targetMood == MoodCategory.ALL && !forceRefresh) {
+            val instantPool = buildList {
+                addAll(_homeState.value.hotTrendTracks)
+                addAll(_homeState.value.trendingTracks)
+                addAll(_homeState.value.quickPicks)
+            }
+                .filter { it.sourceType != TrackSource.DEMO && it.id !in discoverySeenIds && it.id !in existingIds }
+                .distinctBy { it.id }
+                .shuffled()
+
+            if (instantPool.size >= 5) {
+                _discoveryState.update { it.copy(cards = instantPool, isLoading = false) }
+                prefetchDiscoveryCards(instantPool)
+                if (isDiscoveryTabVisible) {
+                    startPreviewForTopDiscoveryCard(instantPool)
+                }
+                return
+            }
+        }
+
+        _discoveryState.update { it.copy(isLoading = it.cards.isEmpty()) }
+        val nextSeed = discoverySeedCounter++
+        discoveryDeckJob = viewModelScope.launch {
+            val fetched = withContext(Dispatchers.IO) {
+                val combined = mutableListOf<Track>()
+                // Mix in taste-matched related tracks from the user's listening history or liked songs
+                val tasteSeed = _listeningHistory.value.firstOrNull()?.track
+                    ?: (likedSongsState.value as? UiState.Success)?.data?.firstOrNull()
+                if (targetMood == MoodCategory.ALL && tasteSeed != null) {
+                    runCatching {
+                        youtubeService.fetchRelatedTracks(
+                            seedTrack = tasteSeed,
+                            excludeIds = discoverySeenIds,
+                            forceRefresh = forceRefresh,
+                            desiredCount = 10
+                        )
+                    }.getOrNull()?.let { combined.addAll(it) }
+                }
+                val feed = runCatching {
+                    youtubeService.fetchHomeFeed(
+                        mood = targetMood,
+                        region = region,
+                        forceRefresh = forceRefresh,
+                        diversitySeed = nextSeed
+                    )
+                }.getOrNull()
+                if (feed != null) {
+                    combined.addAll(feed.tracks)
+                }
+                combined
+                    .filter { it.id !in discoverySeenIds && it.id !in existingIds }
+                    .distinctBy { it.id }
+                    .shuffled()
+            }
+
+            val merged = (_discoveryState.value.cards + fetched).distinctBy { it.id }
+            val finalCards = if (merged.isNotEmpty()) {
+                merged
+            } else {
+                DemoCatalog.tracks.shuffled()
+            }
+
+            val wasEmpty = _discoveryState.value.cards.isEmpty()
+            _discoveryState.update {
+                it.copy(
+                    cards = finalCards,
+                    isLoading = false
+                )
+            }
+            prefetchDiscoveryCards(finalCards)
+            if (isDiscoveryTabVisible && wasEmpty) {
+                startPreviewForTopDiscoveryCard(finalCards)
+            }
+        }
+    }
+
+    fun swipeDiscoveryRight(track: Track, toastText: String) {
+        advanceDiscoveryDeck(track)
+        _discoveryState.update { it.copy(likedSessionCount = it.likedSessionCount + 1) }
+
+        if (!isTrackLiked(track.id)) {
+            viewModelScope.launch {
+                libraryRepo.toggleLikedSong(track, currentlyLiked = false)
+            }
+        }
+        playerController.addToQueueSilent(track)
+        showToast(toastText)
+    }
+
+    fun swipeDiscoveryLeft(track: Track) {
+        advanceDiscoveryDeck(track)
+    }
+
+    fun swipeDiscoveryUpPlayNow(track: Track) {
+        discoveryPreviewPlayer.stopPreview()
+        val remaining = _discoveryState.value.cards.filterNot { it.id == track.id }
+        pushUndoAndMarkSeen(track)
+        _discoveryState.update {
+            it.copy(
+                cards = remaining,
+                canUndo = discoveryUndoStack.isNotEmpty()
+            )
+        }
+        val playQueue = (listOf(track) + remaining.take(10)).distinctBy { it.id }
+        playerController.playTrack(track, playQueue, QueueContext.DISCOVERY)
+        if (remaining.size < 5) {
+            loadDiscoveryDeck(forceRefresh = true)
+        }
+    }
+
+    fun undoLastDiscoverySwipe() {
+        val last = discoveryUndoStack.removeLastOrNull() ?: return
+        discoverySeenIds.remove(last.id)
+        val restored = listOf(last) + _discoveryState.value.cards.filterNot { it.id == last.id }
+        _discoveryState.update {
+            it.copy(
+                cards = restored,
+                canUndo = discoveryUndoStack.isNotEmpty()
+            )
+        }
+        if (isDiscoveryTabVisible) {
+            startPreviewForTopDiscoveryCard(restored)
+        }
+    }
+
+    fun toggleDiscoveryMute() {
+        discoveryPreviewPlayer.toggleMute()
+    }
+
+    fun toggleDiscoveryPausePreview() {
+        val top = _discoveryState.value.cards.firstOrNull() ?: return
+        if (discoveryPreviewPlayer.state.value.activeTrackId != top.id) {
+            playerController.pauseIfPlaying()
+            discoveryPreviewPlayer.previewTrack(top, playerController.audioQuality)
+        } else {
+            discoveryPreviewPlayer.togglePausePreview()
+        }
+    }
+
+    private fun advanceDiscoveryDeck(swipedTrack: Track) {
+        pushUndoAndMarkSeen(swipedTrack)
+        val remaining = _discoveryState.value.cards.filterNot { it.id == swipedTrack.id }
+        _discoveryState.update {
+            it.copy(
+                cards = remaining,
+                canUndo = discoveryUndoStack.isNotEmpty()
+            )
+        }
+        if (isDiscoveryTabVisible) {
+            startPreviewForTopDiscoveryCard(remaining)
+        }
+        prefetchDiscoveryCards(remaining)
+        if (remaining.size < 5 && discoveryDeckJob?.isActive != true) {
+            loadDiscoveryDeck(forceRefresh = true)
+        }
+    }
+
+    private fun pushUndoAndMarkSeen(track: Track) {
+        discoverySeenIds.add(track.id)
+        if (discoverySeenIds.size > 200) {
+            discoverySeenIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+        }
+        discoveryUndoStack.addLast(track)
+        if (discoveryUndoStack.size > 15) {
+            discoveryUndoStack.removeFirst()
+        }
+    }
+
+    private fun startPreviewForTopDiscoveryCard(cards: List<Track>) {
+        val top = cards.firstOrNull()
+        if (top == null) {
+            discoveryPreviewPlayer.stopPreview()
+            return
+        }
+        playerController.pauseIfPlaying()
+        discoveryPreviewPlayer.previewTrack(top, playerController.audioQuality)
+    }
+
+    private fun prefetchDiscoveryCards(cards: List<Track>) {
+        val upcoming = cards.take(5)
+        if (upcoming.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            youtubeService.prefetchAudioStreams(
+                tracks = upcoming,
+                quality = playerController.audioQuality,
+                appContext = appContext,
+                audioBytePreCacheCount = 0,
+                headPreCacheCount = 2
+            )
+        }
     }
 
     fun togglePlayPause() = playerController.togglePlayPause()
@@ -1561,10 +1867,12 @@ class AuraMusicViewModel(
     }
 
     fun prepareForSignOut() {
+        discoveryPreviewPlayer.stopPreview()
         playerController.stopPlayback()
     }
 
     override fun onCleared() {
+        discoveryPreviewPlayer.release()
         audioOutputMonitor.release()
         playerController.release()
         super.onCleared()

@@ -128,4 +128,23 @@
     <string name="settings_region_tap_hint">Chạm để nhận diện vị trí hoặc đổi quốc gia</string>
     <string name="settings_effects_section">Hiệu ứng &amp; Phát nhạc</string>
     <string name="lyrics_tap_placeholder">Chạm để xem lời bài hát</string>
+    <string name="nav_discover">Khám phá</string>
+    <string name="discover_title">Khám phá</string>
+    <string name="discover_subtitle">Vuốt phải: Thích &amp; thêm hàng đợi · Vuốt lên: Phát ngay</string>
+    <string name="discover_stamp_like">THÍCH + HÀNG ĐỢI</string>
+    <string name="discover_stamp_skip">BỎ QUA</string>
+    <string name="discover_stamp_play">PHÁT NGAY</string>
+    <string name="discover_chorus_badge">Đoạn cao trào</string>
+    <string name="discover_muted_badge">Đang tắt tiếng</string>
+    <string name="discover_loading_preview">Đang lấy đoạn điệp khúc…</string>
+    <string name="discover_empty_title">Sắp có thêm nhạc mới</string>
+    <string name="discover_empty_body">Bạn đã lướt hết bộ thẻ này. Tải thêm bộ bài mới hợp gu ngay nhé.</string>
+    <string name="discover_reload_deck">Tải bộ thẻ mới</string>
+    <string name="discover_undo_cd">Hoàn tác thẻ vừa lướt</string>
+    <string name="discover_skip_cd">Bỏ qua bài này</string>
+    <string name="discover_play_cd">Phát ngay bài này</string>
+    <string name="discover_like_cd">Thích và thêm vào hàng đợi</string>
+    <string name="discover_mute_cd">Bật hoặc tắt tiếng nghe thử</string>
+    <string name="discover_liked_queued_toast">Đã thích &amp; thêm "%1$s" vào hàng đợi</string>
+    <string name="discover_liked_count">Đã thích %1$d</string>
 </resources>

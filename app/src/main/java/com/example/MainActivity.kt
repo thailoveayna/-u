@@ -38,6 +38,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -54,6 +55,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -92,6 +96,7 @@ import com.example.ui.components.ServerSettingsModal
 import com.example.ui.components.SleepTimerModal
 import com.example.ui.components.liquidBackdropSource
 import com.example.ui.components.rememberLiquidBackdropState
+import com.example.ui.screens.DiscoveryScreen
 import com.example.ui.screens.FloatingHomeTopBar
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
@@ -154,6 +159,8 @@ private fun AuraMusicAppShell(
     val showLocationPrompt by viewModel.showLocationPrompt.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val discoveryState by viewModel.discoveryState.collectAsStateWithLifecycle()
+    val discoveryPreviewState by viewModel.discoveryPreviewState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
@@ -334,11 +341,32 @@ private fun AuraMusicAppShell(
                 val isNowPlayingVisible = hasActiveTrack && (p > 0.004f || isDraggingSheet)
                 val isNowPlayingMostlyOpen = hasActiveTrack && p > 0.5f
 
+                // Keep Discovery chorus preview strictly active only while the Discover tab is front-and-center
+                val isDiscoverForeground = selectedTab == MainNavTab.DISCOVER && !isNowPlayingVisible && !showLanguageOnboarding
+                LaunchedEffect(isDiscoverForeground) {
+                    viewModel.setDiscoveryTabActive(isDiscoverForeground)
+                }
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner, isDiscoverForeground) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_STOP -> viewModel.setDiscoveryTabActive(false)
+                            Lifecycle.Event.ON_START -> if (isDiscoverForeground) viewModel.setDiscoveryTabActive(true)
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                    }
+                }
+
                 val bottomContentPadding = if (isExpandedScreen) {
                     if (hasActiveTrack) 128.dp else 36.dp
                 } else {
                     if (hasActiveTrack) 198.dp else 112.dp
                 }
+                val discoveryBottomPadding = if (isExpandedScreen) 20.dp else 94.dp
 
                 // 1:1 Synchronized Apple Music recessed background deck (scales, rounds corners & dims smoothly)
                 val shellDepthScale = 1f - (0.075f * p)
@@ -390,6 +418,7 @@ private fun AuraMusicAppShell(
                             HorizontalPager(
                                 state = pagerState,
                                 beyondViewportPageCount = 1,
+                                userScrollEnabled = selectedTab != MainNavTab.DISCOVER,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
                                 val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
@@ -436,6 +465,27 @@ private fun AuraMusicAppShell(
                                             onRemoveOfflineTrack = viewModel::removeOfflineDownload,
                                             onAddToQueue = viewModel::addToQueue,
                                             onAddToPlaylist = { trackForPlaylistModal = it }
+                                        )
+
+                                        MainNavTab.DISCOVER -> DiscoveryScreen(
+                                            discoveryState = discoveryState,
+                                            previewState = discoveryPreviewState,
+                                            accentColor = accentColor,
+                                            bottomContentPadding = discoveryBottomPadding,
+                                            onSelectMood = viewModel::selectDiscoveryMood,
+                                            onSwipeRightLikeQueue = viewModel::swipeDiscoveryRight,
+                                            onSwipeLeftSkip = viewModel::swipeDiscoveryLeft,
+                                            onSwipeUpPlayNow = { track ->
+                                                viewModel.swipeDiscoveryUpPlayNow(track)
+                                                isDraggingSheet = false
+                                                scope.launch {
+                                                    sheetProgress.animateTo(1f, AuraMotion.AppleSheetSpring)
+                                                }
+                                            },
+                                            onUndoSwipe = viewModel::undoLastDiscoverySwipe,
+                                            onReloadDeck = viewModel::reloadDiscoveryDeck,
+                                            onToggleMute = viewModel::toggleDiscoveryMute,
+                                            onTogglePausePreview = viewModel::toggleDiscoveryPausePreview
                                         )
 
                                         MainNavTab.LIBRARY -> LibraryScreen(
@@ -542,7 +592,7 @@ private fun AuraMusicAppShell(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         AnimatedVisibility(
-                            visible = hasActiveTrack,
+                            visible = hasActiveTrack && selectedTab != MainNavTab.DISCOVER,
                             enter = fadeIn(tween(220)) + slideInVertically(
                                 animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
                             ) { it / 2 },

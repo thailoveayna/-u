@@ -128,4 +128,23 @@
     <string name="settings_region_tap_hint">Tap to detect via location or switch country</string>
     <string name="settings_effects_section">Effects &amp; Playback</string>
     <string name="lyrics_tap_placeholder">Tap to view lyrics</string>
+    <string name="nav_discover">Discover</string>
+    <string name="discover_title">Discover</string>
+    <string name="discover_subtitle">Swipe right to like &amp; queue · Swipe up to play</string>
+    <string name="discover_stamp_like">LIKE + QUEUE</string>
+    <string name="discover_stamp_skip">SKIP</string>
+    <string name="discover_stamp_play">PLAY NOW</string>
+    <string name="discover_chorus_badge">Chorus Preview</string>
+    <string name="discover_muted_badge">Muted</string>
+    <string name="discover_loading_preview">Tuning chorus…</string>
+    <string name="discover_empty_title">Fresh tracks incoming</string>
+    <string name="discover_empty_body">You swiped through this stack. Reload for a brand-new mix tailored to your vibe.</string>
+    <string name="discover_reload_deck">Load Fresh Cards</string>
+    <string name="discover_undo_cd">Undo last swipe</string>
+    <string name="discover_skip_cd">Skip track</string>
+    <string name="discover_play_cd">Play track now</string>
+    <string name="discover_like_cd">Like and add to queue</string>
+    <string name="discover_mute_cd">Toggle preview sound</string>
+    <string name="discover_liked_queued_toast">Liked &amp; added "%1$s" to Up Next</string>
+    <string name="discover_liked_count">%1$d liked</string>
 </resources>

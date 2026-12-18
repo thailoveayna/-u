@@ -128,4 +128,23 @@
     <string name="settings_region_tap_hint">点击通过位置检测或手动切换地区</string>
     <string name="settings_effects_section">音效与播放</string>
     <string name="lyrics_tap_placeholder">点击查看歌词</string>
+    <string name="nav_discover">发现</string>
+    <string name="discover_title">音乐探索</string>
+    <string name="discover_subtitle">右滑收藏并加入队列 · 上滑立即播放</string>
+    <string name="discover_stamp_like">喜欢 + 队列</string>
+    <string name="discover_stamp_skip">跳过</string>
+    <string name="discover_stamp_play">立即播放</string>
+    <string name="discover_chorus_badge">高潮试听</string>
+    <string name="discover_muted_badge">已静音</string>
+    <string name="discover_loading_preview">正在加载副歌…</string>
+    <string name="discover_empty_title">更多好歌即将呈现</string>
+    <string name="discover_empty_body">这一组卡片已滑完，点击重新加载一批符合你口味的新歌。</string>
+    <string name="discover_reload_deck">加载新卡片</string>
+    <string name="discover_undo_cd">撤销上一次滑动</string>
+    <string name="discover_skip_cd">跳过歌曲</string>
+    <string name="discover_play_cd">立即播放歌曲</string>
+    <string name="discover_like_cd">喜欢并加入播放队列</string>
+    <string name="discover_mute_cd">切换试听声音</string>
+    <string name="discover_liked_queued_toast">已收藏并将"%1$s"加入下一首队列</string>
+    <string name="discover_liked_count">已喜欢 %1$d 首</string>
 </resources>

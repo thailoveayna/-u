@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
@@ -131,6 +133,7 @@ enum class MainNavTab(
     val unselectedIcon: ImageVector
 ) {
     HOME("Home", R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
+    DISCOVER("Discover", R.string.nav_discover, Icons.Filled.Explore, Icons.Outlined.Explore),
     LIBRARY("Library", R.string.nav_library, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic),
     SEARCH("Search", R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search)
 }
@@ -390,7 +393,7 @@ fun FloatingBottomNavBar(
     onSelectTab: (MainNavTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dockTabs = remember { listOf(MainNavTab.HOME, MainNavTab.LIBRARY) }
+    val dockTabs = remember { listOf(MainNavTab.HOME, MainNavTab.DISCOVER, MainNavTab.LIBRARY) }
     val dockShape = RoundedCornerShape(34.dp)
     val isSearchSelected = selectedTab == MainNavTab.SEARCH
 
@@ -398,14 +401,14 @@ fun FloatingBottomNavBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 2-Tab Liquid Glass Capsule Dock (Home | Library) with fluid spring-sliding active pill
+        // 3-Tab Liquid Glass Capsule Dock (Home | Discover | Library) with fluid spring-sliding active pill
         BoxWithConstraints(
             modifier = Modifier
-                .widthIn(min = 228.dp, max = 276.dp)
+                .widthIn(min = 252.dp, max = 316.dp)
                 .weight(1f, fill = false)
                 .height(62.dp)
                 .liquidBackdropGlass(
@@ -423,14 +426,10 @@ fun FloatingBottomNavBar(
                 .clip(dockShape)
                 .padding(horizontal = 6.dp, vertical = 5.dp)
         ) {
-            val slotWidth = maxWidth / 2f
-            val activeDockIdx = when (selectedTab) {
-                MainNavTab.HOME -> 0
-                MainNavTab.LIBRARY -> 1
-                MainNavTab.SEARCH -> -1
-            }
+            val slotWidth = maxWidth / dockTabs.size.toFloat()
+            val activeDockIdx = dockTabs.indexOf(selectedTab)
             val indicatorOffsetX by animateDpAsState(
-                targetValue = if (activeDockIdx == 1) slotWidth else 0.dp,
+                targetValue = if (activeDockIdx >= 0) slotWidth * activeDockIdx else 0.dp,
                 animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
                 label = "dock_sliding_pill_x"
             )
