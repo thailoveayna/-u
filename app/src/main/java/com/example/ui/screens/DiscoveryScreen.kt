@@ -93,7 +93,6 @@ import com.example.model.localizedLabel
 import com.example.player.DiscoveryPreviewState
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
-import com.example.ui.components.liquidBackdropGlass
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
@@ -920,20 +919,27 @@ private fun DiscoveryCircleActionButton(
                         .border(1.2.dp, borderTint, CircleShape)
                 } else {
                     Modifier
-                        .liquidBackdropGlass(
-                            shape = CircleShape,
-                            cornerRadius = size / 2,
-                            blurRadius = 4.dp,
-                            refractionHeight = 16.dp,
-                            refractionAmount = 26.dp,
-                            chromaticAberration = true,
-                            surfaceTint = Color(0x320C101B),
-                            fallbackColor = Color(0xDE141826),
-                            borderHighlightAlpha = 0.52f,
-                            accentBorderTint = borderTint,
-                            overscanMargin = 14.dp
-                        )
                         .clip(CircleShape)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFF1D2436).copy(alpha = 0.88f),
+                                    Color(0xFF101522).copy(alpha = 0.94f)
+                                )
+                            )
+                        )
+                        .border(
+                            width = 1.15.dp,
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.42f),
+                                    borderTint.copy(alpha = 0.55f),
+                                    Color.White.copy(alpha = 0.14f),
+                                    borderTint.copy(alpha = 0.72f)
+                                )
+                            ),
+                            shape = CircleShape
+                        )
                 }
             )
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }

@@ -70,6 +70,8 @@ class LiquidBackdropState(
 ) {
     var sourceRootOffset by mutableStateOf(Offset.Zero)
     var hasRecorded by mutableStateOf(false)
+    @Volatile
+    var isRecording: Boolean = false
 }
 
 @Composable
@@ -97,11 +99,16 @@ fun Modifier.liquidBackdropSource(
         .drawWithContent {
             val w = size.width.roundToInt()
             val h = size.height.roundToInt()
-            if (w >= 2 && h >= 2) {
-                state.sourceLayer.record(size = IntSize(w, h)) {
-                    this@drawWithContent.drawContent()
+            if (w >= 2 && h >= 2 && !state.isRecording) {
+                state.isRecording = true
+                try {
+                    state.sourceLayer.record(size = IntSize(w, h)) {
+                        this@drawWithContent.drawContent()
+                    }
+                    state.hasRecorded = true
+                } finally {
+                    state.isRecording = false
                 }
-                state.hasRecorded = true
                 drawLayer(state.sourceLayer)
             } else {
                 drawContent()
@@ -330,6 +337,7 @@ fun Modifier.liquidBackdropGlass(
             val canUseRealBackdrop = liquidEnabled &&
                 resolvedBackdrop != null &&
                 resolvedBackdrop.hasRecorded &&
+                !resolvedBackdrop.isRecording &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 w >= 2 && h >= 2
 
