@@ -38,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -52,14 +53,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.MusicRegion
 import com.example.data.SeasonalEventInfo
 import com.example.model.DownloadStatus
 import com.example.model.ListeningHistoryEntry
+import com.example.model.LocalAppLanguage
 import com.example.model.MoodCategory
 import com.example.model.Track
 import com.example.model.formatDuration
+import com.example.model.localizedLabel
 import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
@@ -79,16 +83,13 @@ import com.example.ui.theme.InkSecondary
 import com.example.viewmodel.HomeFeedState
 
 /**
- * SimpMusic-style Floating Liquid Glass Top Bar that lives as a sibling overlay ABOVE the
- * backdrop source layer, so scrolling album art visibly refracts behind the top glass pills.
+ * Compact right-aligned Floating Liquid Glass Action Pill (EQ | + Local Audio | Settings)
+ * floating above the Home backdrop while the slim Region & Mood filter strip sits cleanly
+ * directly above Quick Picks.
  */
 @Composable
 fun FloatingHomeTopBar(
-    selectedMood: MoodCategory,
-    activeRegion: MusicRegion,
     isEqualizerEnabled: Boolean,
-    onSelectMood: (MoodCategory) -> Unit,
-    onOpenRegionPicker: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onImportLocalAudio: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -102,9 +103,8 @@ fun FloatingHomeTopBar(
             .drawBehind {
                 drawRect(
                     brush = Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.50f),
-                        0.48f to Color.Black.copy(alpha = 0.22f),
-                        0.80f to Color.Black.copy(alpha = 0.06f),
+                        0.0f to Color.Black.copy(alpha = 0.42f),
+                        0.55f to Color.Black.copy(alpha = 0.14f),
                         1.0f to Color.Transparent
                     )
                 )
@@ -115,183 +115,181 @@ fun FloatingHomeTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(top = 8.dp, bottom = 20.dp, start = 14.dp, end = 14.dp),
+                .padding(top = 6.dp, bottom = 12.dp, start = 14.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.End
         ) {
-        // Scrollable Region & Mood Liquid Glass Pills
-        LazyRow(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            item {
-                Box(
+            // Right Action Liquid Glass Pill (EQ | + Local Audio | Settings Gear)
+            Row(
+                modifier = Modifier
+                    .height(48.dp)
+                    .liquidBackdropGlass(
+                        shape = pillShape,
+                        cornerRadius = 24.dp,
+                        blurRadius = 4.5.dp,
+                        refractionHeight = 16.dp,
+                        refractionAmount = 30.dp,
+                        surfaceTint = Color(0x280A0D15),
+                        fallbackColor = Color(0xDF12141E),
+                        borderHighlightAlpha = 0.56f,
+                        overscanMargin = 18.dp
+                    )
+                    .clip(pillShape)
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onOpenEqualizer,
                     modifier = Modifier
-                        .height(42.dp)
-                        .liquidBackdropGlass(
-                            shape = pillShape,
-                            cornerRadius = 21.dp,
-                            blurRadius = 4.5.dp,
-                            refractionHeight = 16.dp,
-                            refractionAmount = 28.dp,
-                            surfaceTint = Color(0x280A111A),
-                            fallbackColor = Color(0xD9131A26),
-                            borderHighlightAlpha = 0.54f,
-                            accentBorderTint = AuraCyan,
-                            overscanMargin = 16.dp
-                        )
-                        .clip(pillShape)
-                        .tactilePressScale(
-                            pressedScale = 0.93f,
-                            enableHaptic = true,
-                            onClick = onOpenRegionPicker
-                        )
-                        .padding(horizontal = 13.dp)
-                        .testTag("home_region_chip"),
-                    contentAlignment = Alignment.Center
+                        .size(48.dp)
+                        .testTag("home_equalizer_button")
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Default.LocationOn,
-                            contentDescription = "Change music region",
-                            tint = AuraCyan,
-                            modifier = Modifier.size(15.dp)
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = stringResource(R.string.equalizer_title),
+                            tint = if (isEqualizerEnabled) AuraCyan else Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "${activeRegion.flag} ${activeRegion.code}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
+                        if (isEqualizerEnabled) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(AuraCyan)
+                            )
+                        }
                     }
                 }
-            }
-
-            items(MoodCategory.entries) { mood ->
-                val selected = selectedMood == mood
-                val textColor by animateColorAsState(
-                    targetValue = if (selected) Color(0xFF06131C) else Color.White.copy(alpha = 0.92f),
-                    animationSpec = tween(200),
-                    label = "top_mood_text"
-                )
-                Box(
+                IconButton(
+                    onClick = onImportLocalAudio,
                     modifier = Modifier
-                        .height(42.dp)
-                        .then(
-                            if (selected) {
-                                Modifier
-                                    .clip(pillShape)
-                                    .background(Color(0xFF8CD3F2))
-                                    .border(1.dp, Color.White.copy(alpha = 0.55f), pillShape)
-                            } else {
-                                Modifier
-                                    .liquidBackdropGlass(
-                                        shape = pillShape,
-                                        cornerRadius = 21.dp,
-                                        blurRadius = 4.5.dp,
-                                        refractionHeight = 16.dp,
-                                        refractionAmount = 28.dp,
-                                        surfaceTint = Color(0x280A0D15),
-                                        fallbackColor = Color(0xD913151E),
-                                        borderHighlightAlpha = 0.50f,
-                                        overscanMargin = 16.dp
-                                    )
-                                    .clip(pillShape)
-                            }
-                        )
-                        .tactilePressScale(
-                            pressedScale = 0.93f,
-                            enableHaptic = true,
-                            onClick = { onSelectMood(mood) }
-                        )
-                        .padding(horizontal = 16.dp)
-                        .testTag("mood_chip_${mood.name.lowercase()}"),
-                    contentAlignment = Alignment.Center
+                        .size(48.dp)
+                        .testTag("home_local_audio_button")
                 ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = stringResource(R.string.import_local_audio),
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("open_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = stringResource(R.string.server_settings),
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Sleek, flat Region & Mood filter strip positioned directly above Quick Picks.
+ * Visual pill height is 30.dp inside a 48.dp accessible interactive touch zone.
+ */
+@Composable
+private fun CompactQuickPicksFilterBar(
+    selectedMood: MoodCategory,
+    activeRegion: MusicRegion,
+    onSelectMood: (MoodCategory) -> Unit,
+    onOpenRegionPicker: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeLanguage = LocalAppLanguage.current
+    val pillShape = RoundedCornerShape(50)
+
+    LazyRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("quick_picks_compact_filter_bar"),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        item(key = "region_compact_pill") {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .height(30.dp)
+                    .clip(pillShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(0.85.dp, AuraCyan.copy(alpha = 0.48f), pillShape)
+                    .tactilePressScale(
+                        pressedScale = 0.93f,
+                        enableHaptic = true,
+                        onClick = onOpenRegionPicker
+                    )
+                    .padding(horizontal = 10.dp)
+                    .testTag("home_region_chip"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = stringResource(R.string.region_section_title),
+                        tint = AuraCyan,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
                     Text(
-                        text = mood.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = textColor,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        text = "${activeRegion.flag} ${activeRegion.code}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
                 }
             }
         }
 
-        // Right Action Liquid Glass Pill (EQ | + Local Audio | Settings Gear)
-        Row(
-            modifier = Modifier
-                .height(48.dp)
-                .liquidBackdropGlass(
-                    shape = pillShape,
-                    cornerRadius = 24.dp,
-                    blurRadius = 4.5.dp,
-                    refractionHeight = 18.dp,
-                    refractionAmount = 32.dp,
-                    surfaceTint = Color(0x2A0A0D15),
-                    fallbackColor = Color(0xDF12141E),
-                    borderHighlightAlpha = 0.56f,
-                    overscanMargin = 18.dp
-                )
-                .clip(pillShape)
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onOpenEqualizer,
+        items(MoodCategory.entries, key = { it.name }) { mood ->
+            val selected = selectedMood == mood
+            val textColor by animateColorAsState(
+                targetValue = if (selected) Color(0xFF06131C) else Color.White.copy(alpha = 0.88f),
+                animationSpec = tween(180),
+                label = "compact_mood_text"
+            )
+            Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .testTag("home_equalizer_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.GraphicEq,
-                        contentDescription = stringResource(R.string.equalizer_title),
-                        tint = if (isEqualizerEnabled) AuraCyan else Color.White,
-                        modifier = Modifier.size(21.dp)
+                    .minimumInteractiveComponentSize()
+                    .height(30.dp)
+                    .clip(pillShape)
+                    .background(
+                        if (selected) Color(0xFF8CD3F2)
+                        else Color.White.copy(alpha = 0.07f)
                     )
-                    if (isEqualizerEnabled) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(AuraCyan)
-                        )
-                    }
-                }
-            }
-            IconButton(
-                onClick = onImportLocalAudio,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("home_local_audio_button")
+                    .border(
+                        width = if (selected) 0.9.dp else 0.75.dp,
+                        color = if (selected) Color.White.copy(alpha = 0.60f) else Color.White.copy(alpha = 0.16f),
+                        shape = pillShape
+                    )
+                    .tactilePressScale(
+                        pressedScale = 0.93f,
+                        enableHaptic = true,
+                        onClick = { onSelectMood(mood) }
+                    )
+                    .padding(horizontal = 12.dp)
+                    .testTag("mood_chip_${mood.name.lowercase()}"),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Play local audio file",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
+                Text(
+                    text = mood.localizedLabel(activeLanguage),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                    color = textColor,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1
                 )
             }
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("open_settings_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "Settings",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
         }
     }
 }
@@ -308,6 +306,8 @@ fun HomeScreen(
     accentColor: Color,
     topContentPadding: Dp,
     bottomContentPadding: Dp,
+    onSelectMood: (MoodCategory) -> Unit,
+    onOpenRegionPicker: () -> Unit,
     onRefresh: () -> Unit,
     onClearListeningHistory: () -> Unit,
     onSelectSeasonalEvent: (SeasonalEventInfo) -> Unit,
@@ -323,7 +323,7 @@ fun HomeScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // Seasonal Hot Trend (Christmas Countdown, Upcoming Tết, Top Streams)
         if (homeState.seasonalEvents.isNotEmpty()) {
@@ -343,22 +343,30 @@ fun HomeScreen(
             }
         }
 
-        // Quick Picks 2-Column Crisp Dark Grid (personalized from Listening History)
+        // Quick Picks 2-Column Crisp Dark Grid with compact slim Region & Mood filter bar right above it
         item(key = "quick_picks_section") {
             val quickPickQueue = (homeState.quickPicks + homeState.trendingTracks).distinctBy { it.id }
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.quick_picks),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = InkPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
+            Column {
+                CompactQuickPicksFilterBar(
+                    selectedMood = homeState.selectedMood,
+                    activeRegion = activeRegion,
+                    onSelectMood = onSelectMood,
+                    onOpenRegionPicker = onOpenRegionPicker
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.quick_picks),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = InkPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
                         if (homeState.isQuickPicksPersonalized) {
                             Spacer(modifier = Modifier.height(2.dp))
                             Row(
@@ -428,6 +436,7 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

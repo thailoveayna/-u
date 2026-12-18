@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import com.example.model.AppLanguage
 import com.example.player.EqualizerPreset
 import com.example.player.EqualizerSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +37,17 @@ class AppPreferences(context: Context) {
     )
     val selectedRegionCode: StateFlow<String> = _selectedRegionCode.asStateFlow()
 
+    private val _selectedLanguage = MutableStateFlow(
+        AppLanguage.fromCode(prefs.getString(KEY_APP_LANGUAGE, null))
+    )
+    val selectedLanguage: StateFlow<AppLanguage> = _selectedLanguage.asStateFlow()
+
+    var hasSelectedLanguage: Boolean
+        get() = prefs.getBoolean(KEY_LANGUAGE_SELECTED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_LANGUAGE_SELECTED, value).apply()
+        }
+
     var hasCompletedFirstLaunch: Boolean
         get() = prefs.getBoolean(KEY_FIRST_LAUNCH_DONE, false)
         set(value) {
@@ -47,6 +59,17 @@ class AppPreferences(context: Context) {
         set(value) {
             prefs.edit().putBoolean(KEY_LOCATION_PROMPTED, value).apply()
         }
+
+    fun setSelectedLanguage(language: AppLanguage, markOnboardingComplete: Boolean = true) {
+        prefs.edit().apply {
+            putString(KEY_APP_LANGUAGE, language.code)
+            if (markOnboardingComplete) {
+                putBoolean(KEY_LANGUAGE_SELECTED, true)
+            }
+            apply()
+        }
+        _selectedLanguage.value = language
+    }
 
     fun setSnowfallEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SNOWFALL, enabled).apply()
@@ -342,5 +365,7 @@ class AppPreferences(context: Context) {
         private const val KEY_EQ_PREAMP_DB = "eq_preamp_db"
         private const val KEY_STREAM_URL_CACHE = "persisted_stream_url_cache_v1"
         private const val KEY_LISTENING_HISTORY = "listening_history_v1"
+        private const val KEY_APP_LANGUAGE = "selected_app_language_v1"
+        private const val KEY_LANGUAGE_SELECTED = "has_selected_app_language_v1"
     }
 }

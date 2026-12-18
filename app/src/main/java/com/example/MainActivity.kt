@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -48,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -62,6 +64,7 @@ import com.example.data.LocalGuestLibraryRepository
 import com.example.data.LocalLibraryBackupManager
 import com.example.data.RegionDetector
 import com.example.model.DownloadStatus
+import com.example.model.LocalAppLanguage
 import com.example.model.Track
 import com.example.model.UiState
 import com.example.model.UserSettings
@@ -74,6 +77,7 @@ import com.example.ui.components.BackupImportConfirmModal
 import com.example.ui.components.ChristmasFairyLightsBar
 import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.EqualizerModal
+import com.example.ui.components.FirstLaunchLanguageModal
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.FrostedToastOverlay
@@ -143,6 +147,8 @@ private fun AuraMusicAppShell(
     val equalizerSettings by viewModel.equalizerSettings.collectAsStateWithLifecycle()
     val audioOutputDevice by viewModel.audioOutputDevice.collectAsStateWithLifecycle()
     val visualEffects by viewModel.visualEffects.collectAsStateWithLifecycle()
+    val activeLanguage by viewModel.activeLanguage.collectAsStateWithLifecycle()
+    val showLanguageOnboarding by viewModel.showLanguageOnboarding.collectAsStateWithLifecycle()
     val activeRegion by viewModel.activeRegion.collectAsStateWithLifecycle()
     val isDetectingRegion by viewModel.isDetectingRegion.collectAsStateWithLifecycle()
     val showLocationPrompt by viewModel.showLocationPrompt.collectAsStateWithLifecycle()
@@ -245,9 +251,22 @@ private fun AuraMusicAppShell(
     val accentColor = playerState.ambientPalette.primary
     val shellBackdrop = rememberLiquidBackdropState()
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val homeTopContentPadding = statusBarTopPadding + 70.dp
+    val homeTopContentPadding = statusBarTopPadding + 58.dp
+
+    val baseConfiguration = LocalConfiguration.current
+    val localizedConfig = remember(baseConfiguration, activeLanguage) {
+        Configuration(baseConfiguration).apply {
+            setLocale(activeLanguage.locale)
+        }
+    }
+    val localizedContext = remember(context, localizedConfig) {
+        context.createConfigurationContext(localizedConfig)
+    }
 
     CompositionLocalProvider(
+        LocalContext provides localizedContext,
+        LocalConfiguration provides localizedConfig,
+        LocalAppLanguage provides activeLanguage,
         LocalLiquidGlassEnabled provides visualEffects.liquidGlassEnabled,
         LocalLiquidBackdropState provides shellBackdrop
     ) {
@@ -401,6 +420,8 @@ private fun AuraMusicAppShell(
                                             accentColor = accentColor,
                                             topContentPadding = homeTopContentPadding,
                                             bottomContentPadding = bottomContentPadding,
+                                            onSelectMood = viewModel::selectMood,
+                                            onOpenRegionPicker = { showRegionModal = true },
                                             onRefresh = viewModel::refreshHomeFeed,
                                             onClearListeningHistory = viewModel::clearListeningHistory,
                                             onSelectSeasonalEvent = viewModel::selectSeasonalEvent,
@@ -500,11 +521,7 @@ private fun AuraMusicAppShell(
                         }
                 ) {
                     FloatingHomeTopBar(
-                        selectedMood = homeState.selectedMood,
-                        activeRegion = activeRegion,
                         isEqualizerEnabled = equalizerSettings.enabled,
-                        onSelectMood = viewModel::selectMood,
-                        onOpenRegionPicker = { showRegionModal = true },
                         onOpenEqualizer = { showEqualizerModal = true },
                         onImportLocalAudio = openLocalAudioPicker,
                         onOpenSettings = { showSettingsModal = true }
@@ -685,7 +702,16 @@ private fun AuraMusicAppShell(
                 )
             }
 
-            if (showLocationPrompt && !showRegionModal && !showSettingsModal) {
+            if (showLanguageOnboarding) {
+                FirstLaunchLanguageModal(
+                    selectedLanguage = activeLanguage,
+                    accentColor = accentColor,
+                    onPreviewLanguage = viewModel::previewLanguage,
+                    onConfirmLanguage = viewModel::confirmOnboardingLanguage
+                )
+            }
+
+            if (showLocationPrompt && !showLanguageOnboarding && !showRegionModal && !showSettingsModal) {
                 LocationPermissionPromptModal(
                     accentColor = accentColor,
                     onAllowLocation = {
@@ -717,12 +743,14 @@ private fun AuraMusicAppShell(
                 ServerSettingsModal(
                     settings = userSettings,
                     visualEffects = visualEffects,
+                    activeLanguage = activeLanguage,
                     activeRegion = activeRegion,
                     activeInstance = homeState.activeInstance,
                     appUpdateState = appUpdateState,
                     offlineTrackCount = offlineTracks.size,
                     offlineStorageBytes = offlineStorageBytes,
                     accentColor = accentColor,
+                    onSelectLanguage = viewModel::selectLanguage,
                     onToggleSnowfall = viewModel::setSnowfallEnabled,
                     onToggleLiquidGlass = viewModel::setLiquidGlassEnabled,
                     onToggleFadeTransition = viewModel::setFadeTransitionEnabled,

@@ -106,6 +106,7 @@ import com.example.data.MusicRegion
 import com.example.data.RegionCatalog
 import com.example.data.VisualEffectsPrefs
 import com.example.data.YouTubeMusicService
+import com.example.model.AppLanguage
 import com.example.model.AudioQuality
 import com.example.model.SleepTimerMode
 import com.example.model.Track
@@ -125,12 +126,13 @@ import com.example.ui.theme.InkSecondary
 
 enum class MainNavTab(
     val label: String,
+    val labelRes: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    HOME("Home", Icons.Filled.Home, Icons.Outlined.Home),
-    LIBRARY("Library", Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic),
-    SEARCH("Search", Icons.Filled.Search, Icons.Outlined.Search)
+    HOME("Home", R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
+    LIBRARY("Library", R.string.nav_library, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic),
+    SEARCH("Search", R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search)
 }
 
 @Composable
@@ -483,9 +485,10 @@ fun FloatingBottomNavBar(
                             )
                             .testTag("nav_tab_${tab.name.lowercase()}")
                     ) {
+                        val tabTitle = stringResource(tab.labelRes)
                         Icon(
                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label,
+                            contentDescription = tabTitle,
                             tint = contentTint,
                             modifier = Modifier
                                 .size(22.dp)
@@ -496,7 +499,7 @@ fun FloatingBottomNavBar(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = tab.label,
+                            text = tabTitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = contentTint,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -597,14 +600,15 @@ fun GlassNavigationRail(
                         .padding(vertical = 12.dp)
                         .testTag("rail_tab_${tab.name.lowercase()}")
                 ) {
+                    val tabTitle = stringResource(tab.labelRes)
                     Icon(
                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tab.label,
+                        contentDescription = tabTitle,
                         tint = if (selected) Color.White else InkSecondary
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = tab.label,
+                        text = tabTitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (selected) Color.White else InkSecondary
                     )
@@ -845,12 +849,14 @@ fun AddToPlaylistModal(
 fun ServerSettingsModal(
     settings: UserSettings,
     visualEffects: VisualEffectsPrefs,
+    activeLanguage: AppLanguage,
     activeRegion: MusicRegion,
     activeInstance: String?,
     appUpdateState: com.example.viewmodel.AppUpdateUiState,
     offlineTrackCount: Int,
     offlineStorageBytes: Long,
     accentColor: Color,
+    onSelectLanguage: (AppLanguage) -> Unit,
     onToggleSnowfall: (Boolean) -> Unit,
     onToggleLiquidGlass: (Boolean) -> Unit,
     onToggleFadeTransition: (Boolean) -> Unit,
@@ -885,6 +891,13 @@ fun ServerSettingsModal(
                     .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState())
             ) {
+                // Instant 4-Language Selector (VI / EN / ZH / JA)
+                LanguageSettingsSection(
+                    activeLanguage = activeLanguage,
+                    accentColor = accentColor,
+                    onSelectLanguage = onSelectLanguage
+                )
+
                 // Local Storage Status
                 GlassSurface(
                     shape = RoundedCornerShape(16.dp),
@@ -894,12 +907,12 @@ fun ServerSettingsModal(
                 ) {
                     Column {
                         Text(
-                            text = "Local Device Mode",
+                            text = stringResource(R.string.settings_local_device_title),
                             style = MaterialTheme.typography.titleSmall,
                             color = InkPrimary
                         )
                         Text(
-                            text = "Likes, playlists, search history & settings are stored locally on this device.",
+                            text = stringResource(R.string.settings_local_device_body),
                             style = MaterialTheme.typography.bodySmall,
                             color = InkSecondary
                         )
@@ -960,7 +973,7 @@ fun ServerSettingsModal(
                                 color = InkPrimary
                             )
                             Text(
-                                text = "Tap to detect via location or switch country",
+                                text = stringResource(R.string.settings_region_tap_hint),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = InkSecondary
                             )
@@ -974,7 +987,7 @@ fun ServerSettingsModal(
                 }
 
                 // Visual & Audio Effects Toggles: Snowfall, Liquid Glass, Smooth Track Fade
-                Text("Effects & Playback", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                Text(stringResource(R.string.settings_effects_section), style = MaterialTheme.typography.labelMedium, color = InkSecondary)
                 GlassSurface(
                     shape = RoundedCornerShape(16.dp),
                     containerColor = GlassFillLight,

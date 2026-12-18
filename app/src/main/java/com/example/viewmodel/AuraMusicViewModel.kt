@@ -24,6 +24,7 @@ import com.example.data.RegionCatalog
 import com.example.data.RegionDetector
 import com.example.data.VisualEffectsPrefs
 import com.example.data.YouTubeMusicService
+import com.example.model.AppLanguage
 import com.example.model.AudioQuality
 import com.example.model.DownloadStatus
 import com.example.model.LyricsState
@@ -158,6 +159,10 @@ class AuraMusicViewModel(
     val equalizerSettings: StateFlow<EqualizerSettings> = AuraEqualizerBus.settings
     val audioOutputDevice: StateFlow<AudioOutputDevice> = audioOutputMonitor.activeDevice
     val visualEffects: StateFlow<VisualEffectsPrefs> = appPreferences.visualEffects
+    val activeLanguage: StateFlow<AppLanguage> = appPreferences.selectedLanguage
+
+    private val _showLanguageOnboarding = MutableStateFlow(!appPreferences.hasSelectedLanguage)
+    val showLanguageOnboarding: StateFlow<Boolean> = _showLanguageOnboarding.asStateFlow()
 
     private val _activeRegion = MutableStateFlow(
         appPreferences.selectedRegionCode.value
@@ -189,6 +194,27 @@ class AuraMusicViewModel(
     )
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
     private var updateCheckJob: Job? = null
+
+    fun previewLanguage(language: AppLanguage) {
+        appPreferences.setSelectedLanguage(language, markOnboardingComplete = false)
+    }
+
+    fun confirmOnboardingLanguage(language: AppLanguage) {
+        appPreferences.setSelectedLanguage(language, markOnboardingComplete = true)
+        _showLanguageOnboarding.value = false
+    }
+
+    fun selectLanguage(language: AppLanguage) {
+        appPreferences.setSelectedLanguage(language, markOnboardingComplete = true)
+        _showLanguageOnboarding.value = false
+        val msg = when (language) {
+            AppLanguage.VIETNAMESE -> "Đã chuyển sang ${language.nativeName}"
+            AppLanguage.ENGLISH -> "Language switched to ${language.nativeName}"
+            AppLanguage.CHINESE -> "语言已切换为 ${language.nativeName}"
+            AppLanguage.JAPANESE -> "言語を ${language.nativeName} に変更しました"
+        }
+        showToast(msg)
+    }
 
     fun setSnowfallEnabled(enabled: Boolean) {
         appPreferences.setSnowfallEnabled(enabled)

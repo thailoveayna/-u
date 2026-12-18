@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,6 +82,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
+import com.example.R
 import com.example.data.DemoCatalog
 import com.example.data.OfflineDownloadManager
 import com.example.model.LyricsState
@@ -263,7 +265,7 @@ fun InlineMinimalLyricLine(
                     }
                 } else {
                     Text(
-                        text = "Chạm để xem lời bài hát",
+                        text = stringResource(R.string.lyrics_tap_placeholder),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                         color = Color.White.copy(alpha = 0.45f),
                         maxLines = 1
@@ -276,7 +278,7 @@ fun InlineMinimalLyricLine(
                     lyricsState.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
                 }
                 Text(
-                    text = preview.ifBlank { "Chạm để xem lời bài hát" },
+                    text = preview.ifBlank { stringResource(R.string.lyrics_tap_placeholder) },
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium
@@ -289,7 +291,7 @@ fun InlineMinimalLyricLine(
 
             LyricsState.Loading -> {
                 Text(
-                    text = "Đang tải lời bài hát…",
+                    text = stringResource(R.string.lyrics_loading),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                     color = Color.White.copy(alpha = 0.62f),
                     maxLines = 1
@@ -298,7 +300,7 @@ fun InlineMinimalLyricLine(
 
             else -> {
                 Text(
-                    text = "Chạm để xem lời bài hát",
+                    text = stringResource(R.string.lyrics_tap_placeholder),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = Color.White.copy(alpha = 0.45f),
                     maxLines = 1

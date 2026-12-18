@@ -1,0 +1,52 @@
+name: Build AuraMusic Windows (.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'windows-desktop/**'
+      - '.github/workflows/build-windows-exe.yml'
+  release:
+    types: [created]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build Windows Installer (.exe)
+        working-directory: windows-desktop
+        run: gradle packageExe --no-daemon --stacktrace
+
+      - name: Upload Windows .exe Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuraMusic-Windows-EXE
+          path: windows-desktop/build/compose/binaries/main/exe/*.exe
+          if-no-files-found: error
+
+      - name: Attach .exe to GitHub Release (on release event)
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: windows-desktop/build/compose/binaries/main/exe/*.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
