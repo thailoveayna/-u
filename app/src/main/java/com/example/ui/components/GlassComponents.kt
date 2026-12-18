@@ -552,6 +552,7 @@ fun GlassTrackRow(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier,
+    isKaraokeMode: Boolean = false,
     onPrioritizeKtv: (() -> Unit)? = null,
     downloadStatus: DownloadStatus = DownloadStatus.Idle,
     onDownloadClick: (() -> Unit)? = null,
@@ -602,7 +603,11 @@ fun GlassTrackRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    KaraokeBeatBadge(isBeat = track.isKaraokeBeat, compact = true)
+                    if (isKaraokeMode) {
+                        KaraokeBeatBadge(isBeat = track.isKaraokeBeat, compact = true)
+                    } else {
+                        TrackSourceBadge(sourceType = track.sourceType, compact = true)
+                    }
                     Text(
                         text = track.artist,
                         style = MaterialTheme.typography.bodySmall,
@@ -620,39 +625,67 @@ fun GlassTrackRow(
                     }
                 }
             }
-            // 1-tap KTV Select Song (+ Add to Room Queue)
-            IconButton(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onAddToQueue()
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("track_ktv_select_${track.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlaylistAdd,
-                    contentDescription = stringResource(R.string.ktv_select_song),
-                    tint = KtvStageCyan,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            // 1-tap KTV Prioritize #1 (Sing Next)
-            if (onPrioritizeKtv != null) {
+            if (isKaraokeMode) {
+                // 1-tap KTV Select Song (+ Add to Room Queue)
                 IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPrioritizeKtv()
+                        onAddToQueue()
                     },
                     modifier = Modifier
                         .size(48.dp)
-                        .testTag("track_ktv_prioritize_${track.id}")
+                        .testTag("track_ktv_select_${track.id}")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.VerticalAlignTop,
-                        contentDescription = stringResource(R.string.ktv_prioritize_song),
-                        tint = KtvPriorityAmber,
+                        imageVector = Icons.Default.PlaylistAdd,
+                        contentDescription = stringResource(R.string.ktv_select_song),
+                        tint = KtvStageCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                // 1-tap KTV Prioritize #1 (Sing Next)
+                if (onPrioritizeKtv != null) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPrioritizeKtv()
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("track_ktv_prioritize_${track.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerticalAlignTop,
+                            contentDescription = stringResource(R.string.ktv_prioritize_song),
+                            tint = KtvPriorityAmber,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+            } else {
+                // Clean AuraMusic actions: Like Heart + Offline Download
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onLikeClick()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("track_like_${track.id}")
+                ) {
+                    Icon(
+                        imageVector = if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = if (isLiked) "Unlike song" else "Like song",
+                        tint = if (isLiked) AuraRose else InkSecondary,
                         modifier = Modifier.size(21.dp)
+                    )
+                }
+                if (supportsOfflineDownload) {
+                    TrackDownloadActionButton(
+                        status = downloadStatus,
+                        onDownload = { onDownloadClick?.invoke() },
+                        onRemoveDownload = { onRemoveDownloadClick?.invoke() },
+                        modifier = Modifier.testTag("track_download_${track.id}")
                     )
                 }
             }
@@ -673,13 +706,20 @@ fun GlassTrackRow(
                     containerColor = Color(0xFF171926)
                 ) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.ktv_select_song), color = KtvStageCyan) },
+                        text = {
+                            Text(
+                                text = stringResource(
+                                    if (isKaraokeMode) R.string.ktv_select_song else R.string.add_to_queue
+                                ),
+                                color = if (isKaraokeMode) KtvStageCyan else InkPrimary
+                            )
+                        },
                         onClick = {
                             menuExpanded = false
                             onAddToQueue()
                         }
                     )
-                    if (onPrioritizeKtv != null) {
+                    if (isKaraokeMode && onPrioritizeKtv != null) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.ktv_prioritize_song), color = KtvPriorityAmber) },
                             onClick = {
@@ -688,18 +728,20 @@ fun GlassTrackRow(
                             }
                         )
                     }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (isLiked) "♥ ${stringResource(R.string.liked_songs)}" else "♡ ${stringResource(R.string.liked_songs)}",
-                                color = if (isLiked) AuraRose else InkPrimary
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onLikeClick()
-                        }
-                    )
+                    if (isKaraokeMode) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isLiked) "♥ ${stringResource(R.string.liked_songs)}" else "♡ ${stringResource(R.string.liked_songs)}",
+                                    color = if (isLiked) AuraRose else InkPrimary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onLikeClick()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.add_to_playlist), color = InkPrimary) },
                         onClick = {

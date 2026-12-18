@@ -8,6 +8,7 @@ import com.example.model.LyricsLine
 import com.example.model.LyricsState
 import com.example.model.Track
 import com.example.model.TrackSource
+import com.example.model.isKaraokeBeat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -225,13 +226,17 @@ class LyricsService(
             }
         }.distinct()
 
+        val isBeatTrack = track.isKaraokeBeat
+        val expectedTitle = (dashSplit?.second ?: cleanTitle).lowercase()
+
         // 1. Try exact LRCLIB /api/get for top candidate pairs
+        // Skip strict &duration= on YouTube Karaoke Beat videos because channel intros/outros alter total length
         for ((artistCandidate, titleCandidate) in candidatePairs) {
             if (titleCandidate.isBlank() || artistCandidate.isBlank()) continue
             try {
                 val encodedTitle = Uri.encode(titleCandidate)
                 val encodedArtist = Uri.encode(artistCandidate)
-                val durationParam = if (track.durationSec > 0) "&duration=${track.durationSec}" else ""
+                val durationParam = if (!isBeatTrack && track.durationSec > 0) "&duration=${track.durationSec}" else ""
                 val url = "https://lrclib.net/api/get?artist_name=$encodedArtist&track_name=$encodedTitle$durationParam"
                 val body = executeGet(url)
                 if (body != null) {
@@ -246,7 +251,7 @@ class LyricsService(
             }
         }
 
-        // 2. Fallback to LRCLIB /api/search with smart duration ranking (synced preferred)
+        // 2. Fallback to LRCLIB /api/search with title-similarity + smart duration ranking (synced preferred)
         val searchQueries = buildList {
             val primarySong = dashSplit?.second ?: cleanTitle
             val primaryArtist = dashSplit?.first ?: cleanArtist
@@ -265,14 +270,14 @@ class LyricsService(
                 val arr = JSONArray(body)
                 if (arr.length() == 0) continue
 
-                val bestSynced = pickBestSyncedMatch(arr, track.durationSec)
+                val bestSynced = pickBestSyncedMatch(arr, track.durationSec, expectedTitle, isBeatTrack)
                 if (bestSynced != null) {
                     lyricsCache[track.id] = bestSynced
                     return@withContext bestSynced
                 }
 
                 if (bestPlainFallback == null) {
-                    bestPlainFallback = pickBestPlainMatch(arr, track.durationSec)
+                    bestPlainFallback = pickBestPlainMatch(arr, track.durationSec, expectedTitle, isBeatTrack)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "LRCLIB /api/search failed for '$q': ${e.message}")
@@ -284,7 +289,39 @@ class LyricsService(
         finalState
     }
 
-    private fun pickBestSyncedMatch(arr: JSONArray, targetDurationSec: Int): LyricsState.Synced? {
+    private fun computeCandidatePenalty(
+        obj: JSONObject,
+        index: Int,
+        targetDurationSec: Int,
+        expectedTitle: String,
+        isBeatTrack: Boolean
+    ): Int {
+        val candidateName = obj.optString("trackName", "").lowercase().trim()
+        val expectedTokens = expectedTitle.split(WHITESPACE_SPLIT_REGEX).filter { it.length >= 2 }.toSet()
+        val candidateTokens = candidateName.split(WHITESPACE_SPLIT_REGEX).filter { it.length >= 2 }.toSet()
+        val titlePenalty = if (expectedTokens.isNotEmpty() && candidateTokens.isNotEmpty()) {
+            val overlap = expectedTokens.count { it in candidateTokens }
+            val ratio = overlap.toFloat() / expectedTokens.size.toFloat()
+            ((1f - ratio) * 140f).toInt()
+        } else {
+            25
+        }
+        val itemDur = obj.optDouble("duration", 0.0).toInt()
+        val durationPenalty = if (targetDurationSec > 0 && itemDur > 0) {
+            val diff = abs(itemDur - targetDurationSec)
+            if (isBeatTrack) (diff / 3).coerceAtMost(45) else diff.coerceAtMost(90)
+        } else {
+            index * 8
+        }
+        return titlePenalty + durationPenalty + (index * 2)
+    }
+
+    private fun pickBestSyncedMatch(
+        arr: JSONArray,
+        targetDurationSec: Int,
+        expectedTitle: String,
+        isBeatTrack: Boolean
+    ): LyricsState.Synced? {
         var bestLines: List<LyricsLine>? = null
         var bestScore = Int.MAX_VALUE
 
@@ -294,17 +331,21 @@ class LyricsService(
             if (synced.isEmpty() || synced == "null") continue
             val lines = parseLrc(synced)
             if (lines.isEmpty()) continue
-            val itemDur = obj.optDouble("duration", 0.0).toInt()
-            val diff = if (targetDurationSec > 0 && itemDur > 0) abs(itemDur - targetDurationSec) else i * 10
-            if (diff < bestScore) {
-                bestScore = diff
+            val penalty = computeCandidatePenalty(obj, i, targetDurationSec, expectedTitle, isBeatTrack)
+            if (penalty < bestScore) {
+                bestScore = penalty
                 bestLines = lines
             }
         }
         return bestLines?.let { LyricsState.Synced(it, "LRCLIB") }
     }
 
-    private fun pickBestPlainMatch(arr: JSONArray, targetDurationSec: Int): LyricsState.Plain? {
+    private fun pickBestPlainMatch(
+        arr: JSONArray,
+        targetDurationSec: Int,
+        expectedTitle: String,
+        isBeatTrack: Boolean
+    ): LyricsState.Plain? {
         var bestText: String? = null
         var bestScore = Int.MAX_VALUE
 
@@ -312,10 +353,9 @@ class LyricsService(
             val obj = arr.optJSONObject(i) ?: continue
             val plain = obj.optString("plainLyrics", "").trim()
             if (plain.isEmpty() || plain == "null") continue
-            val itemDur = obj.optDouble("duration", 0.0).toInt()
-            val diff = if (targetDurationSec > 0 && itemDur > 0) abs(itemDur - targetDurationSec) else i * 10
-            if (diff < bestScore) {
-                bestScore = diff
+            val penalty = computeCandidatePenalty(obj, i, targetDurationSec, expectedTitle, isBeatTrack)
+            if (penalty < bestScore) {
+                bestScore = penalty
                 bestText = plain
             }
         }

@@ -24,9 +24,11 @@ import com.example.data.RegionCatalog
 import com.example.data.RegionDetector
 import com.example.data.VisualEffectsPrefs
 import com.example.data.YouTubeMusicService
+import com.example.model.AppExperienceMode
 import com.example.model.AppLanguage
 import com.example.model.AudioQuality
 import com.example.model.DownloadStatus
+import com.example.model.KaraokeSearchSource
 import com.example.model.LyricsState
 import com.example.model.MoodCategory
 import com.example.model.OfflineTrackRecord
@@ -53,6 +55,7 @@ import com.example.player.EqualizerSettings
 import com.example.player.KaraokeVocalRemoverBus
 import com.example.player.PlayerState
 import com.example.player.QueueContext
+import com.example.player.VocalRemoverMode
 import com.example.player.VocalRemoverSettings
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -88,6 +91,12 @@ data class HomeFeedState(
     val isFallbackMode: Boolean = false
 )
 
+data class ModeIntroState(
+    val isVisible: Boolean = false,
+    val targetMode: AppExperienceMode = AppExperienceMode.MUSIC,
+    val triggerId: Int = 0
+)
+
 data class SearchUiState(
     val query: String = "",
     val suggestions: List<String> = emptyList(),
@@ -96,14 +105,16 @@ data class SearchUiState(
     val results: List<Track> = emptyList(),
     val isSearching: Boolean = false,
     val hasSearched: Boolean = false,
-    val beatPriorityOnly: Boolean = true,
+    val beatPriorityOnly: Boolean = false,
+    val karaokeSearchSource: KaraokeSearchSource = KaraokeSearchSource.STUDIO_SYNC,
     val activeInstance: String? = null
 )
 
 data class KaraokeStageState(
     val lyricOffsetMs: Long = 0L,
     val largeLyrics: Boolean = true,
-    val isFindingBeat: Boolean = false
+    val isFindingBeat: Boolean = false,
+    val isTapSyncMode: Boolean = false
 )
 
 data class DiscoveryDeckState(
@@ -194,6 +205,11 @@ class AuraMusicViewModel(
     val vocalRemoverSettings: StateFlow<VocalRemoverSettings> = KaraokeVocalRemoverBus.settings
     private val _karaokeStageState = MutableStateFlow(KaraokeStageState())
     val karaokeStageState: StateFlow<KaraokeStageState> = _karaokeStageState.asStateFlow()
+    private val _appMode = MutableStateFlow(AppExperienceMode.MUSIC)
+    val appMode: StateFlow<AppExperienceMode> = _appMode.asStateFlow()
+    private val _modeIntroState = MutableStateFlow(ModeIntroState())
+    val modeIntroState: StateFlow<ModeIntroState> = _modeIntroState.asStateFlow()
+    private var modeSwitchJob: Job? = null
     private var findBeatJob: Job? = null
     val audioOutputDevice: StateFlow<AudioOutputDevice> = audioOutputMonitor.activeDevice
     val visualEffects: StateFlow<VisualEffectsPrefs> = appPreferences.visualEffects
@@ -772,10 +788,80 @@ class AuraMusicViewModel(
         showToast("Đã xoá lịch sử nghe")
     }
 
+    fun switchAppMode(targetMode: AppExperienceMode) {
+        if (_appMode.value == targetMode && !_modeIntroState.value.isVisible) return
+        modeSwitchJob?.cancel()
+
+        // Pause active music & discovery preview cleanly before entering the new stage
+        playerController.pauseIfPlaying()
+        discoveryPreviewPlayer.stopPreview()
+
+        val nextTrigger = _modeIntroState.value.triggerId + 1
+        _modeIntroState.value = ModeIntroState(
+            isVisible = true,
+            targetMode = targetMode,
+            triggerId = nextTrigger
+        )
+
+        modeSwitchJob = viewModelScope.launch {
+            // Swap mode cleanly at peak neon spotlight bloom (~440ms)
+            delay(440L)
+            _appMode.value = targetMode
+            _karaokeStageState.update { it.copy(isTapSyncMode = false, isFindingBeat = false) }
+
+            if (targetMode == AppExperienceMode.MUSIC) {
+                KaraokeVocalRemoverBus.setEnabled(false)
+                _searchState.update {
+                    it.copy(
+                        beatPriorityOnly = false,
+                        karaokeSearchSource = KaraokeSearchSource.STUDIO_SYNC
+                    )
+                }
+            } else {
+                val activeTrack = playerState.value.currentTrack
+                if (activeTrack != null && !activeTrack.isKaraokeBeat) {
+                    KaraokeVocalRemoverBus.setMode(VocalRemoverMode.STANDARD_CUT)
+                } else {
+                    KaraokeVocalRemoverBus.setEnabled(false)
+                }
+                _searchState.update {
+                    it.copy(
+                        beatPriorityOnly = false,
+                        karaokeSearchSource = KaraokeSearchSource.STUDIO_SYNC
+                    )
+                }
+            }
+
+            loadHomeFeed(MoodCategory.ALL, _activeRegion.value, forceRefresh = false)
+
+            // Hold neon stage outro smoothly to complete ~1.42s cinematic transition
+            delay(980L)
+            _modeIntroState.update { state ->
+                if (state.triggerId == nextTrigger) state.copy(isVisible = false) else state
+            }
+        }
+    }
+
     private fun onActiveTrackChanged(track: Track) {
-        _karaokeStageState.update { it.copy(lyricOffsetMs = 0L, isFindingBeat = false) }
-        if (track.isKaraokeBeat && KaraokeVocalRemoverBus.current.enabled) {
-            KaraokeVocalRemoverBus.setEnabled(false)
+        val savedOffsetMs = appPreferences.loadLyricOffsetMs(track.id)
+        _karaokeStageState.update {
+            it.copy(
+                lyricOffsetMs = savedOffsetMs,
+                isFindingBeat = false,
+                isTapSyncMode = false
+            )
+        }
+        if (_appMode.value == AppExperienceMode.KARAOKE) {
+            if (track.isKaraokeBeat) {
+                KaraokeVocalRemoverBus.setEnabled(false)
+            } else {
+                val currentMode = KaraokeVocalRemoverBus.current.mode
+                KaraokeVocalRemoverBus.setMode(currentMode)
+            }
+        } else {
+            if (KaraokeVocalRemoverBus.current.enabled) {
+                KaraokeVocalRemoverBus.setEnabled(false)
+            }
         }
         loadLyricsForTrack(track)
         recordListeningHistory(track)
@@ -944,9 +1030,12 @@ class AuraMusicViewModel(
     ) {
         homeJob?.cancel()
 
+        val isKaraoke = _appMode.value == AppExperienceMode.KARAOKE
+        val diskMoodKey = if (isKaraoke) "${mood.name}_KARAOKE" else mood.name
+
         // 1. Instant 0ms in-memory cache hit when switching mood chips
         if (!forceRefresh) {
-            val memCached = youtubeService.getCachedHomeFeed(mood, region)
+            val memCached = youtubeService.getCachedHomeFeed(mood, region, karaokeMode = isKaraoke)
             if (memCached != null && memCached.tracks.isNotEmpty()) {
                 applyHomeTracks(mood, memCached.tracks, memCached.activeInstance, memCached.usedFallback, stillLoading = false)
                 viewModelScope.launch(Dispatchers.IO) {
@@ -962,7 +1051,7 @@ class AuraMusicViewModel(
             }
 
             // 2. Instant disk cache hydration while live network refresh runs quietly
-            val diskCached = appPreferences.loadCachedHomeTracks(region.code, mood.name)
+            val diskCached = appPreferences.loadCachedHomeTracks(region.code, diskMoodKey)
             if (diskCached.isNotEmpty()) {
                 applyHomeTracks(mood, diskCached, activeInstance = "Cached", usedFallback = false, stillLoading = false)
                 viewModelScope.launch(Dispatchers.IO) {
@@ -989,6 +1078,7 @@ class AuraMusicViewModel(
                 region = region,
                 forceRefresh = forceRefresh,
                 diversitySeed = currentSeed,
+                karaokeMode = isKaraoke,
                 onPartialResult = { partial ->
                     if (partial.tracks.isNotEmpty()) {
                         applyHomeTracks(
@@ -1024,7 +1114,7 @@ class AuraMusicViewModel(
 
             if (!result.usedFallback && result.tracks.isNotEmpty()) {
                 viewModelScope.launch(Dispatchers.IO) {
-                    appPreferences.saveCachedHomeTracks(region.code, mood.name, result.tracks)
+                    appPreferences.saveCachedHomeTracks(region.code, diskMoodKey, result.tracks)
                     if (!prefetchedInitial) {
                         youtubeService.prefetchAudioStreams(
                             tracks = result.tracks.take(10),
@@ -1121,10 +1211,12 @@ class AuraMusicViewModel(
             instantSearchJob = viewModelScope.launch {
                 delay(320L)
                 if (_searchState.value.query.trim() != trimmed) return@launch
+                val useYoutubeKaraoke = _appMode.value == AppExperienceMode.KARAOKE &&
+                    _searchState.value.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_KARAOKE
                 val preview = youtubeService.searchMusic(
                     query = trimmed,
                     region = activeRegionSnapshot,
-                    prioritizeKaraokeBeat = _searchState.value.beatPriorityOnly,
+                    prioritizeKaraokeBeat = useYoutubeKaraoke,
                     onPartialResult = { partial ->
                         if (_searchState.value.query.trim() == trimmed && !_searchState.value.hasSearched) {
                             val topInstant = partial.tracks.take(6)
@@ -1197,10 +1289,12 @@ class AuraMusicViewModel(
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             var prefetched = false
+            val useYoutubeKaraoke = _appMode.value == AppExperienceMode.KARAOKE &&
+                _searchState.value.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_KARAOKE
             val result = youtubeService.searchMusic(
                 query = q,
                 region = activeRegionSnapshot,
-                prioritizeKaraokeBeat = _searchState.value.beatPriorityOnly,
+                prioritizeKaraokeBeat = useYoutubeKaraoke,
                 onPartialResult = { partial ->
                     if (partial.tracks.isNotEmpty()) {
                         _searchState.update {
@@ -1284,9 +1378,15 @@ class AuraMusicViewModel(
         playerController.playTrack(track, queueContext, origin)
     }
 
-    fun toggleSearchBeatPriority() {
-        val next = !_searchState.value.beatPriorityOnly
-        _searchState.update { it.copy(beatPriorityOnly = next) }
+    fun setKaraokeSearchSource(source: KaraokeSearchSource) {
+        if (_searchState.value.karaokeSearchSource == source) return
+        val useBeat = source == KaraokeSearchSource.YOUTUBE_KARAOKE
+        _searchState.update {
+            it.copy(
+                karaokeSearchSource = source,
+                beatPriorityOnly = useBeat
+            )
+        }
         val q = _searchState.value.query.trim()
         if (q.isNotEmpty()) {
             if (_searchState.value.hasSearched) {
@@ -1295,6 +1395,15 @@ class AuraMusicViewModel(
                 updateSearchQuery(q)
             }
         }
+    }
+
+    fun toggleSearchBeatPriority() {
+        val nextSource = if (_searchState.value.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_KARAOKE) {
+            KaraokeSearchSource.STUDIO_SYNC
+        } else {
+            KaraokeSearchSource.YOUTUBE_KARAOKE
+        }
+        setKaraokeSearchSource(nextSource)
     }
 
     fun addToQueue(track: Track) {
@@ -1352,18 +1461,58 @@ class AuraMusicViewModel(
         }
     }
 
+    fun setVocalRemoverMode(mode: VocalRemoverMode, toastLabel: String? = null) {
+        KaraokeVocalRemoverBus.setMode(mode)
+        if (!toastLabel.isNullOrBlank()) {
+            showToast(toastLabel)
+        }
+    }
+
     fun setVocalRemoverStrength(strength: Float) {
         KaraokeVocalRemoverBus.setStrength(strength)
     }
 
+    fun toggleTapSyncMode() {
+        _karaokeStageState.update { it.copy(isTapSyncMode = !it.isTapSyncMode) }
+    }
+
+    fun syncLyricsToLine(lineTimeMs: Long, toastTemplate: String? = null) {
+        val currentPos = playerState.value.positionMs
+        val newOffset = (lineTimeMs - currentPos).coerceIn(-25_000L, 25_000L)
+        _karaokeStageState.update {
+            it.copy(
+                lyricOffsetMs = newOffset,
+                isTapSyncMode = false
+            )
+        }
+        playerState.value.currentTrack?.id?.let { trackId ->
+            appPreferences.saveLyricOffsetMs(trackId, newOffset)
+        }
+        val sign = if (newOffset >= 0L) "+" else ""
+        val formattedOffset = "$sign${String.format(java.util.Locale.US, "%.1fs", newOffset / 1000f)}"
+        val msg = if (!toastTemplate.isNullOrBlank()) {
+            toastTemplate.format(formattedOffset)
+        } else {
+            "Đã khớp lời chuẩn ($formattedOffset)"
+        }
+        showToast(msg)
+    }
+
     fun nudgeLyricOffset(deltaMs: Long) {
+        val nextOffset = (_karaokeStageState.value.lyricOffsetMs + deltaMs).coerceIn(-25_000L, 25_000L)
         _karaokeStageState.update { state ->
-            state.copy(lyricOffsetMs = (state.lyricOffsetMs + deltaMs).coerceIn(-10_000L, 10_000L))
+            state.copy(lyricOffsetMs = nextOffset)
+        }
+        playerState.value.currentTrack?.id?.let { trackId ->
+            appPreferences.saveLyricOffsetMs(trackId, nextOffset)
         }
     }
 
     fun resetLyricOffset() {
-        _karaokeStageState.update { it.copy(lyricOffsetMs = 0L) }
+        _karaokeStageState.update { it.copy(lyricOffsetMs = 0L, isTapSyncMode = false) }
+        playerState.value.currentTrack?.id?.let { trackId ->
+            appPreferences.saveLyricOffsetMs(trackId, 0L)
+        }
     }
 
     fun toggleLargeLyrics() {

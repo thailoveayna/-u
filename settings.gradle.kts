@@ -23,6 +23,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AuraKaraoke"
+rootProject.name = "AuraMusic"
 
 include(":app")

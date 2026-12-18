@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.Track
 import com.example.model.isKaraokeBeat
+import androidx.compose.material.icons.filled.MyLocation
+import com.example.player.VocalRemoverMode
 import com.example.player.VocalRemoverSettings
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
@@ -108,9 +110,10 @@ fun KaraokeBeatBadge(
  * Neon Stage Karaoke Control Deck docked cleanly inside NowPlayingScreen (Karaoke Stage).
  * Gives singers instant 1-tap access to:
  * - Next #1 KTV Room Queue preview banner (tap to manage queue)
- * - Real-time Vocal Remover toggle + adjustable 0%..100% vocal cut depth slider
- * - One-tap "Find Beat" swap when singing an original vocal song
- * - Replay from 0:00, Next KTV song, and ±0.5s Lyric Sync Offset alignment
+ * - Upgraded LR4 Pro Vocal Separator toggle + 3 presets (Tách chuẩn / Tách cực mạnh / Hát cùng) + depth slider
+ * - One-tap "Tìm Beat YT" swap when singing an original studio song
+ * - One-tap "Khớp lời" (Tap-Line Instant Sync) + ±0.2s precision lyric offset nudger
+ * - Replay from 0:00 & Next KTV song
  */
 @Composable
 fun KaraokeStageControlDeck(
@@ -122,11 +125,13 @@ fun KaraokeStageControlDeck(
     stageState: KaraokeStageState,
     showLyricSyncControls: Boolean,
     onToggleVocalRemover: () -> Unit,
+    onSelectVocalMode: (VocalRemoverMode) -> Unit,
     onVocalStrengthChange: (Float) -> Unit,
     onFindBeat: () -> Unit,
     onReplaySong: () -> Unit,
     onNextSong: () -> Unit,
     onOpenQueue: () -> Unit,
+    onToggleTapSyncMode: () -> Unit,
     onNudgeLyricOffset: (Long) -> Unit,
     onResetLyricOffset: () -> Unit,
     modifier: Modifier = Modifier
@@ -147,7 +152,7 @@ fun KaraokeStageControlDeck(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0x9E0B0E1A))
+            .background(Color(0xA60B0E1A))
             .border(0.9.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(22.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -215,7 +220,7 @@ fun KaraokeStageControlDeck(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 1) Real-time Vocal Remover Toggle
+            // 1) Real-time LR4 Vocal Separator Toggle
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -247,15 +252,54 @@ fun KaraokeStageControlDeck(
                 )
             }
 
-            // 2) One-tap Switch to Pure Karaoke Beat (when current track is not yet a pure Beat)
+            // 2) 1-Tap "Khớp lời" (Tap-Line Instant Sync) when synced lyrics are visible
+            if (showLyricSyncControls) {
+                val tapActive = stageState.isTapSyncMode
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (tapActive) KtvStageCyan.copy(alpha = 0.30f)
+                            else KtvStageCyan.copy(alpha = 0.12f)
+                        )
+                        .border(
+                            1.dp,
+                            if (tapActive) KtvStageCyan else KtvStageCyan.copy(alpha = 0.50f),
+                            RoundedCornerShape(50)
+                        )
+                        .tactilePressScale(pressedScale = 0.93f, enableHaptic = true, onClick = onToggleTapSyncMode)
+                        .padding(horizontal = 11.dp)
+                        .testTag("stage_tap_sync_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MyLocation,
+                        contentDescription = null,
+                        tint = if (tapActive) Color.White else KtvStageCyan,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.karaoke_tap_sync_button),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (tapActive) Color.White else KtvStageCyan,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // 3) One-tap Switch to Pure YouTube Karaoke Beat (when current track is a studio track)
             if (!track.isKaraokeBeat) {
                 Row(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .height(36.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(KtvStageCyan.copy(alpha = 0.16f))
-                        .border(0.9.dp, KtvStageCyan.copy(alpha = 0.56f), RoundedCornerShape(50))
+                        .background(KtvStageCyan.copy(alpha = 0.14f))
+                        .border(0.9.dp, KtvStageCyan.copy(alpha = 0.50f), RoundedCornerShape(50))
                         .tactilePressScale(
                             pressedScale = 0.93f,
                             enableHaptic = true,
@@ -293,7 +337,7 @@ fun KaraokeStageControlDeck(
                 }
             }
 
-            // 3) KTV Replay Song from 0:00
+            // 4) KTV Replay Song from 0:00
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -322,7 +366,7 @@ fun KaraokeStageControlDeck(
                 )
             }
 
-            // 4) KTV Next Song (Qua bài)
+            // 5) KTV Next Song (Qua bài)
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -351,7 +395,7 @@ fun KaraokeStageControlDeck(
                 )
             }
 
-            // 5) Live Lyric Timing Sync Nudger (-0.5s / offset / +0.5s)
+            // 6) Precision Live Lyric Timing Sync Nudger (-0.2s / offset / +0.2s)
             if (showLyricSyncControls) {
                 val offsetSec = stageState.lyricOffsetMs / 1000f
                 val offsetText = if (stageState.lyricOffsetMs == 0L) {
@@ -383,7 +427,7 @@ fun KaraokeStageControlDeck(
                             .clip(CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onNudgeLyricOffset(-500L)
+                                onNudgeLyricOffset(-200L)
                             }
                             .testTag("lyric_offset_minus"),
                         contentAlignment = Alignment.Center
@@ -412,7 +456,7 @@ fun KaraokeStageControlDeck(
                             .clip(CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onNudgeLyricOffset(500L)
+                                onNudgeLyricOffset(200L)
                             }
                             .testTag("lyric_offset_plus"),
                         contentAlignment = Alignment.Center
@@ -423,46 +467,114 @@ fun KaraokeStageControlDeck(
             }
         }
 
-        // Smooth expandable Vocal Cut Strength Slider when Vocal Remover is active
+        // Smooth expandable LR4 Vocal Separator Mode Presets + Fine Strength Slider when active
         AnimatedVisibility(
             visible = vocalRemover.enabled,
             enter = expandVertically(tween(220)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.GraphicEq,
-                    contentDescription = null,
-                    tint = KtvNeonMagenta,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "${stringResource(R.string.karaoke_vocal_strength_label)} ${(vocalRemover.strength * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.90f),
-                    fontWeight = FontWeight.SemiBold
-                )
-                Slider(
-                    value = vocalRemover.strength,
-                    onValueChange = onVocalStrengthChange,
-                    valueRange = 0.15f..1.0f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = KtvNeonMagenta,
-                        activeTrackColor = KtvNeonMagenta,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.20f)
-                    ),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VocalModePresetChip(
+                        label = stringResource(R.string.karaoke_vocal_preset_standard),
+                        selected = vocalRemover.mode == VocalRemoverMode.STANDARD_CUT,
+                        onClick = { onSelectVocalMode(VocalRemoverMode.STANDARD_CUT) },
+                        modifier = Modifier.weight(1f).testTag("vocal_preset_standard")
+                    )
+                    VocalModePresetChip(
+                        label = stringResource(R.string.karaoke_vocal_preset_ultra),
+                        selected = vocalRemover.mode == VocalRemoverMode.ULTRA_CUT,
+                        onClick = { onSelectVocalMode(VocalRemoverMode.ULTRA_CUT) },
+                        modifier = Modifier.weight(1f).testTag("vocal_preset_ultra")
+                    )
+                    VocalModePresetChip(
+                        label = stringResource(R.string.karaoke_vocal_preset_guide),
+                        selected = vocalRemover.mode == VocalRemoverMode.GUIDE_VOCAL,
+                        onClick = { onSelectVocalMode(VocalRemoverMode.GUIDE_VOCAL) },
+                        modifier = Modifier.weight(1f).testTag("vocal_preset_guide")
+                    )
+                }
+
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(28.dp)
-                        .testTag("stage_vocal_strength_slider")
-                )
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = KtvNeonMagenta,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "${stringResource(R.string.karaoke_vocal_strength_label)} ${(vocalRemover.strength * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.90f),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Slider(
+                        value = vocalRemover.strength,
+                        onValueChange = onVocalStrengthChange,
+                        valueRange = 0.20f..1.0f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = KtvNeonMagenta,
+                            activeTrackColor = KtvNeonMagenta,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.20f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .testTag("stage_vocal_strength_slider")
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun VocalModePresetChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(30.dp)
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (selected) KtvNeonMagenta.copy(alpha = 0.30f)
+                else Color.White.copy(alpha = 0.07f)
+            )
+            .border(
+                width = if (selected) 1.dp else 0.7.dp,
+                color = if (selected) KtvNeonMagenta else Color.White.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(50)
+            )
+            .tactilePressScale(pressedScale = 0.95f, enableHaptic = true, onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

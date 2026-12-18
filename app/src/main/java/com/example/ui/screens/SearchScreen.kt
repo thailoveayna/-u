@@ -60,11 +60,13 @@ import com.example.R
 import com.example.data.MusicRegion
 import com.example.data.SeasonalTrendEngine
 import com.example.model.DownloadStatus
+import com.example.model.KaraokeSearchSource
 import com.example.model.SearchHistoryEntry
 import com.example.model.Track
 import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
+import com.example.ui.components.KtvNeonMagenta
 import com.example.ui.components.KtvStageCyan
 import com.example.ui.components.appleSlidePopIn
 import com.example.ui.components.tactilePressScale
@@ -99,6 +101,8 @@ fun SearchScreen(
     onRemoveOfflineTrack: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onPrioritizeKtvSong: (Track) -> Unit = {},
+    isKaraokeMode: Boolean = false,
+    onSelectKaraokeSearchSource: (KaraokeSearchSource) -> Unit = {},
     onToggleBeatPriority: () -> Unit = {},
     onAddToPlaylist: (Track) -> Unit,
     modifier: Modifier = Modifier
@@ -190,7 +194,10 @@ fun SearchScreen(
                 ) {
                     if (searchState.query.isEmpty()) {
                         Text(
-                            text = stringResource(R.string.search_placeholder),
+                            text = stringResource(
+                                if (isKaraokeMode) R.string.karaoke_search_placeholder
+                                else R.string.search_placeholder
+                            ),
                             style = MaterialTheme.typography.bodyLarge,
                             color = InkMuted
                         )
@@ -255,57 +262,106 @@ fun SearchScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        // Karaoke Beat Priority Filter Chip (ON by default)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val beatOn = searchState.beatPriorityOnly
+        // In Karaoke Mode: 2-Source Switcher ("Khớp lời 100%" Studio+VocalCut vs "Karaoke YouTube" Beat/Tone Nam-Nữ)
+        if (isKaraokeMode) {
             Row(
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        if (beatOn) KtvStageCyan.copy(alpha = 0.22f)
-                        else Color.White.copy(alpha = 0.08f)
-                    )
-                    .border(
-                        width = 0.9.dp,
-                        color = if (beatOn) KtvStageCyan.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.20f),
-                        shape = RoundedCornerShape(50)
-                    )
-                    .tactilePressScale(
-                        pressedScale = 0.94f,
-                        enableHaptic = true,
-                        onClick = onToggleBeatPriority
-                    )
-                    .padding(horizontal = 12.dp)
-                    .testTag("search_beat_priority_chip"),
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Mic,
-                    contentDescription = null,
-                    tint = if (beatOn) KtvStageCyan else InkSecondary,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = stringResource(R.string.karaoke_beat_priority_chip),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (beatOn) Color.White else InkSecondary,
-                    fontWeight = if (beatOn) FontWeight.Bold else FontWeight.Medium
-                )
-            }
-        }
+                val isStudioSync = searchState.karaokeSearchSource == KaraokeSearchSource.STUDIO_SYNC
+                val isYtKaraoke = searchState.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_KARAOKE
 
-        Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (isStudioSync) KtvStageCyan.copy(alpha = 0.24f)
+                            else Color.White.copy(alpha = 0.07f)
+                        )
+                        .border(
+                            width = 0.9.dp,
+                            color = if (isStudioSync) KtvStageCyan.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(50)
+                        )
+                        .tactilePressScale(
+                            pressedScale = 0.95f,
+                            enableHaptic = true,
+                            onClick = { onSelectKaraokeSearchSource(KaraokeSearchSource.STUDIO_SYNC) }
+                        )
+                        .padding(horizontal = 10.dp)
+                        .testTag("search_source_studio_sync"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = null,
+                        tint = if (isStudioSync) KtvStageCyan else InkSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = stringResource(R.string.karaoke_source_studio_sync),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isStudioSync) Color.White else InkSecondary,
+                        fontWeight = if (isStudioSync) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (isYtKaraoke) KtvNeonMagenta.copy(alpha = 0.24f)
+                            else Color.White.copy(alpha = 0.07f)
+                        )
+                        .border(
+                            width = 0.9.dp,
+                            color = if (isYtKaraoke) KtvNeonMagenta.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(50)
+                        )
+                        .tactilePressScale(
+                            pressedScale = 0.95f,
+                            enableHaptic = true,
+                            onClick = { onSelectKaraokeSearchSource(KaraokeSearchSource.YOUTUBE_KARAOKE) }
+                        )
+                        .padding(horizontal = 10.dp)
+                        .testTag("search_source_youtube_karaoke"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = if (isYtKaraoke) KtvNeonMagenta else InkSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = stringResource(R.string.karaoke_source_youtube_beat),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isYtKaraoke) Color.White else InkSecondary,
+                        fontWeight = if (isYtKaraoke) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -550,6 +606,7 @@ fun SearchScreen(
                             isPlayingNow = track.id == currentTrackId,
                             isLiked = track.id in likedTrackIds,
                             accentColor = accentColor,
+                            isKaraokeMode = isKaraokeMode,
                             onClick = {
                                 keyboardController?.hide()
                                 onPlayTrack(track, searchState.instantTracks)
@@ -593,6 +650,7 @@ fun SearchScreen(
                         isPlayingNow = track.id == currentTrackId,
                         isLiked = track.id in likedTrackIds,
                         accentColor = accentColor,
+                        isKaraokeMode = isKaraokeMode,
                         onClick = { onPlayTrack(track, searchState.results) },
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },

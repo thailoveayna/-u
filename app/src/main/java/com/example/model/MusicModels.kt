@@ -25,14 +25,29 @@ enum class AudioQuality(val label: String) {
     }
 }
 
-enum class MoodCategory(val label: String, val searchQuery: String) {
-    ALL("All", "karaoke beat hits"),
-    CHILL("Ballad", "karaoke bolero ballad beat"),
-    FOCUS("Acoustic", "karaoke acoustic guitar beat"),
-    WORKOUT("Party", "karaoke remix dance party beat"),
-    LATE_NIGHT("Pop Hits", "karaoke pop hits beat"),
-    ENERGIZE("Duet", "karaoke duet song ca beat"),
-    INDIE("Global", "karaoke english pop hits instrumental")
+enum class AppExperienceMode {
+    MUSIC,
+    KARAOKE
+}
+
+enum class KaraokeSearchSource {
+    STUDIO_SYNC,     // Original studio track (100% locked LRCLIB lyrics + Pro LR4 Vocal Separator)
+    YOUTUBE_KARAOKE  // Dedicated YouTube Karaoke / Beat / Tone Nam / Tone Nữ search
+}
+
+enum class MoodCategory(
+    val label: String,
+    val searchQuery: String,
+    val karaokeLabel: String,
+    val karaokeSearchQuery: String
+) {
+    ALL("All", "top hits", "All", "top hits"),
+    CHILL("Chill", "chill lofi", "Ballad", "ballad love songs"),
+    FOCUS("Focus", "focus instrumental", "Acoustic", "acoustic cover"),
+    WORKOUT("Workout", "workout hits", "Party", "dance party remix"),
+    LATE_NIGHT("Late Night", "late night chill", "Pop Hits", "pop hits"),
+    ENERGIZE("Energize", "upbeat pop", "Duet", "duet song ca"),
+    INDIE("Indie", "indie hits", "Global", "english pop hits")
 }
 
 enum class RepeatMode {

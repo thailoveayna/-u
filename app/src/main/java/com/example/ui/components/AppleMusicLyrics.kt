@@ -313,7 +313,9 @@ fun AppleMusicLyricsStage(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true,
     isBuffering: Boolean = false,
-    playbackSpeed: Float = 1.0f
+    playbackSpeed: Float = 1.0f,
+    isTapSyncMode: Boolean = false,
+    onSyncLineAt: ((Long) -> Unit)? = null
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         when (lyricsState) {
@@ -340,6 +342,8 @@ fun AppleMusicLyricsStage(
                     isBuffering = isBuffering,
                     playbackSpeed = playbackSpeed,
                     accent = accent,
+                    isTapSyncMode = isTapSyncMode,
+                    onSyncLineAt = onSyncLineAt,
                     onSeekTo = onSeekTo
                 )
             }
@@ -436,6 +440,8 @@ private fun AppleMusicSyncedLyricsList(
     isBuffering: Boolean,
     playbackSpeed: Float,
     accent: Color,
+    isTapSyncMode: Boolean,
+    onSyncLineAt: ((Long) -> Unit)?,
     onSeekTo: (Long) -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -538,6 +544,38 @@ private fun AppleMusicSyncedLyricsList(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = isTapSyncMode,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(KtvNeonMagenta.copy(alpha = 0.24f))
+                        .border(1.dp, KtvNeonMagenta.copy(alpha = 0.80f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("lyrics_tap_sync_banner")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MyLocation,
+                        contentDescription = null,
+                        tint = KtvStageCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.karaoke_tap_sync_banner),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -573,6 +611,7 @@ private fun AppleMusicSyncedLyricsList(
                     val isPast = index < activeIndex
 
                     val targetAlpha = when {
+                        isTapSyncMode -> if (isCurrent) 1.0f else 0.82f
                         isUserBrowsing -> if (isCurrent) 1.0f else 0.72f
                         isCurrent -> 1.0f
                         distance == 1 -> if (isPast) 0.30f else 0.48f
@@ -581,7 +620,7 @@ private fun AppleMusicSyncedLyricsList(
                     }
 
                     val targetBlur = when {
-                        isUserBrowsing -> 0.dp
+                        isTapSyncMode || isUserBrowsing -> 0.dp
                         isCurrent -> 0.dp
                         distance == 1 -> 1.5.dp
                         distance == 2 -> 2.8.dp
@@ -629,12 +668,29 @@ private fun AppleMusicSyncedLyricsList(
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(14.dp))
+                            .then(
+                                if (isTapSyncMode) {
+                                    Modifier
+                                        .background(Color.White.copy(alpha = if (isCurrent) 0.12f else 0.05f))
+                                        .border(
+                                            0.75.dp,
+                                            KtvStageCyan.copy(alpha = if (isCurrent) 0.65f else 0.22f),
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 isUserBrowsing = false
-                                onSeekTo(line.timeMs)
+                                if (isTapSyncMode && onSyncLineAt != null) {
+                                    onSyncLineAt(line.timeMs)
+                                } else {
+                                    onSeekTo(line.timeMs)
+                                }
                             }
-                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .padding(horizontal = if (isTapSyncMode) 10.dp else 4.dp, vertical = 6.dp)
                             .testTag("lyric_line_$index"),
                         contentAlignment = Alignment.CenterStart
                     ) {

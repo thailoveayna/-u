@@ -192,8 +192,12 @@ class YouTubeMusicService(
     @Volatile
     var activeRegion: MusicRegion = RegionCatalog.GLOBAL
 
-    fun getCachedHomeFeed(mood: MoodCategory, region: MusicRegion = activeRegion): DiscoveryResult? {
-        val key = "${region.code}|${mood.name}|${customInstanceUrl.trim()}"
+    fun getCachedHomeFeed(
+        mood: MoodCategory,
+        region: MusicRegion = activeRegion,
+        karaokeMode: Boolean = false
+    ): DiscoveryResult? {
+        val key = "${region.code}|${mood.name}|$karaokeMode|${customInstanceUrl.trim()}"
         val entry = homeFeedCache[key] ?: return null
         return if (System.currentTimeMillis() - entry.cachedAtMs <= FEED_CACHE_TTL_MS) {
             entry.result
@@ -615,10 +619,11 @@ class YouTubeMusicService(
         region: MusicRegion = activeRegion,
         forceRefresh: Boolean = false,
         diversitySeed: Int = 0,
+        karaokeMode: Boolean = false,
         onPartialResult: ((DiscoveryResult) -> Unit)? = null
     ): DiscoveryResult = withContext(Dispatchers.IO) {
         activeRegion = region
-        val cacheKey = "${region.code}|${mood.name}|${customInstanceUrl.trim()}"
+        val cacheKey = "${region.code}|${mood.name}|$karaokeMode|${customInstanceUrl.trim()}"
         if (!forceRefresh) {
             homeFeedCache[cacheKey]?.let { cached ->
                 if (System.currentTimeMillis() - cached.cachedAtMs <= FEED_CACHE_TTL_MS) {
@@ -636,12 +641,13 @@ class YouTubeMusicService(
             seed = diversitySeed
         )
         val regionTag = region.moodRegionTag.trim()
+        val moodQuery = if (karaokeMode) mood.karaokeSearchQuery else mood.searchQuery
         val scQuery = if (mood == MoodCategory.ALL) {
             region.scTrendingQuery
         } else if (regionTag.isNotEmpty()) {
-            "${mood.searchQuery} $regionTag"
+            "$moodQuery $regionTag"
         } else {
-            mood.searchQuery
+            moodQuery
         }
 
         val (mixedTracks, activeLabel) = coroutineScope {
@@ -653,7 +659,7 @@ class YouTubeMusicService(
                 } ?: emptyList()
             }
 
-            // Official YouTube Music Charts seed for MoodCategory.ALL so regional charts anchor the Home feed
+            // Official YouTube Music Charts seed for MoodCategory.ALL so regional studio hits anchor Home & Karaoke Lobby
             val chartsDeferred = async {
                 if (!hasCustomInstance && mood == MoodCategory.ALL && diversitySeed == 0) {
                     withTimeoutOrNull(3_200L) {
@@ -665,21 +671,24 @@ class YouTubeMusicService(
                 }
             }
 
-            // Launch 4 distinct Karaoke Beat discovery buckets in parallel for true genre variety
+            // Launch 4 clean studio music buckets in parallel (100% locked LRCLIB sync for both Music & Karaoke Mode!)
             val bucketDeferreds = buckets.mapIndexed { idx, bucket ->
                 async {
-                    val karaokeBucketQuery = ensureKaraokeBeatQuery(bucket.ytQuery)
+                    val bucketQuery = if (karaokeMode && mood != MoodCategory.ALL) {
+                        "${mood.karaokeSearchQuery} ${regionTag.ifBlank { "" }}".trim()
+                    } else {
+                        bucket.ytQuery
+                    }
                     val (tracks, source) = withTimeoutOrNull(3_800L) {
                         fetchYouTubeTracksFast(
-                            query = karaokeBucketQuery,
+                            query = bucketQuery,
                             isoRegion = isoRegion,
-                            isTrending = false,
+                            isTrending = idx == 0 && mood == MoodCategory.ALL,
                             hasCustomInstance = hasCustomInstance,
                             hlCode = region.languageCode
                         )
                     } ?: Pair(emptyList(), null)
-                    val beatRanked = prioritizeKaraokeBeats(tracks)
-                    Triple(bucket.vibeLabel, beatRanked, source)
+                    Triple(bucket.vibeLabel, tracks, source)
                 }
             }
 
@@ -703,6 +712,7 @@ class YouTubeMusicService(
             }
 
             val remainingBuckets = bucketDeferreds.drop(1).awaitAll()
+            val chartTracks = chartsDeferred.await()
             val allBucketResults = buildList {
                 if (firstBucket != null) add(firstBucket)
                 addAll(remainingBuckets)
@@ -710,6 +720,9 @@ class YouTubeMusicService(
             val sc = soundCloudDeferred.await()
 
             val labeledBuckets = buildList<Pair<String, List<Track>>> {
+                if (chartTracks.isNotEmpty()) {
+                    add("Charts" to chartTracks)
+                }
                 allBucketResults.forEach { (label, list, _) ->
                     if (list.isNotEmpty()) add(label to list)
                 }
@@ -785,7 +798,7 @@ class YouTubeMusicService(
     suspend fun searchMusic(
         query: String,
         region: MusicRegion = activeRegion,
-        prioritizeKaraokeBeat: Boolean = true,
+        prioritizeKaraokeBeat: Boolean = false,
         onPartialResult: ((DiscoveryResult) -> Unit)? = null
     ): DiscoveryResult = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
@@ -808,12 +821,37 @@ class YouTubeMusicService(
 
         val (ytTracks, scTracks, activeLabel) = coroutineScope {
             val scDeferred = async {
-                withTimeoutOrNull(SOUNDCLOUD_DISCOVERY_BUDGET_MS) {
-                    runCatching { searchSoundCloudWithNewPipe(effectiveQuery) }
-                        .onFailure { Log.w(TAG, "SoundCloud search failed for '$effectiveQuery': ${it.message}") }
-                        .getOrDefault(emptyList())
-                } ?: emptyList()
+                if (prioritizeKaraokeBeat) {
+                    // YouTube Karaoke search prioritizes YouTube video Karaoke channels over SoundCloud
+                    emptyList()
+                } else {
+                    withTimeoutOrNull(SOUNDCLOUD_DISCOVERY_BUDGET_MS) {
+                        runCatching { searchSoundCloudWithNewPipe(effectiveQuery) }
+                            .onFailure { Log.w(TAG, "SoundCloud search failed for '$effectiveQuery': ${it.message}") }
+                            .getOrDefault(emptyList())
+                    } ?: emptyList()
+                }
             }
+
+            // For YouTube Karaoke Beat search, query standard YouTube video catalog in parallel
+            // because dedicated Karaoke channels (Beat Chuẩn, Tone Nam/Nữ) publish on standard YouTube!
+            val ytStandardKaraokeDeferred = async {
+                if (prioritizeKaraokeBeat && !hasCustomInstance) {
+                    withTimeoutOrNull(3_200L) {
+                        runCatching {
+                            searchInnerTubeStandard(
+                                query = effectiveQuery,
+                                glCode = isoRegion,
+                                hlCode = langCode,
+                                sortByViews = false
+                            )
+                        }.getOrDefault(emptyList())
+                    } ?: emptyList()
+                } else {
+                    emptyList()
+                }
+            }
+
             val ytDeferred = async {
                 fetchYouTubeTracksFast(
                     query = effectiveQuery,
@@ -824,16 +862,21 @@ class YouTubeMusicService(
                 )
             }
 
-            // Deliver region & beat-prioritized YouTube results right away (~250ms) without blocking on SoundCloud
             val (yt, ytSource) = ytDeferred.await()
-            val prioritizedYt = prioritizeTracksForRegion(yt, region).let {
+            val ytStandard = ytStandardKaraokeDeferred.await()
+            val mergedYt = if (prioritizeKaraokeBeat && ytStandard.isNotEmpty()) {
+                (ytStandard + yt).distinctBy { it.id }
+            } else {
+                yt
+            }
+            val prioritizedYt = prioritizeTracksForRegion(mergedYt, region).let {
                 if (prioritizeKaraokeBeat) prioritizeKaraokeBeats(it) else it
             }
             if (prioritizedYt.isNotEmpty() && !scDeferred.isCompleted) {
                 onPartialResult?.invoke(
                     DiscoveryResult(
                         tracks = prioritizedYt,
-                        activeInstance = ytSource ?: ENGINE_YT_INNERTUBE,
+                        activeInstance = if (prioritizeKaraokeBeat && ytStandard.isNotEmpty()) "YouTube Karaoke" else (ytSource ?: ENGINE_YT_INNERTUBE),
                         usedFallback = false
                     )
                 )
@@ -841,6 +884,7 @@ class YouTubeMusicService(
 
             val sc = scDeferred.await()
             val label = when {
+                prioritizeKaraokeBeat && prioritizedYt.isNotEmpty() -> "YouTube Karaoke"
                 prioritizedYt.isNotEmpty() && sc.isNotEmpty() -> ENGINE_DIRECT
                 prioritizedYt.isNotEmpty() -> ytSource ?: ENGINE_YT_INNERTUBE
                 sc.isNotEmpty() -> ENGINE_SOUNDCLOUD

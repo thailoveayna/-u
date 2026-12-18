@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.MusicRegion
 import com.example.data.SeasonalEventInfo
+import com.example.model.AppExperienceMode
 import com.example.model.DownloadStatus
 import com.example.model.ListeningHistoryEntry
 import com.example.model.LocalAppLanguage
@@ -74,6 +75,7 @@ import com.example.ui.components.KaraokeBeatBadge
 import com.example.ui.components.KtvNeonMagenta
 import com.example.ui.components.KtvStageCyan
 import com.example.ui.components.SeasonalHotTrendSection
+import com.example.ui.components.TopLeftModeSwitcherPill
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
 import com.example.ui.components.appleSlidePopIn
@@ -95,9 +97,10 @@ import com.example.viewmodel.HomeFeedState
  */
 @Composable
 fun FloatingHomeTopBar(
+    currentMode: AppExperienceMode,
     isEqualizerEnabled: Boolean,
     ktvQueueCount: Int = 0,
-    onOpenStage: () -> Unit = {},
+    onSwitchMode: (AppExperienceMode) -> Unit,
     onOpenEqualizer: () -> Unit,
     onImportLocalAudio: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -127,77 +130,12 @@ fun FloatingHomeTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left AuraKaraoke Brand + Live KTV Room Queue Counter Pill
-            Row(
-                modifier = Modifier
-                    .height(48.dp)
-                    .liquidBackdropGlass(
-                        shape = pillShape,
-                        cornerRadius = 24.dp,
-                        blurRadius = 4.5.dp,
-                        refractionHeight = 16.dp,
-                        refractionAmount = 30.dp,
-                        surfaceTint = Color(0x280A0D15),
-                        fallbackColor = Color(0xDF12141E),
-                        borderHighlightAlpha = 0.56f,
-                        accentBorderTint = if (ktvQueueCount > 0) KtvStageCyan else KtvNeonMagenta,
-                        overscanMargin = 18.dp
-                    )
-                    .clip(pillShape)
-                    .tactilePressScale(pressedScale = 0.95f, enableHaptic = true, onClick = onOpenStage)
-                    .padding(horizontal = 12.dp)
-                    .testTag("home_karaoke_brand_pill"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(listOf(KtvStageCyan, KtvNeonMagenta))
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = stringResource(R.string.app_name),
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
-                )
-                if (ktvQueueCount > 0) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(KtvStageCyan.copy(alpha = 0.22f))
-                            .border(0.75.dp, KtvStageCyan.copy(alpha = 0.60f), RoundedCornerShape(50))
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.QueueMusic,
-                            contentDescription = null,
-                            tint = KtvStageCyan,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "$ktvQueueCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = KtvStageCyan,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-            }
+            // Top-Left Music ↔ Karaoke Dual-Mode Switcher Pill (triggers smooth Neon Stage Intro)
+            TopLeftModeSwitcherPill(
+                currentMode = currentMode,
+                ktvQueueCount = ktvQueueCount,
+                onSwitchMode = onSwitchMode
+            )
 
             // Right Action Liquid Glass Pill (EQ | + Local Audio | Settings Gear)
             Row(
@@ -281,6 +219,7 @@ fun FloatingHomeTopBar(
 private fun CompactQuickPicksFilterBar(
     selectedMood: MoodCategory,
     activeRegion: MusicRegion,
+    isKaraokeMode: Boolean,
     onSelectMood: (MoodCategory) -> Unit,
     onOpenRegionPicker: () -> Unit,
     modifier: Modifier = Modifier
@@ -363,7 +302,7 @@ private fun CompactQuickPicksFilterBar(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = mood.localizedLabel(activeLanguage),
+                    text = mood.localizedLabel(activeLanguage, isKaraokeMode = isKaraokeMode),
                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                     color = textColor,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -386,6 +325,7 @@ fun HomeScreen(
     accentColor: Color,
     topContentPadding: Dp,
     bottomContentPadding: Dp,
+    isKaraokeMode: Boolean = false,
     onSelectMood: (MoodCategory) -> Unit,
     onOpenRegionPicker: () -> Unit,
     onRefresh: () -> Unit,
@@ -431,6 +371,7 @@ fun HomeScreen(
                 CompactQuickPicksFilterBar(
                     selectedMood = homeState.selectedMood,
                     activeRegion = activeRegion,
+                    isKaraokeMode = isKaraokeMode,
                     onSelectMood = onSelectMood,
                     onOpenRegionPicker = onOpenRegionPicker
                 )
@@ -443,7 +384,10 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = stringResource(R.string.quick_picks),
+                                text = stringResource(
+                                    if (isKaraokeMode) R.string.karaoke_home_picks_title
+                                    else R.string.quick_picks
+                                ),
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = InkPrimary,
                                 fontWeight = FontWeight.Bold
@@ -592,7 +536,9 @@ fun HomeScreen(
         item {
             Column {
                 Text(
-                    text = if (activeRegion.code == "GLOBAL") {
+                    text = if (isKaraokeMode) {
+                        stringResource(R.string.karaoke_home_trending_title)
+                    } else if (activeRegion.code == "GLOBAL") {
                         stringResource(R.string.trending_now)
                     } else {
                         "Trending in ${activeRegion.name} ${activeRegion.flag}"
@@ -670,6 +616,7 @@ fun HomeScreen(
                     isPlayingNow = track.id == currentTrackId,
                     isLiked = track.id in likedTrackIds,
                     accentColor = accentColor,
+                    isKaraokeMode = isKaraokeMode,
                     onClick = { onPlayTrack(track, homeState.trendingTracks) },
                     onLikeClick = { onToggleLike(track) },
                     onAddToQueue = { onAddToQueue(track) },

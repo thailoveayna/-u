@@ -152,6 +152,7 @@ import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputType
 import com.example.player.AudioSpectrumFrame
 import com.example.player.PlayerState
+import com.example.player.VocalRemoverMode
 import com.example.player.VocalRemoverSettings
 import androidx.compose.ui.graphics.lerp
 import com.example.ui.components.AmbientGlowBackground
@@ -221,20 +222,25 @@ fun NowPlayingScreen(
     onClearUpcomingQueue: () -> Unit,
     onRefreshRelatedQueue: () -> Unit,
     onRetryLyrics: () -> Unit,
+    isKaraokeMode: Boolean = false,
     vocalRemoverSettings: VocalRemoverSettings = VocalRemoverSettings(),
     karaokeStageState: KaraokeStageState = KaraokeStageState(),
     onToggleVocalRemover: () -> Unit = {},
+    onSelectVocalMode: (VocalRemoverMode) -> Unit = {},
     onVocalStrengthChange: (Float) -> Unit = {},
     onFindBeat: () -> Unit = {},
     onReplaySong: () -> Unit = {},
     onPrioritizeQueueIndex: (Int) -> Unit = {},
+    onToggleTapSyncMode: () -> Unit = {},
+    onSyncLineAt: (Long) -> Unit = {},
     onNudgeLyricOffset: (Long) -> Unit = {},
     onResetLyricOffset: () -> Unit = {}
 ) {
-    var activeTab by remember { mutableStateOf(PlayerTab.LYRICS) }
+    val defaultTab = if (isKaraokeMode) PlayerTab.LYRICS else PlayerTab.PLAYER
+    var activeTab by remember(isKaraokeMode) { mutableStateOf(defaultTab) }
     BackHandler {
-        if (activeTab != PlayerTab.LYRICS) {
-            activeTab = PlayerTab.LYRICS
+        if (activeTab != defaultTab) {
+            activeTab = defaultTab
         } else {
             onCollapse()
         }
@@ -622,13 +628,15 @@ fun NowPlayingScreen(
                             PlayerTab.LYRICS -> AppleMusicLyricsStage(
                                 track = track,
                                 lyricsState = lyricsState,
-                                positionMs = (playerState.positionMs + karaokeStageState.lyricOffsetMs).coerceAtLeast(0L),
+                                positionMs = (playerState.positionMs + if (isKaraokeMode) karaokeStageState.lyricOffsetMs else 0L).coerceAtLeast(0L),
                                 accent = accent,
                                 onSeekTo = onSeekTo,
                                 onRetry = onRetryLyrics,
                                 isPlaying = playerState.isPlaying,
                                 isBuffering = playerState.isBuffering,
-                                playbackSpeed = playerState.playbackSpeed
+                                playbackSpeed = playerState.playbackSpeed,
+                                isTapSyncMode = isKaraokeMode && karaokeStageState.isTapSyncMode,
+                                onSyncLineAt = if (isKaraokeMode) onSyncLineAt else null
                             )
                         }
                     }
@@ -638,8 +646,8 @@ fun NowPlayingScreen(
                 val isNextPrioritized = nextQueuedTrack != null && nextQueuedTrack.id in playerState.priorityTrackIds
                 val upcomingQueueCount = (playerState.queue.size - playerState.currentIndex - 1).coerceAtLeast(0)
 
-                // Neon Stage Karaoke Control Deck (Vocal Cut + Strength + Find Beat + Replay + Next + Sync + Next #1 Strip)
-                if (activeTab != PlayerTab.UP_NEXT) {
+                // Neon Stage Karaoke Control Deck — active only in AuraKaraoke Mode
+                if (isKaraokeMode && activeTab != PlayerTab.UP_NEXT) {
                     Spacer(modifier = Modifier.height(6.dp))
                     KaraokeStageControlDeck(
                         track = track,
@@ -650,11 +658,13 @@ fun NowPlayingScreen(
                         stageState = karaokeStageState,
                         showLyricSyncControls = activeTab == PlayerTab.LYRICS,
                         onToggleVocalRemover = onToggleVocalRemover,
+                        onSelectVocalMode = onSelectVocalMode,
                         onVocalStrengthChange = onVocalStrengthChange,
                         onFindBeat = onFindBeat,
                         onReplaySong = onReplaySong,
                         onNextSong = onSkipNext,
                         onOpenQueue = { activeTab = PlayerTab.UP_NEXT },
+                        onToggleTapSyncMode = onToggleTapSyncMode,
                         onNudgeLyricOffset = onNudgeLyricOffset,
                         onResetLyricOffset = onResetLyricOffset,
                         modifier = Modifier
@@ -665,7 +675,7 @@ fun NowPlayingScreen(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Bottom Utility Dock (Lyrics • Timer • Crystal Liquid Glass Audio Output Pill • Speed • KTV Queue)
+                // Bottom Utility Dock (Lyrics • Timer • Crystal Liquid Glass Audio Output Pill • Speed • Queue)
                 AppleBottomUtilityDock(
                     activeTab = activeTab,
                     audioOutputDevice = audioOutputDevice,
@@ -680,7 +690,7 @@ fun NowPlayingScreen(
                     onOpenAudioOutput = onOpenAudioOutput,
                     onOpenPlaybackSpeed = onOpenPlaybackSpeed,
                     onToggleQueue = {
-                        activeTab = if (activeTab == PlayerTab.UP_NEXT) PlayerTab.LYRICS else PlayerTab.UP_NEXT
+                        activeTab = if (activeTab == PlayerTab.UP_NEXT) defaultTab else PlayerTab.UP_NEXT
                     },
                     modifier = Modifier
                         .fillMaxWidth()

@@ -67,12 +67,14 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.LocalGuestLibraryRepository
 import com.example.data.LocalLibraryBackupManager
 import com.example.data.RegionDetector
+import com.example.model.AppExperienceMode
 import com.example.model.DownloadStatus
 import com.example.model.LocalAppLanguage
 import com.example.model.Track
 import com.example.model.UiState
 import com.example.model.UserSettings
 import com.example.player.QueueContext
+import com.example.player.VocalRemoverMode
 import com.example.ui.components.AddToPlaylistModal
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppUpdateModal
@@ -90,6 +92,7 @@ import com.example.ui.components.LocalLiquidBackdropState
 import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.LocationPermissionPromptModal
 import com.example.ui.components.MainNavTab
+import com.example.ui.components.NeonStageModeIntroOverlay
 import com.example.ui.components.PlaybackSpeedModal
 import com.example.ui.components.RegionPickerModal
 import com.example.ui.components.ServerSettingsModal
@@ -148,6 +151,9 @@ private fun AuraMusicAppShell(
     )
 
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val appMode by viewModel.appMode.collectAsStateWithLifecycle()
+    val modeIntroState by viewModel.modeIntroState.collectAsStateWithLifecycle()
+    val isKaraokeMode = appMode == AppExperienceMode.KARAOKE
     val audioSpectrum by viewModel.audioSpectrum.collectAsStateWithLifecycle()
     val equalizerSettings by viewModel.equalizerSettings.collectAsStateWithLifecycle()
     val vocalRemoverSettings by viewModel.vocalRemoverSettings.collectAsStateWithLifecycle()
@@ -299,12 +305,20 @@ private fun AuraMusicAppShell(
                 val ktvReplayedToast = localizedContext.getString(R.string.ktv_replayed_toast)
                 val vocalOnToast = localizedContext.getString(R.string.karaoke_vocal_remove_on)
                 val vocalOffToast = localizedContext.getString(R.string.karaoke_vocal_remove_off)
+                val vocalStandardToast = localizedContext.getString(R.string.karaoke_vocal_preset_standard)
+                val vocalUltraToast = localizedContext.getString(R.string.karaoke_vocal_preset_ultra)
+                val vocalGuideToast = localizedContext.getString(R.string.karaoke_vocal_preset_guide)
+                val tapSyncDoneTemplate = localizedContext.getString(R.string.karaoke_tap_sync_done_toast)
                 val switchedBeatTemplate = localizedContext.getString(R.string.karaoke_switched_to_beat_toast)
                 val beatNotFoundToast = localizedContext.getString(R.string.karaoke_beat_not_found_toast)
                 val upcomingKtvCount = (playerState.queue.size - playerState.currentIndex - 1).coerceAtLeast(0)
 
                 val selectKtvSong: (Track) -> Unit = { track ->
-                    viewModel.selectKtvSong(track, ktvAddedTemplate)
+                    if (isKaraokeMode) {
+                        viewModel.selectKtvSong(track, ktvAddedTemplate)
+                    } else {
+                        viewModel.addToQueue(track)
+                    }
                 }
                 val prioritizeKtvSong: (Track) -> Unit = { track ->
                     viewModel.prioritizeKtvSong(track, ktvPrioritizedTemplate)
@@ -318,11 +332,13 @@ private fun AuraMusicAppShell(
                         }
                     }
                 }
-                val singTrackNow: (Track, List<Track>, QueueContext) -> Unit = { track, list, ctx ->
+                val playTrackForActiveMode: (Track, List<Track>, QueueContext) -> Unit = { track, list, ctx ->
                     viewModel.playTrack(track, list, ctx)
-                    isDraggingSheet = false
-                    scope.launch {
-                        sheetProgress.animateTo(1f, AuraMotion.AppleSheetSpring)
+                    if (isKaraokeMode) {
+                        isDraggingSheet = false
+                        scope.launch {
+                            sheetProgress.animateTo(1f, AuraMotion.AppleSheetSpring)
+                        }
                     }
                 }
                 val collapsePlayer: () -> Unit = {
@@ -330,6 +346,10 @@ private fun AuraMusicAppShell(
                     scope.launch {
                         sheetProgress.animateTo(0f, AuraMotion.AppleSheetSpring)
                     }
+                }
+                val onSwitchAppMode: (AppExperienceMode) -> Unit = { targetMode ->
+                    collapsePlayer()
+                    viewModel.switchAppMode(targetMode)
                 }
                 val onSheetDragStart: () -> Unit = {
                     if (hasActiveTrack) {
@@ -367,7 +387,10 @@ private fun AuraMusicAppShell(
                 val isNowPlayingMostlyOpen = hasActiveTrack && p > 0.5f
 
                 // Keep Discovery chorus preview strictly active only while the Discover tab is front-and-center
-                val isDiscoverForeground = selectedTab == MainNavTab.DISCOVER && !isNowPlayingVisible && !showLanguageOnboarding
+                val isDiscoverForeground = selectedTab == MainNavTab.DISCOVER &&
+                    !isNowPlayingVisible &&
+                    !showLanguageOnboarding &&
+                    !modeIntroState.isVisible
                 LaunchedEffect(isDiscoverForeground) {
                     viewModel.setDiscoveryTabActive(isDiscoverForeground)
                 }
@@ -483,14 +506,15 @@ private fun AuraMusicAppShell(
                                                 viewModel.setSnowfallEnabled(!visualEffects.snowfallEnabled)
                                             },
                                             onPlayTrack = { track, list ->
-                                                singTrackNow(track, list, QueueContext.DISCOVERY)
+                                                playTrackForActiveMode(track, list, QueueContext.DISCOVERY)
                                             },
                                             onToggleLike = viewModel::toggleLike,
                                             onDownloadTrack = viewModel::downloadTrackForOffline,
                                             onRemoveOfflineTrack = viewModel::removeOfflineDownload,
                                             onAddToQueue = selectKtvSong,
                                             onPrioritizeKtvSong = prioritizeKtvSong,
-                                            onAddToPlaylist = { trackForPlaylistModal = it }
+                                            onAddToPlaylist = { trackForPlaylistModal = it },
+                                            isKaraokeMode = isKaraokeMode
                                         )
 
                                         MainNavTab.DISCOVER -> DiscoveryScreen(
@@ -527,7 +551,7 @@ private fun AuraMusicAppShell(
                                             accentColor = accentColor,
                                             bottomContentPadding = bottomContentPadding,
                                             onPlayTrack = { track, list ->
-                                                singTrackNow(track, list, QueueContext.LIBRARY_PLAYLIST)
+                                                playTrackForActiveMode(track, list, QueueContext.LIBRARY_PLAYLIST)
                                             },
                                             onToggleLike = viewModel::toggleLike,
                                             onDownloadTrack = viewModel::downloadTrackForOffline,
@@ -541,6 +565,7 @@ private fun AuraMusicAppShell(
                                             onRemoveFromPlaylist = viewModel::toggleTrackInPlaylist,
                                             onImportLocalAudio = openLocalAudioPicker,
                                             onOpenEqualizer = { showEqualizerModal = true },
+                                            isKaraokeMode = isKaraokeMode,
                                             modifier = Modifier.statusBarsPadding()
                                         )
 
@@ -559,7 +584,7 @@ private fun AuraMusicAppShell(
                                             onDeleteHistory = viewModel::deleteSearchHistoryEntry,
                                             onOpenRegionPicker = { showRegionModal = true },
                                             onPlayTrack = { track, list ->
-                                                singTrackNow(track, list, QueueContext.DISCOVERY)
+                                                playTrackForActiveMode(track, list, QueueContext.DISCOVERY)
                                             },
                                             onToggleLike = viewModel::toggleLike,
                                             onDownloadTrack = viewModel::downloadTrackForOffline,
@@ -568,6 +593,8 @@ private fun AuraMusicAppShell(
                                             onPrioritizeKtvSong = prioritizeKtvSong,
                                             onToggleBeatPriority = viewModel::toggleSearchBeatPriority,
                                             onAddToPlaylist = { trackForPlaylistModal = it },
+                                            isKaraokeMode = isKaraokeMode,
+                                            onSelectKaraokeSearchSource = viewModel::setKaraokeSearchSource,
                                             modifier = Modifier.statusBarsPadding()
                                         )
                                     }
@@ -600,9 +627,10 @@ private fun AuraMusicAppShell(
                         }
                 ) {
                     FloatingHomeTopBar(
+                        currentMode = appMode,
                         isEqualizerEnabled = equalizerSettings.enabled,
                         ktvQueueCount = upcomingKtvCount,
-                        onOpenStage = expandPlayer,
+                        onSwitchMode = onSwitchAppMode,
                         onOpenEqualizer = { showEqualizerModal = true },
                         onImportLocalAudio = openLocalAudioPicker,
                         onOpenSettings = { showSettingsModal = true }
@@ -636,7 +664,7 @@ private fun AuraMusicAppShell(
                                 FloatingMiniPlayer(
                                     playerState = playerState,
                                     isLiked = playerState.currentTrack?.id in likedTrackIds,
-                                    isVocalRemoverEnabled = vocalRemoverSettings.enabled,
+                                    isVocalRemoverEnabled = isKaraokeMode && vocalRemoverSettings.enabled,
                                     onExpand = expandPlayer,
                                     onDragExpandStart = onSheetDragStart,
                                     onDragExpandDelta = onSheetDragDelta,
@@ -722,13 +750,24 @@ private fun AuraMusicAppShell(
                             onRetryLyrics = viewModel::retryLyrics,
                             vocalRemoverSettings = vocalRemoverSettings,
                             karaokeStageState = karaokeStageState,
+                            isKaraokeMode = isKaraokeMode,
                             onToggleVocalRemover = { viewModel.toggleVocalRemover(vocalOnToast, vocalOffToast) },
                             onVocalStrengthChange = viewModel::setVocalRemoverStrength,
+                            onSelectVocalMode = { mode ->
+                                val modeLabel = when (mode) {
+                                    VocalRemoverMode.STANDARD_CUT -> vocalStandardToast
+                                    VocalRemoverMode.ULTRA_CUT -> vocalUltraToast
+                                    VocalRemoverMode.GUIDE_VOCAL -> vocalGuideToast
+                                }
+                                viewModel.setVocalRemoverMode(mode, modeLabel)
+                            },
                             onFindBeat = { viewModel.findAndSwitchToBeat(switchedBeatTemplate, beatNotFoundToast) },
                             onReplaySong = { viewModel.replayCurrentSong(ktvReplayedToast) },
                             onPrioritizeQueueIndex = { idx -> viewModel.prioritizeQueueIndex(idx, ktvPrioritizedTemplate) },
                             onNudgeLyricOffset = viewModel::nudgeLyricOffset,
-                            onResetLyricOffset = viewModel::resetLyricOffset
+                            onResetLyricOffset = viewModel::resetLyricOffset,
+                            onToggleTapSyncMode = viewModel::toggleTapSyncMode,
+                            onSyncLineAt = { lineMs -> viewModel.syncLyricsToLine(lineMs, tapSyncDoneTemplate) }
                         )
                     }
                 }
@@ -884,6 +923,12 @@ private fun AuraMusicAppShell(
                     onDismiss = viewModel::dismissUpdatePrompt
                 )
             }
+
+            // Full-screen Smooth Neon Stage Spotlight Intro when switching Music <-> Karaoke
+            NeonStageModeIntroOverlay(
+                introState = modeIntroState,
+                modifier = Modifier.fillMaxSize()
+            )
             }
         }
     }

@@ -343,6 +343,42 @@ class AppPreferences(context: Context) {
         prefs.edit().remove(KEY_LISTENING_HISTORY).apply()
     }
 
+    // --- Per-Track Karaoke Lyric Sync Offsets (milliseconds) ---
+
+    fun loadLyricOffsetMs(trackId: String): Long {
+        if (trackId.isBlank()) return 0L
+        val raw = prefs.getString(KEY_LYRIC_OFFSETS, null) ?: return 0L
+        return try {
+            val root = org.json.JSONObject(raw)
+            if (!root.has(trackId)) return 0L
+            root.optLong(trackId, 0L).coerceIn(-25_000L, 25_000L)
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    fun saveLyricOffsetMs(trackId: String, offsetMs: Long) {
+        if (trackId.isBlank()) return
+        try {
+            val raw = prefs.getString(KEY_LYRIC_OFFSETS, null)
+            val root = if (raw.isNullOrBlank()) org.json.JSONObject() else org.json.JSONObject(raw)
+            val clamped = offsetMs.coerceIn(-25_000L, 25_000L)
+            if (clamped == 0L) {
+                root.remove(trackId)
+            } else {
+                root.put(trackId, clamped)
+            }
+            // Trim oldest entries if map grows beyond 120 tracks
+            if (root.length() > 120) {
+                val keys = root.keys().asSequence().toList()
+                val dropCount = root.length() - 120
+                keys.take(dropCount).forEach { root.remove(it) }
+            }
+            prefs.edit().putString(KEY_LYRIC_OFFSETS, root.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "aura_app_prefs"
         private const val KEY_FIRST_LAUNCH_DONE = "has_completed_first_launch"
@@ -367,5 +403,6 @@ class AppPreferences(context: Context) {
         private const val KEY_LISTENING_HISTORY = "listening_history_v1"
         private const val KEY_APP_LANGUAGE = "selected_app_language_v1"
         private const val KEY_LANGUAGE_SELECTED = "has_selected_app_language_v1"
+        private const val KEY_LYRIC_OFFSETS = "karaoke_lyric_offsets_v1"
     }
 }

@@ -114,6 +114,7 @@ fun LibraryScreen(
     onRemoveFromPlaylist: (UserPlaylist, Track) -> Unit,
     onImportLocalAudio: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    isKaraokeMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
@@ -182,6 +183,7 @@ fun LibraryScreen(
                 onAddToQueue = onAddToQueue,
                 onPrioritizeKtvSong = onPrioritizeKtvSong,
                 onAddToPlaylist = onAddToPlaylist,
+                isKaraokeMode = isKaraokeMode,
                 onRename = { renameTarget = activePlaylist },
                 onDelete = {
                     onDeletePlaylist(activePlaylist.id)
@@ -206,7 +208,8 @@ fun LibraryScreen(
                 onRemoveOfflineTrack = onRemoveOfflineTrack,
                 onAddToQueue = onAddToQueue,
                 onPrioritizeKtvSong = onPrioritizeKtvSong,
-                onAddToPlaylist = onAddToPlaylist
+                onAddToPlaylist = onAddToPlaylist,
+                isKaraokeMode = isKaraokeMode
             )
         } else if (route == "offline") {
             PlaylistDetailView(
@@ -230,6 +233,7 @@ fun LibraryScreen(
                 onAddToQueue = onAddToQueue,
                 onPrioritizeKtvSong = onPrioritizeKtvSong,
                 onAddToPlaylist = onAddToPlaylist,
+                isKaraokeMode = isKaraokeMode,
                 emptyMessage = stringResource(R.string.offline_downloads_empty)
             )
         } else {
@@ -484,6 +488,7 @@ fun LibraryScreen(
                         onAddToQueue = { onAddToQueue(track) },
                         onPrioritizeKtv = { onPrioritizeKtvSong(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
+                        isKaraokeMode = isKaraokeMode,
                         modifier = Modifier
                             .animateItem()
                             .appleSlidePopIn(index = idx, key = "local_${track.id}")
@@ -721,6 +726,7 @@ private fun PlaylistDetailView(
     onAddToQueue: (Track) -> Unit,
     onPrioritizeKtvSong: (Track) -> Unit = {},
     onAddToPlaylist: (Track) -> Unit,
+    isKaraokeMode: Boolean = false,
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onRemoveTrack: ((Track) -> Unit)? = null,
@@ -824,6 +830,7 @@ private fun PlaylistDetailView(
                     onRemoveDownloadClick = { onRemoveOfflineTrack(track) },
                     extraMenuActionLabel = if (onRemoveTrack != null) "Remove from Playlist" else null,
                     onExtraMenuAction = onRemoveTrack?.let { remove -> { remove(track) } },
+                    isKaraokeMode = isKaraokeMode,
                     modifier = Modifier
                         .animateItem()
                         .appleSlidePopIn(index = idx, key = "pl_row_${title}_${track.id}")

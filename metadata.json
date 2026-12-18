@@ -1,6 +1,6 @@
 {
-  "name": "AuraKaraoke",
-  "description": "Liquid Glass KTV Karaoke app with Beat-first songbook, real-time DSP vocal remover, 120fps word-synced stage lyrics, and KTV priority queue.",
+  "name": "AuraMusic",
+  "description": "Liquid Glass music streaming & built-in AuraKaraoke studio mode with adaptive multi-band vocal separation, 120fps word-synced lyrics, YouTube Karaoke search, and KTV priority queue.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
