@@ -195,4 +195,14 @@
     <string name="karaoke_tap_sync_button">点击对齐</string>
     <string name="karaoke_tap_sync_banner">点击当前正在唱的那句歌词即可瞬间对齐</string>
     <string name="karaoke_tap_sync_done_toast">已对齐歌词 (%1$s) 并自动保存！</string>
+    <string name="sc_playlists_section_title">SoundCloud 热门歌单</string>
+    <string name="sc_playlists_section_subtitle">来自 SoundCloud 的高人气精选歌单</string>
+    <string name="sc_playlists_track_count">%1$d 首</string>
+    <string name="sc_playlists_play_all">播放全部</string>
+    <string name="sc_playlists_save_library">收藏到曲库</string>
+    <string name="sc_playlists_saved_toast">已将 \"%1$s\" 保存到曲库</string>
+    <string name="sc_playlists_loading_tracks">正在从 SoundCloud 加载曲目…</string>
+    <string name="sc_playlists_empty_tracks">当前无法从此歌单加载可播放曲目。</string>
+    <string name="sc_playlists_play_now_cd">立即播放歌单</string>
+    <string name="sc_playlists_close_cd">关闭歌单</string>
 </resources>

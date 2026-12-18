@@ -88,6 +88,7 @@ import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.FrostedToastOverlay
 import com.example.ui.components.GlassNavigationRail
+import com.example.ui.components.SoundCloudPlaylistDetailModal
 import com.example.ui.components.LocalLiquidBackdropState
 import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.LocationPermissionPromptModal
@@ -154,7 +155,6 @@ private fun AuraMusicAppShell(
     val appMode by viewModel.appMode.collectAsStateWithLifecycle()
     val modeIntroState by viewModel.modeIntroState.collectAsStateWithLifecycle()
     val isKaraokeMode = appMode == AppExperienceMode.KARAOKE
-    val audioSpectrum by viewModel.audioSpectrum.collectAsStateWithLifecycle()
     val equalizerSettings by viewModel.equalizerSettings.collectAsStateWithLifecycle()
     val vocalRemoverSettings by viewModel.vocalRemoverSettings.collectAsStateWithLifecycle()
     val karaokeStageState by viewModel.karaokeStageState.collectAsStateWithLifecycle()
@@ -514,6 +514,8 @@ private fun AuraMusicAppShell(
                                             onAddToQueue = selectKtvSong,
                                             onPrioritizeKtvSong = prioritizeKtvSong,
                                             onAddToPlaylist = { trackForPlaylistModal = it },
+                                            onOpenSoundCloudPlaylist = viewModel::openSoundCloudPlaylist,
+                                            onQuickPlaySoundCloudPlaylist = viewModel::playSoundCloudPlaylistNow,
                                             isKaraokeMode = isKaraokeMode
                                         )
 
@@ -696,6 +698,39 @@ private fun AuraMusicAppShell(
                     }
                 }
 
+                // SoundCloud Popular Playlist Detail Overlay (sits cleanly beneath Now Playing Sheet)
+                homeState.selectedSoundCloudPlaylist?.let { scPlaylist ->
+                    val savedToastTemplate = context.getString(R.string.sc_playlists_saved_toast)
+                    SoundCloudPlaylistDetailModal(
+                        playlist = scPlaylist,
+                        tracks = homeState.selectedSoundCloudTracks,
+                        isLoading = homeState.isLoadingSelectedSoundCloudTracks,
+                        currentTrackId = playerState.currentTrack?.id,
+                        likedTrackIds = likedTrackIds,
+                        downloadStates = downloadStates,
+                        accentColor = accentColor,
+                        isKaraokeMode = isKaraokeMode,
+                        onDismiss = viewModel::closeSoundCloudPlaylist,
+                        onPlayAll = { viewModel.playSoundCloudPlaylistNow(scPlaylist) },
+                        onSaveToLibrary = {
+                            viewModel.saveSoundCloudPlaylistToLibrary(
+                                playlist = scPlaylist,
+                                tracks = homeState.selectedSoundCloudTracks,
+                                savedToastTemplate = savedToastTemplate
+                            )
+                        },
+                        onPlayTrack = { track, list ->
+                            playTrackForActiveMode(track, list, QueueContext.DISCOVERY)
+                        },
+                        onToggleLike = viewModel::toggleLike,
+                        onDownloadTrack = viewModel::downloadTrackForOffline,
+                        onRemoveOfflineTrack = viewModel::removeOfflineDownload,
+                        onAddToQueue = selectKtvSong,
+                        onPrioritizeKtvSong = prioritizeKtvSong,
+                        onAddToPlaylist = { trackForPlaylistModal = it }
+                    )
+                }
+
                 // LAYER C: Unified Apple Music Full-Screen Now Playing Sheet (zero double-exit jump!)
                 if (isNowPlayingVisible) {
                     val sheetTopCorner = ((1f - p) * 34f).dp
@@ -720,7 +755,6 @@ private fun AuraMusicAppShell(
                         NowPlayingScreen(
                             playerState = playerState,
                             lyricsState = lyricsState,
-                            audioSpectrum = audioSpectrum,
                             audioOutputDevice = audioOutputDevice,
                             snowfallEnabled = visualEffects.snowfallEnabled,
                             isLiked = playerState.currentTrack?.id in likedTrackIds,

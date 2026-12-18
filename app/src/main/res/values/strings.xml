@@ -195,4 +195,14 @@
     <string name="karaoke_tap_sync_button">Tap Sync</string>
     <string name="karaoke_tap_sync_banner">Tap the lyric line playing right now to lock sync</string>
     <string name="karaoke_tap_sync_done_toast">Lyrics synced (%1$s) &amp; saved!</string>
+    <string name="sc_playlists_section_title">Popular SoundCloud Playlists</string>
+    <string name="sc_playlists_section_subtitle">Ready-made mixes with high listener counts</string>
+    <string name="sc_playlists_track_count">%1$d tracks</string>
+    <string name="sc_playlists_play_all">Play All</string>
+    <string name="sc_playlists_save_library">Save to Library</string>
+    <string name="sc_playlists_saved_toast">Saved \"%1$s\" to your Library</string>
+    <string name="sc_playlists_loading_tracks">Loading tracks from SoundCloud…</string>
+    <string name="sc_playlists_empty_tracks">No playable tracks found in this playlist right now.</string>
+    <string name="sc_playlists_play_now_cd">Play playlist now</string>
+    <string name="sc_playlists_close_cd">Close playlist</string>
 </resources>

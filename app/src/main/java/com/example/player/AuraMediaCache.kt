@@ -65,49 +65,79 @@ object AuraMediaCache {
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private const val MAX_AUDIO_CACHE_BYTES = 512L * 1024L * 1024L // 512 MB LRU full-track cache
-    private const val CACHE_FRAGMENT_BYTES = 2L * 1024L * 1024L
+    private const val CACHE_FRAGMENT_BYTES = 3L * 1024L * 1024L
     private const val FULL_TRACK_DIR_NAME = "aura_full_tracks_v1"
     private const val PARALLEL_SEGMENT_BYTES = 1536L * 1024L       // 1.5 MB per HTTP/2 lane
-    private const val PARALLEL_LANES = 4                           // 4 parallel HTTP/2 lanes
+    private const val PARALLEL_LANES = 2                           // 2 gentle lanes so foreground stream never starves
     private const val MIN_VALID_AUDIO_BYTES = 24L * 1024L          // Reject tiny error payloads
-    private const val HEAD_PRECACHE_BYTES = 256L * 1024L           // First 256 KB (~12-16s of audio) for ~0ms tap start
+    private const val HEAD_PRECACHE_BYTES = 256L * 1024L           // First 256 KB (~12-16s of audio) for fast tap start
 
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightDownloads = ConcurrentHashMap<String, Deferred<File?>>()
     private val inFlightHeadPrecaches = ConcurrentHashMap<String, Deferred<Boolean>>()
-    private val backgroundPreloadSemaphore = Semaphore(permits = 2)
-    private val headPrecacheSemaphore = Semaphore(permits = 3)
+    private val backgroundPreloadSemaphore = Semaphore(permits = 1)
+    private val headPrecacheSemaphore = Semaphore(permits = 1)
     private val lruEvictLock = Any()
+
+    /**
+     * Timestamp (elapsedRealtime ms) until which active ExoPlayer streaming has strict priority
+     * over background preloads and head-precaches so newly tapped tracks start fast and never stutter.
+     */
+    @Volatile
+    private var primaryPlaybackPriorityUntilMs: Long = 0L
+
+    @Volatile
+    private var activePlayingCacheKey: String? = null
+
+    fun boostPrimaryPlaybackPriority(durationMs: Long = 5_000L, activeCacheKey: String? = null) {
+        val until = android.os.SystemClock.elapsedRealtime() + durationMs.coerceIn(1_000L, 12_000L)
+        if (until > primaryPlaybackPriorityUntilMs) {
+            primaryPlaybackPriorityUntilMs = until
+        }
+        if (activeCacheKey != null) {
+            activePlayingCacheKey = activeCacheKey
+        }
+    }
+
+    suspend fun yieldForPrimaryPlaybackIfNeeded() {
+        while (true) {
+            val remaining = primaryPlaybackPriorityUntilMs - android.os.SystemClock.elapsedRealtime()
+            if (remaining <= 0L) break
+            kotlinx.coroutines.delay(remaining.coerceAtMost(800L))
+        }
+    }
 
     /** Fast API client for InnerTube JSON / Search / Metadata requests. */
     val sharedOkHttpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 96
-            maxRequestsPerHost = 24
+            maxRequests = 64
+            maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
-            .connectTimeout(3500, TimeUnit.MILLISECONDS)
-            .readTimeout(6000, TimeUnit.MILLISECONDS)
-            .callTimeout(8000, TimeUnit.MILLISECONDS)
+            .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
+            .connectTimeout(4000, TimeUnit.MILLISECONDS)
+            .readTimeout(7500, TimeUnit.MILLISECONDS)
+            .callTimeout(10_000, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
 
-    /** Dedicated HTTP/2 streaming/download client with generous read timeout for full-track reliability. */
+    /** Dedicated HTTP/2 streaming/download client with keep-alive ping & generous read timeout. */
     val streamingOkHttpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 24
+            maxRequests = 48
+            maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
             .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -208,6 +238,9 @@ object AuraMediaCache {
         if (getCompletedTrackFile(context, trackId, quality) != null) return true
 
         val key = audioCacheKey(trackId, quality)
+        // Never contend with ExoPlayer's SimpleCache write lock on the actively playing track!
+        if (key == activePlayingCacheKey) return false
+
         val alreadyCached = runCatching {
             getAudioCache(context).getCachedBytes(key, 0L, HEAD_PRECACHE_BYTES) >= 96L * 1024L
         }.getOrDefault(false)
@@ -218,7 +251,11 @@ object AuraMediaCache {
         }
 
         val deferred = downloadScope.async {
+            yieldForPrimaryPlaybackIfNeeded()
+            if (key == activePlayingCacheKey) return@async false
             headPrecacheSemaphore.withPermit {
+                yieldForPrimaryPlaybackIfNeeded()
+                if (key == activePlayingCacheKey) return@withPermit false
                 runCatching {
                     val cache = getAudioCache(context)
                     if (cache.getCachedBytes(key, 0L, HEAD_PRECACHE_BYTES) >= 96L * 1024L) {
@@ -333,7 +370,11 @@ object AuraMediaCache {
             }
 
             if (isBackgroundPreload) {
-                backgroundPreloadSemaphore.withPermit { runner() }
+                yieldForPrimaryPlaybackIfNeeded()
+                backgroundPreloadSemaphore.withPermit {
+                    yieldForPrimaryPlaybackIfNeeded()
+                    runner()
+                }
             } else {
                 runner()
             }
@@ -581,21 +622,26 @@ object AuraMediaCache {
     fun buildFastLoadControl(): LoadControl {
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 25_000,
-                /* maxBufferMs = */ 90_000,
-                /* bufferForPlaybackMs = */ 60,
-                /* bufferForPlaybackAfterRebufferMs = */ 250
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 120_000,
+                /* bufferForPlaybackMs = */ 550,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_200
             )
-            .setTargetBufferBytes(12 * 1024 * 1024)
+            .setBackBuffer(
+                /* backBufferDurationMs = */ 15_000,
+                /* retainBackBufferFromKeyframe = */ true
+            )
+            .setTargetBufferBytes(16 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
 }
 
 /**
- * Ultra-low-latency HTTP/2 OkHttp DataSource for progressive instant audio streaming.
- * Uses a fast 256 KB initial byte-range chunk so ExoPlayer begins decoding immediately,
- * followed by 1.5 MB steady chunks with automatic YouTube &range= retry resilience.
+ * Resilient, low-latency HTTP/2 OkHttp DataSource for smooth progressive audio streaming.
+ * Uses a 512 KB initial chunk (~25-30s audio for fast start without immediate re-open) followed
+ * by 3 MB chunks (~2.5-3 minutes per request, staying safely under YouTube's ~9.5 MB throttle cap)
+ * with transparent in-source retries on transient network hiccups so ExoPlayer never stutters.
  */
 @UnstableApi
 private class AuraChunkedOkHttpDataSource(
@@ -603,8 +649,10 @@ private class AuraChunkedOkHttpDataSource(
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     companion object {
-        private const val INITIAL_CHUNK_BYTES = 256L * 1024L
-        private const val SUBSEQUENT_CHUNK_BYTES = 1536L * 1024L
+        private const val INITIAL_CHUNK_BYTES = 512L * 1024L
+        private const val SUBSEQUENT_CHUNK_BYTES = 3072L * 1024L
+        private const val MAX_OPEN_ATTEMPTS = 3
+        private const val MAX_MID_STREAM_RETRIES = 2
     }
 
     private var dataSpec: DataSpec? = null
@@ -648,17 +696,9 @@ private class AuraChunkedOkHttpDataSource(
 
         val url = spec.uri.toString()
         val userAgent = AuraMediaCache.resolveUserAgentFor(url)
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", userAgent)
-            .header("Accept", "*/*")
-            .header("Accept-Encoding", "identity")
-
-        spec.httpRequestHeaders.forEach { (k, v) ->
-            reqBuilder.header(k, v)
-        }
 
         var rangeEndForQuery = -1L
+        var standardRangeHeader: String? = null
         if (isChunkedGoogleVideo) {
             val chunkSize = if (chunkIndex == 0) INITIAL_CHUNK_BYTES else SUBSEQUENT_CHUNK_BYTES
             val effectiveChunkLen = when {
@@ -670,41 +710,78 @@ private class AuraChunkedOkHttpDataSource(
                 return
             }
             rangeEndForQuery = nextReadPosition + effectiveChunkLen - 1L
-            reqBuilder.header("Range", "bytes=$nextReadPosition-$rangeEndForQuery")
+            standardRangeHeader = "bytes=$nextReadPosition-$rangeEndForQuery"
         } else {
             if (nextReadPosition > 0L || spec.length != C.LENGTH_UNSET.toLong()) {
-                val rangeHeader = if (spec.length != C.LENGTH_UNSET.toLong()) {
+                standardRangeHeader = if (spec.length != C.LENGTH_UNSET.toLong()) {
                     "bytes=$nextReadPosition-${nextReadPosition + spec.length - 1L}"
                 } else {
                     "bytes=$nextReadPosition-"
                 }
-                reqBuilder.header("Range", rangeHeader)
             }
         }
 
-        var response = client.newCall(reqBuilder.build()).execute()
-        if (!response.isSuccessful && response.code != 206 && isChunkedGoogleVideo && rangeEndForQuery >= nextReadPosition) {
-            response.close()
-            // Retry once with YouTube's native &range= query parameter when HTTP Range header is rejected
-            val sep = if (url.contains("?")) "&" else "?"
-            val queryReq = Request.Builder()
-                .url("$url${sep}range=$nextReadPosition-$rangeEndForQuery")
+        var response: Response? = null
+        var lastError: IOException? = null
+        for (attempt in 0 until MAX_OPEN_ATTEMPTS) {
+            val useQueryRange = isChunkedGoogleVideo && attempt >= 1 && rangeEndForQuery >= nextReadPosition
+            val targetUrl = if (useQueryRange) {
+                val sep = if (url.contains("?")) "&" else "?"
+                "$url${sep}range=$nextReadPosition-$rangeEndForQuery"
+            } else {
+                url
+            }
+
+            val reqBuilder = Request.Builder()
+                .url(targetUrl)
                 .header("User-Agent", userAgent)
                 .header("Accept", "*/*")
                 .header("Accept-Encoding", "identity")
-                .build()
-            response = client.newCall(queryReq).execute()
-        }
-        if (!response.isSuccessful && response.code != 206) {
-            val code = response.code
-            response.close()
-            throw IOException("HTTP $code opening audio stream")
+
+            spec.httpRequestHeaders.forEach { (k, v) ->
+                if (!useQueryRange || !k.equals("Range", ignoreCase = true)) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            if (!useQueryRange && standardRangeHeader != null) {
+                reqBuilder.header("Range", standardRangeHeader)
+            }
+
+            try {
+                val resp = client.newCall(reqBuilder.build()).execute()
+                if (resp.isSuccessful || resp.code == 206) {
+                    response = resp
+                    break
+                }
+                val code = resp.code
+                resp.close()
+                lastError = IOException("HTTP $code opening audio stream")
+                // Don't waste retries on permanent 404/410; for 403 allow 1 query-range retry
+                if (code == 404 || code == 410 || (code == 403 && (!isChunkedGoogleVideo || attempt >= 1))) {
+                    break
+                }
+            } catch (ioe: IOException) {
+                lastError = ioe
+            }
+
+            if (attempt + 1 < MAX_OPEN_ATTEMPTS) {
+                try {
+                    Thread.sleep(if (attempt == 0) 120L else 300L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
         }
 
-        currentResponse = response
-        currentStream = response.body?.byteStream() ?: throw IOException("Empty audio stream body")
+        val okResponse = response ?: throw (lastError ?: IOException("Failed to open audio stream"))
+        currentResponse = okResponse
+        currentStream = okResponse.body?.byteStream() ?: run {
+            closeCurrentResponse()
+            throw IOException("Empty audio stream body")
+        }
 
-        val contentRange = response.header("Content-Range")
+        val contentRange = okResponse.header("Content-Range")
         if (!contentRange.isNullOrBlank()) {
             val totalFromRange = contentRange.substringAfter("/", "").trim().toLongOrNull()
             if (totalFromRange != null && totalFromRange > 0L) {
@@ -715,21 +792,23 @@ private class AuraChunkedOkHttpDataSource(
                     bytesRemainingTotal = (totalFromRange - nextReadPosition).coerceAtLeast(0L)
                 }
             }
-        } else if (response.code == 200) {
-            val cl = response.body?.contentLength() ?: C.LENGTH_UNSET.toLong()
+        } else if (okResponse.code == 200) {
+            val cl = okResponse.body?.contentLength() ?: C.LENGTH_UNSET.toLong()
             if (cl > 0L) {
                 totalKnownContentLength = cl
-                if (nextReadPosition > 0L) {
+                if (nextReadPosition > 0L && !okResponse.request.url.toString().contains("range=")) {
                     skipFully(currentStream!!, nextReadPosition)
                 }
                 if (bytesRemainingTotal == C.LENGTH_UNSET.toLong()) {
                     bytesRemainingTotal = (cl - nextReadPosition).coerceAtLeast(0L)
                 }
             }
-            isChunkedGoogleVideo = false
+            if (!okResponse.request.url.toString().contains("range=")) {
+                isChunkedGoogleVideo = false
+            }
         }
 
-        val bodyLen = response.body?.contentLength() ?: C.LENGTH_UNSET.toLong()
+        val bodyLen = okResponse.body?.contentLength() ?: C.LENGTH_UNSET.toLong()
         chunkBytesRemaining = if (bodyLen >= 0L) bodyLen else C.LENGTH_UNSET.toLong()
         chunkIndex++
     }
@@ -739,6 +818,7 @@ private class AuraChunkedOkHttpDataSource(
         if (bytesRemainingTotal == 0L) return C.RESULT_END_OF_INPUT
 
         val spec = dataSpec ?: return C.RESULT_END_OF_INPUT
+        var midStreamRetries = 0
 
         while (true) {
             val stream = currentStream
@@ -756,10 +836,28 @@ private class AuraChunkedOkHttpDataSource(
                 length
             }
 
-            val bytesRead = stream.read(buffer, offset, maxToRead)
+            val bytesRead = try {
+                stream.read(buffer, offset, maxToRead)
+            } catch (ioe: IOException) {
+                closeCurrentResponse()
+                if (midStreamRetries < MAX_MID_STREAM_RETRIES && hasMoreBytesToFetch()) {
+                    midStreamRetries++
+                    try {
+                        Thread.sleep(150L * midStreamRetries)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw ioe
+                    }
+                    openNextChunkOrFull(spec)
+                    continue
+                }
+                throw ioe
+            }
+
             if (bytesRead == -1) {
                 closeCurrentResponse()
-                if (isChunkedGoogleVideo && hasMoreBytesToFetch()) {
+                if (hasMoreBytesToFetch() && (isChunkedGoogleVideo || (totalKnownContentLength != C.LENGTH_UNSET.toLong() && midStreamRetries < MAX_MID_STREAM_RETRIES))) {
+                    if (!isChunkedGoogleVideo) midStreamRetries++
                     openNextChunkOrFull(spec)
                     continue
                 }

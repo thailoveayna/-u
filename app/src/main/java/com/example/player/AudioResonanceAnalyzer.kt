@@ -37,6 +37,10 @@ object AudioSpectrumBus {
     private val _spectrum = MutableStateFlow(AudioSpectrumFrame.SILENT)
     val spectrum: StateFlow<AudioSpectrumFrame> = _spectrum.asStateFlow()
 
+    /** True only while NowPlayingScreen is visibly mounted so audio thread does 0 extra work otherwise. */
+    @Volatile
+    var isVisualizerObserved: Boolean = false
+
     fun update(frame: AudioSpectrumFrame) {
         _spectrum.value = frame
     }
@@ -73,10 +77,12 @@ class ResonanceAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastEmitTimeMs >= 28L) {
-            lastEmitTimeMs = now
-            analyzePcm16(inputBuffer)
+        if (AudioSpectrumBus.isVisualizerObserved) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastEmitTimeMs >= 42L) {
+                lastEmitTimeMs = now
+                analyzePcm16(inputBuffer)
+            }
         }
 
         val outputBuffer = replaceOutputBuffer(remaining)

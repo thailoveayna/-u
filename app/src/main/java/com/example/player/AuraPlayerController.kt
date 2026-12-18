@@ -97,7 +97,8 @@ private data class ResolvedTrackMedia(
     val fallbackUrls: List<String>,
     val mediaItem: MediaItem,
     val usedDemoFallback: Boolean = false,
-    val notice: String? = null
+    val notice: String? = null,
+    val cacheableCandidateUrls: List<String> = emptyList()
 )
 
 private data class PreloadedDeck(
@@ -135,6 +136,8 @@ class AuraPlayerController(
     private var preloadJob: Job? = null
     private var crossfadeJob: Job? = null
     private var relatedQueueJob: Job? = null
+    private var upcomingPrefetchJob: Job? = null
+    private var backgroundCacheJob: Job? = null
     private val sessionPlayedIds = LinkedHashSet<String>()
 
     private var pendingFadeIn: Boolean = false
@@ -183,6 +186,9 @@ class AuraPlayerController(
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (isCrossfadingActive) return
             val buffering = playbackState == Player.STATE_BUFFERING
+            if (buffering) {
+                AuraMediaCache.boostPrimaryPlaybackPriority(3_000L)
+            }
             _state.update { it.copy(isBuffering = buffering) }
             if (playbackState == Player.STATE_READY) {
                 val dur = mediaController?.duration?.takeIf { it > 0L }
@@ -910,6 +916,10 @@ class AuraPlayerController(
         _state.update { it.copy(isLoadingRelated = true, relatedSeedTitle = seed.title) }
         relatedQueueJob = scope.launch {
             try {
+                // Let the newly tapped track extract and fill its initial audio buffer first with zero contention
+                if (!forceRefresh) {
+                    delay(1_800L)
+                }
                 val snapshot = _state.value
                 val currentQueueIds = snapshot.queue.map { it.id }.toSet()
                 val excludeIds = buildSet {
@@ -995,14 +1005,6 @@ class AuraPlayerController(
 
                 if (freshRelated.isNotEmpty()) {
                     prefetchUpcomingQueueStreams()
-                    scope.launch(Dispatchers.IO) {
-                        youtubeService.prefetchAudioStreams(
-                            tracks = freshRelated.take(4),
-                            quality = audioQuality,
-                            appContext = appContext,
-                            audioBytePreCacheCount = 0
-                        )
-                    }
                     if (showRefreshToast) {
                         onToast("Đã làm mới ${freshRelated.size} bài gợi ý cùng gu")
                     }
@@ -1278,6 +1280,7 @@ class AuraPlayerController(
         overrideUri: Uri?
     ): ResolvedTrackMedia? {
         var fallbacks: List<String> = emptyList()
+        var cacheableCandidates: List<String> = emptyList()
         var usedDemo = false
         var notice: String? = null
 
@@ -1307,13 +1310,7 @@ class AuraPlayerController(
 
                 if (!result.streamUrl.isNullOrBlank()) {
                     fallbacks = result.fallbackUrls
-                    // Stream immediately while quietly caching the full track in background
-                    AuraMediaCache.launchBackgroundFullTrackCache(
-                        context = appContext,
-                        trackId = track.id,
-                        quality = audioQuality,
-                        candidateUrls = candidates
-                    )
+                    cacheableCandidates = candidates
                     Uri.parse(result.streamUrl)
                 } else {
                     usedDemo = true
@@ -1338,12 +1335,7 @@ class AuraPlayerController(
 
                         if (!result.streamUrl.isNullOrBlank()) {
                             fallbacks = result.fallbackUrls
-                            AuraMediaCache.launchBackgroundFullTrackCache(
-                                context = appContext,
-                                trackId = track.id,
-                                quality = audioQuality,
-                                candidateUrls = candidates
-                            )
+                            cacheableCandidates = candidates
                             Uri.parse(result.streamUrl)
                         } else {
                             usedDemo = true
@@ -1358,12 +1350,7 @@ class AuraPlayerController(
                     if (cachedLocal != null) {
                         Uri.fromFile(cachedLocal)
                     } else if (track.streamUrl.startsWith("http")) {
-                        AuraMediaCache.launchBackgroundFullTrackCache(
-                            context = appContext,
-                            trackId = track.id,
-                            quality = audioQuality,
-                            candidateUrls = listOf(track.streamUrl)
-                        )
+                        cacheableCandidates = listOf(track.streamUrl)
                         Uri.parse(track.streamUrl)
                     } else {
                         val result = youtubeService.extractAudioStream(track.id, audioQuality)
@@ -1374,13 +1361,7 @@ class AuraPlayerController(
 
                         if (!result.streamUrl.isNullOrBlank()) {
                             fallbacks = result.fallbackUrls
-                            // Instant progressive stream start (~0-250ms) + silent background full-track anti-drop cache
-                            AuraMediaCache.launchBackgroundFullTrackCache(
-                                context = appContext,
-                                trackId = track.id,
-                                quality = audioQuality,
-                                candidateUrls = primaryCandidates
-                            )
+                            cacheableCandidates = primaryCandidates
                             Uri.parse(result.streamUrl)
                         } else {
                             youtubeService.invalidateStreamCache(track.id)
@@ -1392,12 +1373,7 @@ class AuraPlayerController(
 
                             if (!backupResult.streamUrl.isNullOrBlank()) {
                                 fallbacks = backupResult.fallbackUrls
-                                AuraMediaCache.launchBackgroundFullTrackCache(
-                                    context = appContext,
-                                    trackId = track.id,
-                                    quality = audioQuality,
-                                    candidateUrls = backupCandidates
-                                )
+                                cacheableCandidates = backupCandidates
                                 Uri.parse(backupResult.streamUrl)
                             } else {
                                 usedDemo = true
@@ -1469,7 +1445,8 @@ class AuraPlayerController(
             fallbackUrls = fallbacks,
             mediaItem = mediaItem,
             usedDemoFallback = usedDemo,
-            notice = notice
+            notice = notice,
+            cacheableCandidateUrls = cacheableCandidates
         )
     }
 
@@ -1492,6 +1469,13 @@ class AuraPlayerController(
         }
         loadTrackJob?.cancel()
         fadeJob?.cancel()
+        upcomingPrefetchJob?.cancel()
+        backgroundCacheJob?.cancel()
+        // Give the newly tapped track 100% network priority over background preloads/head-caches
+        AuraMediaCache.boostPrimaryPlaybackPriority(
+            durationMs = 5_500L,
+            activeCacheKey = AuraMediaCache.audioCacheKey(track.id, audioQuality)
+        )
         loadTrackJob = scope.launch {
             try {
                 // Instant tap-to-audio resolution: never block on full-track download or outgoing fade!
@@ -1531,6 +1515,10 @@ class AuraPlayerController(
                     controller.prepare()
                     controller.play()
                 }
+                // Schedule gentle anti-drop cache & upcoming prefetch ONLY after the active stream settles
+                if (resolved.cacheableCandidateUrls.isNotEmpty()) {
+                    scheduleDeferredAntiDropCache(track, resolved.cacheableCandidateUrls)
+                }
                 prefetchUpcomingQueueStreams()
             } catch (e: CancellationException) {
                 throw e
@@ -1540,6 +1528,22 @@ class AuraPlayerController(
                 _state.update { it.copy(isBuffering = false, isPlaying = false, lastError = e.localizedMessage) }
                 onToast("Could not start playback: ${e.localizedMessage ?: "Unknown error"}")
             }
+        }
+    }
+
+    private fun scheduleDeferredAntiDropCache(track: Track, candidateUrls: List<String>) {
+        backgroundCacheJob?.cancel()
+        backgroundCacheJob = scope.launch(Dispatchers.IO) {
+            delay(10_000L)
+            if (!isActive) return@launch
+            val st = _state.value
+            if (st.currentTrack?.id != track.id || st.isBuffering || !st.isPlaying) return@launch
+            AuraMediaCache.launchBackgroundFullTrackCache(
+                context = appContext,
+                trackId = track.id,
+                quality = audioQuality,
+                candidateUrls = candidateUrls
+            )
         }
     }
 
@@ -1773,27 +1777,29 @@ class AuraPlayerController(
     }
 
     private fun prefetchUpcomingQueueStreams() {
+        upcomingPrefetchJob?.cancel()
         val current = _state.value
         if (current.queue.size <= 1) return
         val upcoming = mutableListOf<Track>()
         peekNextQueueIndex(current)?.let { idx ->
             current.queue.getOrNull(idx)?.let { upcoming.add(it) }
         }
-        for (offset in 2..3) {
-            val idx = current.currentIndex + offset
-            if (idx in current.queue.indices) {
-                current.queue.getOrNull(idx)?.let { upcoming.add(it) }
-            }
+        val next2 = current.queue.getOrNull(current.currentIndex + 2)
+        if (next2 != null && upcoming.none { it.id == next2.id }) {
+            upcoming.add(next2)
         }
         if (upcoming.isNotEmpty()) {
-            scope.launch(Dispatchers.IO) {
-                // Download 100% of next track + pre-cache 256 KB head for the next 3 tracks in Up Next
+            val activeTrackId = current.currentTrack?.id
+            upcomingPrefetchJob = scope.launch(Dispatchers.IO) {
+                // Wait 5.5s so active ExoPlayer playback has a large buffer before warming Up Next
+                delay(5_500L)
+                if (!isActive || _state.value.currentTrack?.id != activeTrackId) return@launch
                 youtubeService.prefetchAudioStreams(
                     tracks = upcoming,
                     quality = audioQuality,
                     appContext = appContext,
-                    audioBytePreCacheCount = 1,
-                    headPreCacheCount = 4
+                    audioBytePreCacheCount = 0,
+                    headPreCacheCount = 2
                 )
             }
         }
@@ -1814,6 +1820,8 @@ class AuraPlayerController(
         cancelActiveCrossfade()
         releasePreloadedDeck()
         relatedQueueJob?.cancel()
+        upcomingPrefetchJob?.cancel()
+        backgroundCacheJob?.cancel()
         loadTrackJob?.cancel()
         fadeJob?.cancel()
         sleepTimerJob?.cancel()
@@ -1837,6 +1845,8 @@ class AuraPlayerController(
         cancelActiveCrossfade()
         releasePreloadedDeck()
         relatedQueueJob?.cancel()
+        upcomingPrefetchJob?.cancel()
+        backgroundCacheJob?.cancel()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         loadTrackJob?.cancel()

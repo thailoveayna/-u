@@ -148,8 +148,11 @@ import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.formatDurationMs
 import com.example.model.isKaraokeBeat
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputType
+import com.example.player.AudioSpectrumBus
 import com.example.player.AudioSpectrumFrame
 import com.example.player.PlayerState
 import com.example.player.VocalRemoverMode
@@ -194,7 +197,6 @@ enum class PlayerTab(val label: String) {
 fun NowPlayingScreen(
     playerState: PlayerState,
     lyricsState: LyricsState,
-    audioSpectrum: AudioSpectrumFrame,
     audioOutputDevice: AudioOutputDevice,
     snowfallEnabled: Boolean,
     isLiked: Boolean,
@@ -580,34 +582,43 @@ fun NowPlayingScreen(
                         label = "now_playing_tab_transition"
                     ) { tab ->
                         when (tab) {
-                            PlayerTab.PLAYER -> AppleMinimalPlayerContent(
-                                track = track,
-                                playerState = playerState,
-                                lyricsState = lyricsState,
-                                audioSpectrum = audioSpectrum,
-                                isLiked = isLiked,
-                                downloadStatus = downloadStatus,
-                                accent = accent,
-                                artworkDragX = artworkDragX,
-                                onSwipeDirectionChange = { artworkSwipeDirection = it },
-                                onTogglePlayPause = onTogglePlayPause,
-                                onSkipNext = onSkipNext,
-                                onSkipPrevious = onSkipPrevious,
-                                onSeekTo = onSeekTo,
-                                onToggleShuffle = onToggleShuffle,
-                                onCycleRepeat = onCycleRepeat,
-                                onToggleLike = onToggleLike,
-                                onDownloadTrack = { onDownloadTrack(track) },
-                                onRemoveOfflineTrack = { onRemoveOfflineTrack(track) },
-                                onOpenAddToPlaylist = onOpenAddToPlaylist,
-                                onOpenAudioOutput = onOpenAudioOutput,
-                                onOpenSleepTimer = onOpenSleepTimer,
-                                onOpenPlaybackSpeed = onOpenPlaybackSpeed,
-                                onOpenLyrics = { activeTab = PlayerTab.LYRICS },
-                                onSheetDragStart = onSheetDragStart,
-                                onSheetDragDelta = onSheetDragDelta,
-                                onSheetDragEnd = onSheetDragEnd
-                            )
+                            PlayerTab.PLAYER -> {
+                                DisposableEffect(Unit) {
+                                    AudioSpectrumBus.isVisualizerObserved = true
+                                    onDispose {
+                                        AudioSpectrumBus.isVisualizerObserved = false
+                                    }
+                                }
+                                val liveSpectrum by AudioSpectrumBus.spectrum.collectAsStateWithLifecycle()
+                                AppleMinimalPlayerContent(
+                                    track = track,
+                                    playerState = playerState,
+                                    lyricsState = lyricsState,
+                                    audioSpectrum = liveSpectrum,
+                                    isLiked = isLiked,
+                                    downloadStatus = downloadStatus,
+                                    accent = accent,
+                                    artworkDragX = artworkDragX,
+                                    onSwipeDirectionChange = { artworkSwipeDirection = it },
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onSkipNext = onSkipNext,
+                                    onSkipPrevious = onSkipPrevious,
+                                    onSeekTo = onSeekTo,
+                                    onToggleShuffle = onToggleShuffle,
+                                    onCycleRepeat = onCycleRepeat,
+                                    onToggleLike = onToggleLike,
+                                    onDownloadTrack = { onDownloadTrack(track) },
+                                    onRemoveOfflineTrack = { onRemoveOfflineTrack(track) },
+                                    onOpenAddToPlaylist = onOpenAddToPlaylist,
+                                    onOpenAudioOutput = onOpenAudioOutput,
+                                    onOpenSleepTimer = onOpenSleepTimer,
+                                    onOpenPlaybackSpeed = onOpenPlaybackSpeed,
+                                    onOpenLyrics = { activeTab = PlayerTab.LYRICS },
+                                    onSheetDragStart = onSheetDragStart,
+                                    onSheetDragDelta = onSheetDragDelta,
+                                    onSheetDragEnd = onSheetDragEnd
+                                )
+                            }
 
                             PlayerTab.UP_NEXT -> QueueTabContent(
                                 queue = playerState.queue,

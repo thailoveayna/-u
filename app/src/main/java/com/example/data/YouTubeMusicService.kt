@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.model.AudioQuality
+import com.example.model.CuratedSoundCloudPlaylist
 import com.example.model.MoodCategory
 import com.example.model.Track
 import com.example.model.TrackSource
@@ -31,6 +32,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
@@ -69,6 +72,8 @@ class YouTubeMusicService(
         private const val FEED_CACHE_TTL_MS = 12L * 60L * 1000L
         private const val SEARCH_CACHE_TTL_MS = 6L * 60L * 1000L
         private const val SOUNDCLOUD_DISCOVERY_BUDGET_MS = 2_400L
+        private const val SOUNDCLOUD_PLAYLIST_CACHE_TTL_MS = 18L * 60L * 1000L
+        private const val SOUNDCLOUD_PLAYLIST_TRACKS_TTL_MS = 30L * 60L * 1000L
 
         val DEFAULT_PIPED_INSTANCES = listOf(
             "https://pipedapi.kavin.rocks",
@@ -85,12 +90,19 @@ class YouTubeMusicService(
 
         private val VIETNAMESE_MUSIC_HINTS = listOf(
             "việt", "vietnam", "viet nam", "vpop", "v-pop", "nhạc", "nhac", "tết", "tet",
-            "remix", "lofi", "vietsub", "karaoke", "bolero", "sơn tùng", "son tung",
+            "vinahouse", "vietsub", "karaoke", "bolero", "sơn tùng", "son tung", "mtp",
             "hieuthuhai", "đen vâu", "den vau", "hoàng thùy linh", "mỹ tâm", "hà anh tuấn",
-            "bùi anh tuấn", "vũ.", "tlinh", "wren evans", "low g", "mck", "grey d",
-            "hoàng dũng", "phan mạnh quỳnh", "đức phúc", "erik", "hòa minzy", "mono",
-            "trúc nhân", "soobin", "bích phương", "min", "amee", "karik", "justatee",
-            "b ray", "binz", "andree", "rhyder", "quang hùng", "tăng duy tân", "jack"
+            "bùi anh tuấn", "bùi công nam", "vũ.", "tlinh", "wren evans", "low g", "mck",
+            "grey d", "hoàng dũng", "phan mạnh quỳnh", "đức phúc", "erik", "hòa minzy", "mono",
+            "trúc nhân", "soobin", "bích phương", "amee", "karik", "justatee", "b ray", "binz",
+            "andree", "rhyder", "quang hùng", "quang hung", "tăng duy tân", "tang duy tan",
+            "phương mỹ chi", "phuong my chi", "dương domic", "duong domic", "anh trai say hi",
+            "anh trai vượt ngàn chông gai", "obito", "wxrdie", "24k.right", "buitruonglinh",
+            "chillies", "ngọt", "cá hồi hoang", "vũ cát tường", "noo phước thịnh", "khắc việt",
+            "trung quân", "văn mai hương", "quân a.p", "quan a.p", "masew", "touliver",
+            "rhymastic", "spacespeakers", "hứa kim tuyền", "lyly", "marzuz", "pháo", "datkaa",
+            "trịnh đình quang", "kay trần", "lê bảo bình", "chi dân", "hương tràm", "bảo anh",
+            "jack", "j97", "k-icm", "rap việt", "rap viet", "indie việt", "lofi việt", "ballad việt"
         )
     }
 
@@ -161,7 +173,9 @@ class YouTubeMusicService(
     private val searchCache = ConcurrentHashMap<String, CachedDiscovery>()
     private val suggestionCache = ConcurrentHashMap<String, Pair<List<String>, Long>>()
     private val relatedTracksCache = ConcurrentHashMap<String, Pair<List<Track>, Long>>()
-    private val prefetchSemaphore = Semaphore(6)
+    private val scPlaylistsCache = ConcurrentHashMap<String, Pair<List<CuratedSoundCloudPlaylist>, Long>>()
+    private val scPlaylistTracksCache = ConcurrentHashMap<String, Pair<List<Track>, Long>>()
+    private val prefetchSemaphore = Semaphore(2)
 
     /**
      * Warms up the HTTP/2 TLS connection pool to YouTube InnerTube on app startup so the very
@@ -217,6 +231,26 @@ class YouTubeMusicService(
             entry.result
         } else {
             seasonalTrendCache.remove(key)
+            null
+        }
+    }
+
+    fun getCachedSoundCloudPlaylists(region: MusicRegion = activeRegion): List<CuratedSoundCloudPlaylist>? {
+        val entry = scPlaylistsCache[region.code] ?: return null
+        return if (System.currentTimeMillis() - entry.second <= SOUNDCLOUD_PLAYLIST_CACHE_TTL_MS) {
+            entry.first
+        } else {
+            scPlaylistsCache.remove(region.code)
+            null
+        }
+    }
+
+    fun getCachedSoundCloudPlaylistTracks(playlistUrl: String): List<Track>? {
+        val entry = scPlaylistTracksCache[playlistUrl] ?: return null
+        return if (System.currentTimeMillis() - entry.second <= SOUNDCLOUD_PLAYLIST_TRACKS_TTL_MS) {
+            entry.first
+        } else {
+            scPlaylistTracksCache.remove(playlistUrl)
             null
         }
     }
@@ -290,12 +324,14 @@ class YouTubeMusicService(
                     (it.sourceType == TrackSource.SOUNDCLOUD && it.streamUrl.startsWith("http"))
             }
             .distinctBy { it.id }
-            .take(10)
+            .take(6)
 
         coroutineScope {
             targets.forEachIndexed { index, track ->
                 launch {
+                    AuraMediaCache.yieldForPrimaryPlaybackIfNeeded()
                     prefetchSemaphore.withPermit {
+                        AuraMediaCache.yieldForPrimaryPlaybackIfNeeded()
                         runCatching {
                             // If already 100% cached on disk, skip network completely
                             if (appContext != null &&
@@ -492,7 +528,8 @@ class YouTubeMusicService(
         val ranked = SeasonalTrendEngine.rankHotTrendTracks(
             rawTracks = combinedRaw,
             eventBadge = event.tabLabel,
-            maxTotal = 16
+            maxTotal = 16,
+            regionBoost = { regionTrackBoost(it, region) }
         )
         if (ranked.isNotEmpty()) {
             val result = DiscoveryResult(
@@ -614,6 +651,26 @@ class YouTubeMusicService(
         }
     }
 
+    /**
+     * Strong numerical regional boost for Home/Trending ranking so when region == VN,
+     * genuine Vietnamese songs reliably lead Quick Picks, Trending, and Top Streams instead of
+     * being overshadowed by multi-billion-view global English tracks.
+     */
+    private fun regionTrackBoost(track: Track, region: MusicRegion): Double {
+        if (region.code == "GLOBAL" || region.code == "US" || region.code == "GB") return 0.0
+        val affinity = regionAffinityScore("${track.title} ${track.artist} ${track.vibeBadge}", region)
+        if (affinity <= 0) return 0.0
+        return if (region.code == "VN") {
+            when {
+                affinity >= 5 -> 130.0
+                affinity >= 3 -> 100.0
+                else -> 78.0
+            }
+        } else {
+            affinity * 28.0
+        }
+    }
+
     suspend fun fetchHomeFeed(
         mood: MoodCategory,
         region: MusicRegion = activeRegion,
@@ -642,7 +699,17 @@ class YouTubeMusicService(
         )
         val regionTag = region.moodRegionTag.trim()
         val moodQuery = if (karaokeMode) mood.karaokeSearchQuery else mood.searchQuery
-        val scQuery = if (mood == MoodCategory.ALL) {
+        val scQuery = if (region.code == "VN") {
+            when (mood) {
+                MoodCategory.ALL -> "nhac viet vpop remix lofi hot"
+                MoodCategory.CHILL -> "nhac viet lofi chill acoustic"
+                MoodCategory.FOCUS -> "nhac viet piano lofi khong loi"
+                MoodCategory.WORKOUT -> "nhac viet remix vinahouse tap gym"
+                MoodCategory.LATE_NIGHT -> "nhac viet dem khuya lofi ballad"
+                MoodCategory.ENERGIZE -> "nhac tre viet nam remix soi dong"
+                MoodCategory.INDIE -> "indie viet nam acoustic chill"
+            }
+        } else if (mood == MoodCategory.ALL) {
             region.scTrendingQuery
         } else if (regionTag.isNotEmpty()) {
             "$moodQuery $regionTag"
@@ -698,7 +765,8 @@ class YouTubeMusicService(
                 val quickPartial = SeasonalTrendEngine.mixDiverseTracks(
                     buckets = listOf(firstBucket.first to firstBucket.second),
                     maxPerArtist = 1,
-                    maxTotal = 14
+                    maxTotal = 14,
+                    regionBoost = { regionTrackBoost(it, region) }
                 ).map { it.copy(moodTag = mood) }
                 if (quickPartial.isNotEmpty()) {
                     onPartialResult?.invoke(
@@ -720,21 +788,39 @@ class YouTubeMusicService(
             val sc = soundCloudDeferred.await()
 
             val labeledBuckets = buildList<Pair<String, List<Track>>> {
-                if (chartTracks.isNotEmpty()) {
-                    add("Charts" to chartTracks)
-                }
-                allBucketResults.forEach { (label, list, _) ->
-                    if (list.isNotEmpty()) add(label to list)
-                }
-                if (sc.isNotEmpty()) {
-                    add("SoundCloud" to sc)
+                if (region.code == "VN") {
+                    // For VN region, lead with our 4 curated Vietnamese buckets first, then VN-prioritized Charts & SoundCloud
+                    allBucketResults.forEach { (label, list, _) ->
+                        if (list.isNotEmpty()) add(label to list)
+                    }
+                    if (chartTracks.isNotEmpty()) {
+                        val vnFirstCharts = chartTracks.filter {
+                            regionAffinityScore("${it.title} ${it.artist}", region) > 0
+                        }
+                        val chartPool = if (vnFirstCharts.size >= 6) vnFirstCharts else chartTracks
+                        add("Top VN" to chartPool)
+                    }
+                    if (sc.isNotEmpty()) {
+                        add("SoundCloud VN" to sc)
+                    }
+                } else {
+                    if (chartTracks.isNotEmpty()) {
+                        add("Charts" to chartTracks)
+                    }
+                    allBucketResults.forEach { (label, list, _) ->
+                        if (list.isNotEmpty()) add(label to list)
+                    }
+                    if (sc.isNotEmpty()) {
+                        add("SoundCloud" to sc)
+                    }
                 }
             }
 
             val mixed = SeasonalTrendEngine.mixDiverseTracks(
                 buckets = labeledBuckets,
                 maxPerArtist = 1,
-                maxTotal = 28
+                maxTotal = 28,
+                regionBoost = { regionTrackBoost(it, region) }
             )
             val ytSource = allBucketResults.firstNotNullOfOrNull { it.third }
             val label = when {
@@ -1233,7 +1319,7 @@ class YouTubeMusicService(
         videoId: String,
         quality: AudioQuality
     ): StreamExtractionResult? {
-        return raceFirstNonNull(timeoutMs = 2_400L, tasks = innerTubeProfiles.map { profile ->
+        return raceFirstNonNull(timeoutMs = 3_600L, tasks = innerTubeProfiles.map { profile ->
             suspend {
                 val urls = extractAllWithInnerTube(videoId, profile, quality)
                 if (urls.isNotEmpty()) {
@@ -2311,6 +2397,213 @@ class YouTubeMusicService(
         return emptyList()
     }
 
+    /**
+     * Fetches real, popular pre-made playlists with many listeners live from SoundCloud
+     * using NewPipeExtractor's SoundCloud playlist search, tailored to the user's active region.
+     */
+    suspend fun fetchPopularSoundCloudPlaylists(
+        region: MusicRegion = activeRegion,
+        forceRefresh: Boolean = false
+    ): List<CuratedSoundCloudPlaylist> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) {
+            getCachedSoundCloudPlaylists(region)?.let { cached ->
+                if (cached.isNotEmpty()) return@withContext cached
+            }
+        }
+
+        val queryPairs: List<Pair<String, String>> = when (region.code.uppercase()) {
+            "VN" -> listOf(
+                "V-Pop Hot" to "vpop nhac viet hot hits",
+                "Remix Việt" to "nhac viet remix vinahouse non stop",
+                "Lo-Fi Việt" to "nhac viet lofi chill buon",
+                "Rap & Indie" to "rap viet indie vietnam chill"
+            )
+            "KR" -> listOf(
+                "K-Pop Hits" to "kpop top hits korea",
+                "K-R&B Chill" to "krnb korean chill lofi",
+                "K-HipHop" to "khiphop korean rap",
+                "Remix KR" to "korean pop remix trending"
+            )
+            "JP" -> listOf(
+                "J-Pop Hits" to "jpop japan top hits",
+                "City Pop" to "japanese city pop night",
+                "Anime Lo-Fi" to "anime lofi japan chill",
+                "J-Indie" to "japanese indie rock chill"
+            )
+            else -> listOf(
+                "Top Hits" to "${region.scTrendingQuery} top hits",
+                "Lo-Fi & Chill" to "lofi chill beats study",
+                "EDM & Club" to "electronic house dance remix",
+                "Hip-Hop & R&B" to "hip hop rnb top hits"
+            )
+        }
+
+        val bucketLists = coroutineScope {
+            queryPairs.map { (vibeTag, query) ->
+                async {
+                    withTimeoutOrNull(5_500L) {
+                        runCatching { searchSoundCloudPlaylistsWithNewPipe(query, vibeTag) }
+                            .onFailure { Log.w(TAG, "SoundCloud playlist search failed ($query): ${it.message}") }
+                            .getOrDefault(emptyList())
+                    } ?: emptyList()
+                }
+            }.awaitAll()
+        }
+
+        // Rank within each vibe bucket by regional match + healthy track count + artwork availability
+        val rankedBuckets = bucketLists.map { list ->
+            list.sortedByDescending { pl ->
+                val regionBonus = regionAffinityScore("${pl.title} ${pl.curator} ${pl.vibeTag}", region) * 35
+                val sizeBonus = when {
+                    pl.trackCount in 12..120 -> 55
+                    pl.trackCount in 6..250 -> 35
+                    pl.trackCount > 250 -> 20
+                    else -> 10
+                }
+                val coverBonus = if (pl.thumbnailUrl.isNotBlank()) 15 else 0
+                regionBonus + sizeBonus + coverBonus
+            }
+        }
+
+        // Round-robin interleave across the 4 vibe buckets for an editorial, non-repetitive carousel
+        val merged = ArrayList<CuratedSoundCloudPlaylist>(14)
+        val seenUrls = HashSet<String>()
+        val seenTitles = HashSet<String>()
+        val queues = rankedBuckets.map { ArrayDeque(it) }
+        var progressed = true
+        while (progressed && merged.size < 14) {
+            progressed = false
+            for (q in queues) {
+                if (merged.size >= 14) break
+                while (q.isNotEmpty()) {
+                    val candidate = q.removeFirst()
+                    val urlKey = candidate.playlistUrl.trim().lowercase()
+                    val titleKey = candidate.title.trim().lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "").take(24)
+                    if (!seenUrls.add(urlKey)) continue
+                    if (titleKey.length >= 4 && !seenTitles.add(titleKey)) continue
+                    merged.add(candidate)
+                    progressed = true
+                    break
+                }
+            }
+        }
+
+        if (merged.isNotEmpty()) {
+            scPlaylistsCache[region.code] = merged to System.currentTimeMillis()
+        }
+        merged
+    }
+
+    private fun searchSoundCloudPlaylistsWithNewPipe(
+        query: String,
+        vibeTag: String
+    ): List<CuratedSoundCloudPlaylist> {
+        NewPipeDownloaderImpl.ensureInitialized()
+        val scService = ServiceList.SoundCloud
+        val filterSets = listOf(listOf("playlists"), emptyList())
+
+        for (filters in filterSets) {
+            try {
+                val queryHandler = scService.searchQHFactory.fromQuery(query, filters, "")
+                val searchInfo = SearchInfo.getInfo(scService, queryHandler)
+                val items = searchInfo.relatedItems
+                    .filterIsInstance<PlaylistInfoItem>()
+                    .mapNotNull { item ->
+                        val url = item.url?.trim().orEmpty()
+                        val title = item.name?.trim().orEmpty()
+                        if (url.isBlank() || title.isBlank()) return@mapNotNull null
+                        val count = item.streamCount.toInt()
+                        if (count in 0..3) return@mapNotNull null // Skip empty or tiny 1-3 track playlists
+                        val curator = (item.uploaderName ?: "SoundCloud").trim().ifBlank { "SoundCloud" }
+                        val rawThumb = item.thumbnails.maxByOrNull { it.width }?.url.orEmpty()
+                        val thumb = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                            rawUrl = rawThumb,
+                            preferHeroResolution = true
+                        )
+                        val stableId = "sc_pl_${url.hashCode().toUInt()}"
+                        CuratedSoundCloudPlaylist(
+                            id = stableId,
+                            title = title,
+                            curator = curator,
+                            playlistUrl = url,
+                            thumbnailUrl = thumb,
+                            trackCount = count.coerceAtLeast(0),
+                            vibeTag = vibeTag
+                        )
+                    }
+                    .distinctBy { it.playlistUrl }
+                    .take(10)
+
+                if (items.isNotEmpty()) return items
+            } catch (e: Exception) {
+                Log.w(TAG, "SoundCloud playlist search filter=$filters failed: ${e.message}")
+            }
+        }
+        return emptyList()
+    }
+
+    /**
+     * Fetches the live playable tracks inside a SoundCloud playlist URL via NewPipeExtractor.
+     */
+    suspend fun fetchSoundCloudPlaylistTracks(
+        playlistUrl: String,
+        forceRefresh: Boolean = false
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val cleanUrl = playlistUrl.trim()
+        if (cleanUrl.isBlank()) return@withContext emptyList()
+        if (!forceRefresh) {
+            getCachedSoundCloudPlaylistTracks(cleanUrl)?.let { cached ->
+                if (cached.isNotEmpty()) return@withContext cached
+            }
+        }
+
+        val tracks = runCatching {
+            NewPipeDownloaderImpl.ensureInitialized()
+            val scService = ServiceList.SoundCloud
+            val info = PlaylistInfo.getInfo(scService, cleanUrl)
+            val rawItems = ArrayList<StreamInfoItem>()
+            rawItems.addAll(info.relatedItems.filterIsInstance<StreamInfoItem>())
+            if (rawItems.size < 25 && info.hasNextPage() && info.nextPage != null) {
+                runCatching {
+                    val more = PlaylistInfo.getMoreItems(scService, cleanUrl, info.nextPage)
+                    rawItems.addAll(more.items.filterIsInstance<StreamInfoItem>())
+                }
+            }
+            rawItems.mapNotNull { item ->
+                val trackUrl = item.url?.trim().orEmpty()
+                val title = item.name?.trim().orEmpty()
+                if (trackUrl.isBlank() || title.isBlank()) return@mapNotNull null
+                val artist = (item.uploaderName ?: "SoundCloud Artist").trim().ifBlank { "SoundCloud Artist" }
+                val rawThumb = item.thumbnails.maxByOrNull { it.width }?.url.orEmpty()
+                val thumb = com.example.ui.components.ArtworkUrlResolver.upgradeThumbnailUrl(
+                    rawUrl = rawThumb,
+                    preferHeroResolution = true
+                )
+                val duration = item.duration.toInt().coerceAtLeast(0)
+                Track(
+                    id = "sc_${trackUrl.hashCode().toUInt()}",
+                    title = title,
+                    artist = artist,
+                    thumbnailUrl = thumb,
+                    durationSec = duration,
+                    sourceType = TrackSource.SOUNDCLOUD,
+                    streamUrl = trackUrl,
+                    streamCount = item.viewCount.coerceAtLeast(0L),
+                    vibeBadge = "SoundCloud"
+                )
+            }
+                .distinctBy { it.id }
+                .take(45)
+        }.onFailure {
+            Log.w(TAG, "Failed to load SoundCloud playlist tracks ($cleanUrl): ${it.message}")
+        }.getOrDefault(emptyList())
+
+        if (tracks.isNotEmpty()) {
+            scPlaylistTracksCache[cleanUrl] = tracks to System.currentTimeMillis()
+        }
+        tracks
+    }
+
     private fun extractWithNewPipe(videoId: String, quality: AudioQuality): List<String> {
         NewPipeDownloaderImpl.ensureInitialized()
         val watchUrl = "https://www.youtube.com/watch?v=$videoId"
@@ -2561,6 +2854,7 @@ class YouTubeMusicService(
             if (rawUrl.isBlank()) continue
             val url = if (rawUrl.startsWith("/")) "${baseUrl.trimEnd('/')}$rawUrl" else rawUrl
             if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+            if (url.contains(".m3u8", ignoreCase = true)) continue
 
             val mime = obj.optString(mimeKey, "").lowercase()
             val format = obj.optString(formatKey, "").lowercase()
@@ -2592,9 +2886,11 @@ class YouTubeMusicService(
         val opusPool = candidates.filter { it.isOpus }
         val otherPool = candidates.filter { !it.isM4aMp4 && !it.isOpus }
 
+        // Prefer hardware-decoded M4A (AAC-LC) first for instant container start & lowest CPU overhead,
+        // with Opus & other formats as instant fallbacks.
         return listOfNotNull(
-            pickFromPool(opusPool),
             pickFromPool(m4aPool),
+            pickFromPool(opusPool),
             pickFromPool(otherPool)
         ).distinct()
     }

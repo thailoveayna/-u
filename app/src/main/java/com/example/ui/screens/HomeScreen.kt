@@ -60,6 +60,7 @@ import com.example.R
 import com.example.data.MusicRegion
 import com.example.data.SeasonalEventInfo
 import com.example.model.AppExperienceMode
+import com.example.model.CuratedSoundCloudPlaylist
 import com.example.model.DownloadStatus
 import com.example.model.ListeningHistoryEntry
 import com.example.model.LocalAppLanguage
@@ -74,6 +75,7 @@ import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.KaraokeBeatBadge
 import com.example.ui.components.KtvNeonMagenta
 import com.example.ui.components.KtvStageCyan
+import com.example.ui.components.PopularSoundCloudPlaylistsSection
 import com.example.ui.components.SeasonalHotTrendSection
 import com.example.ui.components.TopLeftModeSwitcherPill
 import com.example.ui.components.TrackArtwork
@@ -339,6 +341,8 @@ fun HomeScreen(
     onAddToQueue: (Track) -> Unit,
     onPrioritizeKtvSong: (Track) -> Unit = {},
     onAddToPlaylist: (Track) -> Unit,
+    onOpenSoundCloudPlaylist: (CuratedSoundCloudPlaylist) -> Unit = {},
+    onQuickPlaySoundCloudPlaylist: (CuratedSoundCloudPlaylist) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -532,6 +536,19 @@ fun HomeScreen(
             }
         }
 
+        // Popular Pre-Made Playlists from SoundCloud (high listener counts, region-curated)
+        if (homeState.isLoadingSoundCloudPlaylists || homeState.soundCloudPlaylists.isNotEmpty()) {
+            item(key = "soundcloud_playlists_section") {
+                PopularSoundCloudPlaylistsSection(
+                    playlists = homeState.soundCloudPlaylists,
+                    isLoading = homeState.isLoadingSoundCloudPlaylists,
+                    activeRegion = activeRegion,
+                    onOpenPlaylist = onOpenSoundCloudPlaylist,
+                    onQuickPlayPlaylist = onQuickPlaySoundCloudPlaylist
+                )
+            }
+        }
+
         // Featured Horizontal SimpMusic-style Crisp Album Cards
         item {
             Column {
@@ -540,6 +557,8 @@ fun HomeScreen(
                         stringResource(R.string.karaoke_home_trending_title)
                     } else if (activeRegion.code == "GLOBAL") {
                         stringResource(R.string.trending_now)
+                    } else if (activeRegion.code == "VN") {
+                        "Thịnh hành tại Việt Nam ${activeRegion.flag}"
                     } else {
                         "Trending in ${activeRegion.name} ${activeRegion.flag}"
                     },

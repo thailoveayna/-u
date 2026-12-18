@@ -179,6 +179,10 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
         var a1 = 0.0
         var a2 = 0.0
 
+        private var z1L = 0.0
+        private var z2L = 0.0
+        private var z1R = 0.0
+        private var z2R = 0.0
         private var z1 = DoubleArray(8)
         private var z2 = DoubleArray(8)
 
@@ -190,6 +194,10 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
         }
 
         fun resetState() {
+            z1L = 0.0
+            z2L = 0.0
+            z1R = 0.0
+            z2R = 0.0
             z1.fill(0.0)
             z2.fill(0.0)
         }
@@ -317,6 +325,20 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
         }
 
+        fun processL(input: Double): Double {
+            val out = b0 * input + z1L
+            z1L = b1 * input - a1 * out + z2L
+            z2L = b2 * input - a2 * out
+            return out
+        }
+
+        fun processR(input: Double): Double {
+            val out = b0 * input + z1R
+            z1R = b1 * input - a1 * out + z2R
+            z2R = b2 * input - a2 * out
+            return out
+        }
+
         fun process(input: Double, channel: Int): Double {
             val out = b0 * input + z1[channel]
             z1[channel] = b1 * input - a1 * out + z2[channel]
@@ -350,6 +372,8 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
     private var smoothedVocalStrength = 0.0
     private var envEnergyL = 1e-6
     private var envEnergyR = 1e-6
+    private var cachedInvSqrtRatio = 1.0
+    private var cachedSqrtRatio = 1.0
     private var smoothDot = 0.0
     private var smoothBandEnergy = 1e-6
 
@@ -457,11 +481,16 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
         if (useStereoPipeline) {
             val isUltraCut = vocalMode == VocalRemoverMode.ULTRA_CUT
             val isGuideVocal = vocalMode == VocalRemoverMode.GUIDE_VOCAL
+            val eqEnabled = eqSettings.enabled
+            val hasBassBoost = eqEnabled && eqSettings.bassBoost > 0.01f
+            val hasVirtualizer = eqEnabled && eqSettings.virtualizer > 0.01f
+            var invSqrtRatio = cachedInvSqrtRatio
+            var sqrtRatio = cachedSqrtRatio
 
             for (frame in 0 until totalFrames) {
-                val offset = basePos + frame * 4
-                var left = inputBuffer.getShort(offset).toDouble() / 32768.0
-                var right = inputBuffer.getShort(offset + 2).toDouble() / 32768.0
+                val offset = basePos + (frame shl 2)
+                var left = inputBuffer.getShort(offset).toDouble() * (1.0 / 32768.0)
+                var right = inputBuffer.getShort(offset + 2).toDouble() * (1.0 / 32768.0)
 
                 // 1) Phase-Coherent LR4 3-Band Adaptive Karaoke Vocal Separator
                 if (vocalRemoverActive) {
@@ -469,29 +498,29 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
                     val s = smoothedVocalStrength
                     if (s > 0.001) {
                         // Band 1 (<135 Hz): 4th-order LR4 Low-Pass (punchy kick & bass anchor)
-                        val lowL = lr4LowPass135Stage2.process(lr4LowPass135Stage1.process(left, 0), 0)
-                        val lowR = lr4LowPass135Stage2.process(lr4LowPass135Stage1.process(right, 1), 1)
+                        val lowL = lr4LowPass135Stage2.processL(lr4LowPass135Stage1.processL(left))
+                        val lowR = lr4LowPass135Stage2.processR(lr4LowPass135Stage1.processR(right))
 
                         // Above 135 Hz: 4th-order LR4 High-Pass
-                        val hiMidL = lr4HighPass135Stage2.process(lr4HighPass135Stage1.process(left, 0), 0)
-                        val hiMidR = lr4HighPass135Stage2.process(lr4HighPass135Stage1.process(right, 1), 1)
+                        val hiMidL = lr4HighPass135Stage2.processL(lr4HighPass135Stage1.processL(left))
+                        val hiMidR = lr4HighPass135Stage2.processR(lr4HighPass135Stage1.processR(right))
 
                         // Band 2 (135 Hz – 7.8 kHz): Lead vocal core + backing instruments
-                        val vocL = lr4LowPass7800Stage2.process(lr4LowPass7800Stage1.process(hiMidL, 0), 0)
-                        val vocR = lr4LowPass7800Stage2.process(lr4LowPass7800Stage1.process(hiMidR, 1), 1)
+                        val vocL = lr4LowPass7800Stage2.processL(lr4LowPass7800Stage1.processL(hiMidL))
+                        val vocR = lr4LowPass7800Stage2.processR(lr4LowPass7800Stage1.processR(hiMidR))
 
                         // Band 3 (>7.8 kHz): Cymbal shimmer & vocal sibilance
-                        val airL = lr4HighPass7800Stage2.process(lr4HighPass7800Stage1.process(hiMidL, 0), 0)
-                        val airR = lr4HighPass7800Stage2.process(lr4HighPass7800Stage1.process(hiMidR, 1), 1)
+                        val airL = lr4HighPass7800Stage2.processL(lr4HighPass7800Stage1.processL(hiMidL))
+                        val airR = lr4HighPass7800Stage2.processR(lr4HighPass7800Stage1.processR(hiMidR))
 
-                        // Adaptive L/R gain alignment (compensates for off-center vocal mastering up to ±2.2 dB)
-                        val eL = vocL * vocL
-                        val eR = vocR * vocR
-                        envEnergyL += (eL - envEnergyL) * 0.00045
-                        envEnergyR += (eR - envEnergyR) * 0.00045
-                        val ratio = sqrt((envEnergyL + 1e-8) / (envEnergyR + 1e-8)).coerceIn(0.76, 1.32)
-                        val invSqrtRatio = 1.0 / sqrt(ratio)
-                        val sqrtRatio = sqrt(ratio)
+                        // Adaptive L/R gain alignment updated at 32-frame block rate (~0.67ms) — 32x fewer sqrt() calls!
+                        envEnergyL += (vocL * vocL - envEnergyL) * 0.00045
+                        envEnergyR += (vocR * vocR - envEnergyR) * 0.00045
+                        if ((frame and 31) == 0) {
+                            val ratio = sqrt((envEnergyL + 1e-8) / (envEnergyR + 1e-8)).coerceIn(0.76, 1.32)
+                            sqrtRatio = sqrt(ratio)
+                            invSqrtRatio = 1.0 / sqrtRatio
+                        }
                         val balL = vocL * invSqrtRatio
                         val balR = vocR * sqrtRatio
 
@@ -518,9 +547,8 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
 
                         // Formant Reverb Ducker on residual Side channel when lead vocal is singing
                         if (isUltraCut || (coherence > 0.35 && s > 0.72)) {
-                            val duckedSide = sideFormantDuckerHigh.process(
-                                sideFormantDuckerLow.process(vSide, 0),
-                                0
+                            val duckedSide = sideFormantDuckerHigh.processL(
+                                sideFormantDuckerLow.processL(vSide)
                             )
                             val reverbDuckBlend = if (isUltraCut) {
                                 (coherence * s * 0.88).coerceIn(0.0, 0.88)
@@ -559,20 +587,27 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
                 }
 
                 // 2) Optional 5-Band Studio Equalizer & Virtualizer
-                if (eqSettings.enabled) {
+                if (eqEnabled) {
                     left *= preampLinear
                     right *= preampLinear
 
-                    for (b in 0 until 5) {
-                        left = bandFilters[b].process(left, 0)
-                        right = bandFilters[b].process(right, 1)
-                    }
-                    if (eqSettings.bassBoost > 0.01f) {
-                        left = subBassFilter.process(left, 0)
-                        right = subBassFilter.process(right, 1)
+                    left = bandFilters[0].processL(left)
+                    right = bandFilters[0].processR(right)
+                    left = bandFilters[1].processL(left)
+                    right = bandFilters[1].processR(right)
+                    left = bandFilters[2].processL(left)
+                    right = bandFilters[2].processR(right)
+                    left = bandFilters[3].processL(left)
+                    right = bandFilters[3].processR(right)
+                    left = bandFilters[4].processL(left)
+                    right = bandFilters[4].processR(right)
+
+                    if (hasBassBoost) {
+                        left = subBassFilter.processL(left)
+                        right = subBassFilter.processR(right)
                     }
 
-                    if (eqSettings.virtualizer > 0.01f) {
+                    if (hasVirtualizer) {
                         val mid = 0.5 * (left + right)
                         val side = 0.5 * (left - right) * stereoWidth
                         left = mid + side
@@ -583,11 +618,13 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
                 outputBuffer.putShort(softLimitToShort(left))
                 outputBuffer.putShort(softLimitToShort(right))
             }
+            cachedInvSqrtRatio = invSqrtRatio
+            cachedSqrtRatio = sqrtRatio
         } else {
             val totalSamples = remaining / 2
             var ch = 0
             for (i in 0 until totalSamples) {
-                var sample = inputBuffer.getShort(basePos + i * 2).toDouble() / 32768.0
+                var sample = inputBuffer.getShort(basePos + i * 2).toDouble() * (1.0 / 32768.0)
                 if (eqSettings.enabled) {
                     sample *= preampLinear
                     for (b in 0 until 5) {
@@ -607,8 +644,11 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun softLimitToShort(sample: Double): Short {
-        val limited = if (kotlin.math.abs(sample) > 0.92) {
-            tanh(sample * 0.98)
+        val absS = if (sample >= 0.0) sample else -sample
+        val limited = if (absS > 0.90) {
+            val excess = absS - 0.90
+            val compressed = 0.90 + (0.095 * excess) / (0.095 + excess)
+            if (sample >= 0.0) compressed else -compressed
         } else {
             sample
         }
@@ -630,6 +670,8 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
         sideFormantDuckerHigh.resetState()
         envEnergyL = 1e-6
         envEnergyR = 1e-6
+        cachedInvSqrtRatio = 1.0
+        cachedSqrtRatio = 1.0
         smoothDot = 0.0
         smoothBandEnergy = 1e-6
     }

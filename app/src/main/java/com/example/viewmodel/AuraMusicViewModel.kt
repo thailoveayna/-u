@@ -27,6 +27,7 @@ import com.example.data.YouTubeMusicService
 import com.example.model.AppExperienceMode
 import com.example.model.AppLanguage
 import com.example.model.AudioQuality
+import com.example.model.CuratedSoundCloudPlaylist
 import com.example.model.DownloadStatus
 import com.example.model.KaraokeSearchSource
 import com.example.model.LyricsState
@@ -86,6 +87,11 @@ data class HomeFeedState(
     val selectedSeasonalEvent: SeasonalEventInfo? = null,
     val hotTrendTracks: List<Track> = emptyList(),
     val isLoadingHotTrend: Boolean = false,
+    val soundCloudPlaylists: List<CuratedSoundCloudPlaylist> = emptyList(),
+    val isLoadingSoundCloudPlaylists: Boolean = false,
+    val selectedSoundCloudPlaylist: CuratedSoundCloudPlaylist? = null,
+    val selectedSoundCloudTracks: List<Track> = emptyList(),
+    val isLoadingSelectedSoundCloudTracks: Boolean = false,
     val isLoading: Boolean = false,
     val activeInstance: String? = null,
     val isFallbackMode: Boolean = false
@@ -397,6 +403,7 @@ class AuraMusicViewModel(
                 youtubeService.activeRegion = result.region
                 showToast(result.message)
                 syncSeasonalEventsForRegion(result.region, forceRefresh = false)
+                loadSoundCloudPlaylists(result.region, forceRefresh = false)
                 loadHomeFeed(_homeState.value.selectedMood, result.region)
             } finally {
                 _isDetectingRegion.value = false
@@ -412,6 +419,7 @@ class AuraMusicViewModel(
         youtubeService.activeRegion = region
         showToast("Recommendations set to ${region.flag} ${region.name}")
         syncSeasonalEventsForRegion(region, forceRefresh = false)
+        loadSoundCloudPlaylists(region, forceRefresh = false)
         loadHomeFeed(_homeState.value.selectedMood, region)
     }
 
@@ -468,6 +476,8 @@ class AuraMusicViewModel(
 
     private var homeJob: Job? = null
     private var hotTrendJob: Job? = null
+    private var scPlaylistsJob: Job? = null
+    private var scPlaylistDetailJob: Job? = null
     private var historyPicksJob: Job? = null
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
@@ -524,6 +534,7 @@ class AuraMusicViewModel(
 
         // Initialize calendar-aware Seasonal Hot Trends (Christmas / Tết / Top Streams)
         syncSeasonalEventsForRegion(_activeRegion.value, forceRefresh = false)
+        loadSoundCloudPlaylists(_activeRegion.value, forceRefresh = false)
 
         if (RegionDetector.hasLocationPermission(appContext) && appPreferences.selectedRegionCode.value.isBlank()) {
             detectRegionViaLocation()
@@ -771,8 +782,156 @@ class AuraMusicViewModel(
         _homeState.value.selectedSeasonalEvent?.let { activeEvent ->
             loadHotTrends(activeEvent, _activeRegion.value, forceRefresh = true)
         }
+        loadSoundCloudPlaylists(_activeRegion.value, forceRefresh = true)
         if (_listeningHistory.value.isNotEmpty()) {
             refreshHistorySeededQuickPicks(force = true)
+        }
+    }
+
+    // --- Curated Popular SoundCloud Playlists ---
+
+    private fun loadSoundCloudPlaylists(
+        region: MusicRegion = _activeRegion.value,
+        forceRefresh: Boolean = false
+    ) {
+        scPlaylistsJob?.cancel()
+        if (!forceRefresh) {
+            val cached = youtubeService.getCachedSoundCloudPlaylists(region)
+            if (!cached.isNullOrEmpty()) {
+                _homeState.update {
+                    it.copy(
+                        soundCloudPlaylists = cached,
+                        isLoadingSoundCloudPlaylists = false
+                    )
+                }
+                return
+            }
+        }
+        _homeState.update { it.copy(isLoadingSoundCloudPlaylists = true) }
+        scPlaylistsJob = viewModelScope.launch {
+            val playlists = youtubeService.fetchPopularSoundCloudPlaylists(
+                region = region,
+                forceRefresh = forceRefresh
+            )
+            _homeState.update { state ->
+                state.copy(
+                    soundCloudPlaylists = if (playlists.isNotEmpty()) playlists else state.soundCloudPlaylists,
+                    isLoadingSoundCloudPlaylists = false
+                )
+            }
+        }
+    }
+
+    fun openSoundCloudPlaylist(playlist: CuratedSoundCloudPlaylist) {
+        scPlaylistDetailJob?.cancel()
+        val cachedTracks = youtubeService.getCachedSoundCloudPlaylistTracks(playlist.playlistUrl)
+        if (!cachedTracks.isNullOrEmpty()) {
+            _homeState.update {
+                it.copy(
+                    selectedSoundCloudPlaylist = playlist,
+                    selectedSoundCloudTracks = cachedTracks,
+                    isLoadingSelectedSoundCloudTracks = false
+                )
+            }
+            return
+        }
+        _homeState.update {
+            it.copy(
+                selectedSoundCloudPlaylist = playlist,
+                selectedSoundCloudTracks = emptyList(),
+                isLoadingSelectedSoundCloudTracks = true
+            )
+        }
+        scPlaylistDetailJob = viewModelScope.launch {
+            val tracks = youtubeService.fetchSoundCloudPlaylistTracks(playlist.playlistUrl)
+            _homeState.update { state ->
+                if (state.selectedSoundCloudPlaylist?.id == playlist.id) {
+                    state.copy(
+                        selectedSoundCloudTracks = tracks,
+                        isLoadingSelectedSoundCloudTracks = false
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    fun closeSoundCloudPlaylist() {
+        scPlaylistDetailJob?.cancel()
+        _homeState.update {
+            it.copy(
+                selectedSoundCloudPlaylist = null,
+                selectedSoundCloudTracks = emptyList(),
+                isLoadingSelectedSoundCloudTracks = false
+            )
+        }
+    }
+
+    fun playSoundCloudPlaylistNow(playlist: CuratedSoundCloudPlaylist) {
+        val currentState = _homeState.value
+        val readyTracks = when {
+            currentState.selectedSoundCloudPlaylist?.id == playlist.id && currentState.selectedSoundCloudTracks.isNotEmpty() ->
+                currentState.selectedSoundCloudTracks
+            else -> youtubeService.getCachedSoundCloudPlaylistTracks(playlist.playlistUrl).orEmpty()
+        }
+        if (readyTracks.isNotEmpty()) {
+            playerController.playTrack(readyTracks.first(), readyTracks, QueueContext.DISCOVERY)
+            return
+        }
+        showToast("Đang tải playlist ${playlist.title}…")
+        viewModelScope.launch {
+            val tracks = youtubeService.fetchSoundCloudPlaylistTracks(playlist.playlistUrl)
+            if (tracks.isNotEmpty()) {
+                _homeState.update { state ->
+                    if (state.selectedSoundCloudPlaylist?.id == playlist.id) {
+                        state.copy(
+                            selectedSoundCloudTracks = tracks,
+                            isLoadingSelectedSoundCloudTracks = false
+                        )
+                    } else {
+                        state
+                    }
+                }
+                playerController.playTrack(tracks.first(), tracks, QueueContext.DISCOVERY)
+            } else {
+                showToast("Không thể tải bài hát từ SoundCloud lúc này")
+            }
+        }
+    }
+
+    fun saveSoundCloudPlaylistToLibrary(
+        playlist: CuratedSoundCloudPlaylist,
+        tracks: List<Track>,
+        savedToastTemplate: String? = null
+    ) {
+        if (tracks.isEmpty()) return
+        val desc = "SoundCloud · ${playlist.curator}"
+        viewModelScope.launch {
+            libraryRepo.createPlaylist(
+                name = playlist.title,
+                description = desc,
+                initialTrack = tracks.first()
+            ).onSuccess { newId ->
+                if (tracks.size > 1) {
+                    val created = UserPlaylist(
+                        id = newId,
+                        name = playlist.title,
+                        description = desc,
+                        coverUrl = playlist.thumbnailUrl.ifBlank { tracks.first().thumbnailUrl },
+                        tracks = listOf(tracks.first())
+                    )
+                    libraryRepo.updatePlaylistTracks(created, tracks)
+                }
+                val msg = if (!savedToastTemplate.isNullOrBlank()) {
+                    savedToastTemplate.format(playlist.title)
+                } else {
+                    "Đã lưu \"${playlist.title}\" vào Thư viện"
+                }
+                showToast(msg)
+            }.onFailure {
+                showToast("Could not save playlist")
+            }
         }
     }
 
@@ -1040,11 +1199,11 @@ class AuraMusicViewModel(
                 applyHomeTracks(mood, memCached.tracks, memCached.activeInstance, memCached.usedFallback, stillLoading = false)
                 viewModelScope.launch(Dispatchers.IO) {
                     youtubeService.prefetchAudioStreams(
-                        tracks = memCached.tracks.take(10),
+                        tracks = memCached.tracks.take(5),
                         quality = playerController.audioQuality,
                         appContext = appContext,
                         audioBytePreCacheCount = 0,
-                        headPreCacheCount = 4
+                        headPreCacheCount = 1
                     )
                 }
                 return
@@ -1056,11 +1215,11 @@ class AuraMusicViewModel(
                 applyHomeTracks(mood, diskCached, activeInstance = "Cached", usedFallback = false, stillLoading = false)
                 viewModelScope.launch(Dispatchers.IO) {
                     youtubeService.prefetchAudioStreams(
-                        tracks = diskCached.take(8),
+                        tracks = diskCached.take(4),
                         quality = playerController.audioQuality,
                         appContext = appContext,
                         audioBytePreCacheCount = 0,
-                        headPreCacheCount = 4
+                        headPreCacheCount = 1
                     )
                 }
             } else {
@@ -1092,11 +1251,11 @@ class AuraMusicViewModel(
                             prefetchedInitial = true
                             viewModelScope.launch(Dispatchers.IO) {
                                 youtubeService.prefetchAudioStreams(
-                                    tracks = partial.tracks.take(10),
+                                    tracks = partial.tracks.take(5),
                                     quality = playerController.audioQuality,
                                     appContext = appContext,
                                     audioBytePreCacheCount = 0,
-                                    headPreCacheCount = 4
+                                    headPreCacheCount = 1
                                 )
                             }
                         }
@@ -1117,11 +1276,11 @@ class AuraMusicViewModel(
                     appPreferences.saveCachedHomeTracks(region.code, diskMoodKey, result.tracks)
                     if (!prefetchedInitial) {
                         youtubeService.prefetchAudioStreams(
-                            tracks = result.tracks.take(10),
+                            tracks = result.tracks.take(5),
                             quality = playerController.audioQuality,
                             appContext = appContext,
                             audioBytePreCacheCount = 0,
-                            headPreCacheCount = 4
+                            headPreCacheCount = 1
                         )
                     }
                 }
@@ -1229,11 +1388,11 @@ class AuraMusicViewModel(
                             if (topInstant.isNotEmpty()) {
                                 viewModelScope.launch(Dispatchers.IO) {
                                     youtubeService.prefetchAudioStreams(
-                                        tracks = topInstant.take(4),
+                                        tracks = topInstant.take(2),
                                         quality = playerController.audioQuality,
                                         appContext = appContext,
                                         audioBytePreCacheCount = 0,
-                                        headPreCacheCount = 2
+                                        headPreCacheCount = 0
                                     )
                                 }
                             }
@@ -1251,11 +1410,11 @@ class AuraMusicViewModel(
                     if (topInstant.isNotEmpty()) {
                         viewModelScope.launch(Dispatchers.IO) {
                             youtubeService.prefetchAudioStreams(
-                                tracks = topInstant.take(4),
+                                tracks = topInstant.take(2),
                                 quality = playerController.audioQuality,
                                 appContext = appContext,
                                 audioBytePreCacheCount = 0,
-                                headPreCacheCount = 2
+                                headPreCacheCount = 0
                             )
                         }
                     }
@@ -1309,11 +1468,11 @@ class AuraMusicViewModel(
                             prefetched = true
                             viewModelScope.launch(Dispatchers.IO) {
                                 youtubeService.prefetchAudioStreams(
-                                    tracks = partial.tracks.take(6),
+                                    tracks = partial.tracks.take(4),
                                     quality = playerController.audioQuality,
                                     appContext = appContext,
                                     audioBytePreCacheCount = 0,
-                                    headPreCacheCount = 3
+                                    headPreCacheCount = 1
                                 )
                             }
                         }
@@ -1331,11 +1490,11 @@ class AuraMusicViewModel(
             if (!result.usedFallback && result.tracks.isNotEmpty() && !prefetched) {
                 viewModelScope.launch(Dispatchers.IO) {
                     youtubeService.prefetchAudioStreams(
-                        tracks = result.tracks.take(6),
+                        tracks = result.tracks.take(4),
                         quality = playerController.audioQuality,
                         appContext = appContext,
                         audioBytePreCacheCount = 0,
-                        headPreCacheCount = 3
+                        headPreCacheCount = 1
                     )
                 }
             }

@@ -47,9 +47,10 @@ object SeasonalTrendEngine {
         val year = now.get(Calendar.YEAR)
         val month = now.get(Calendar.MONTH) + 1 // 1..12
         val day = now.get(Calendar.DAY_OF_MONTH)
+        val isVietnam = region.code == "VN"
         val isVietnamOrSea = region.code in setOf("VN", "TH", "ID", "SG", "MY", "GLOBAL")
 
-        val xmasEvent = buildChristmasEvent(year, month, day, isVietnamOrSea)
+        val xmasEvent = buildChristmasEvent(year, month, day, isVietnam, isVietnamOrSea)
         val tetEvent = buildLunarNewYearEvent(year, month, day)
         val topStreamEvent = buildTopStreamsEvent(region)
 
@@ -60,7 +61,7 @@ object SeasonalTrendEngine {
             }
             // Dec 29 – Feb 20: Lunar New Year peak + Top Streams + Valentine/Winter
             month == 12 || month == 1 || (month == 2 && day <= 20) -> {
-                listOf(tetEvent, topStreamEvent, buildValentineEvent())
+                listOf(tetEvent, topStreamEvent, buildValentineEvent(region))
             }
             // May – August: Summer Hits + Top Streams + Viral
             month in 5..8 -> {
@@ -81,11 +82,11 @@ object SeasonalTrendEngine {
         return when {
             isVn && (month == 12 || month == 11) -> listOf(
                 "Nhạc Giáng Sinh Việt",
-                "Last Christmas",
-                "Nhạc Tết 2027",
                 "Sơn Tùng M-TP",
                 "HIEUTHUHAI",
+                "SOOBIN",
                 "V-Pop chill",
+                "Nhạc Tết 2027",
                 "Ballad Việt buồn"
             )
             isVn && (month == 1 || month == 2) -> listOf(
@@ -142,6 +143,7 @@ object SeasonalTrendEngine {
     /**
      * Generates 4 distinct genre/culture discovery buckets so Home recommendations never cluster
      * around a single artist or narrow sub-genre. Increments [seed] on Refresh for fresh rotations.
+     * When region is VN, all 4 discovery buckets focus deeply on Vietnamese music genres & artists.
      */
     fun diverseHomeBuckets(
         mood: MoodCategory,
@@ -156,13 +158,36 @@ object SeasonalTrendEngine {
         val isVn = region.code == "VN"
         val isGlobal = region.code == "GLOBAL"
 
-        val localPool = if (isVn) {
-            listOf(
-                DiscoveryBucket("V-Pop Hot", "nhạc trẻ V-Pop thịnh hành mới nhất official audio"),
-                DiscoveryBucket("V-Pop Viral", "top nhạc Việt thịnh hành 2026 official MV"),
-                DiscoveryBucket("V-Pop Hit", "nhạc Việt nghe nhiều nhất tuần này official audio")
+        if (isVn) {
+            val vpopHotPool = listOf(
+                DiscoveryBucket("V-Pop Hot", "nhạc trẻ V-Pop Việt Nam thịnh hành mới nhất official audio"),
+                DiscoveryBucket("Top Việt Nam", "top nhạc Việt nghe nhiều nhất Sơn Tùng HIEUTHUHAI SOOBIN official MV"),
+                DiscoveryBucket("V-Pop Viral", "V-Pop hot TikTok Dương Domic Quang Hùng MasterD Tăng Duy Tân official audio")
             )
-        } else if (isGlobal) {
+            val vnBalladIndiePool = listOf(
+                DiscoveryBucket("Ballad Việt", "nhạc ballad Việt Nam hay nhất Vũ Hoàng Dũng Hà Anh Tuấn official audio"),
+                DiscoveryBucket("Indie Việt", "indie Việt Nam chill Ngọt Chillies Wren Evans buitruonglinh official audio"),
+                DiscoveryBucket("Acoustic Việt", "nhạc acoustic Việt nhẹ nhàng Phan Mạnh Quỳnh Grey D Mỹ Tâm official audio")
+            )
+            val vnRapRnbPool = listOf(
+                DiscoveryBucket("Rap Việt", "rap Việt chill Đen Vâu HIEUTHUHAI Low G MCK Obito official audio"),
+                DiscoveryBucket("R&B Việt", "R&B Việt Nam tlinh RHYDER Binz JustaTee Phương Mỹ Chi official audio"),
+                DiscoveryBucket("Underground VN", "nhạc trẻ Việt Nam mới ra mắt Wxrdie B Ray Karik AMEE official MV")
+            )
+            val vnChillRemixPool = listOf(
+                DiscoveryBucket("Lo-Fi Việt", "nhạc lofi Việt Nam chill đêm khuya buồn nhẹ nhàng"),
+                DiscoveryBucket("Remix Việt", "nhạc trẻ Việt Nam remix hot TikTok vinahouse mới nhất"),
+                DiscoveryBucket("Hit Việt 2026", "nhạc Việt hay nhất 2026 Hòa Minzy Đức Phúc Erik Quân AP official audio")
+            )
+            return listOf(
+                vpopHotPool[s % vpopHotPool.size],
+                vnBalladIndiePool[(s + 1) % vnBalladIndiePool.size],
+                vnRapRnbPool[(s + 2) % vnRapRnbPool.size],
+                vnChillRemixPool[(s + 3) % vnChillRemixPool.size]
+            )
+        }
+
+        val localPool = if (isGlobal) {
             listOf(
                 DiscoveryBucket("Global Hit", "global top 50 music hits official audio"),
                 DiscoveryBucket("Billboard", "billboard hot 100 pop hits official audio"),
@@ -175,19 +200,11 @@ object SeasonalTrendEngine {
             )
         }
 
-        val indieBalladPool = if (isVn) {
-            listOf(
-                DiscoveryBucket("Indie Việt", "indie Việt Nam Vũ Ngọt Cá Hồi Hoang Wren Evans"),
-                DiscoveryBucket("Ballad", "nhạc ballad Việt buồn nhẹ nhàng acoustic official audio"),
-                DiscoveryBucket("R&B Việt", "R&B Việt Nam tlinh Grey D Hoàng Dũng official audio")
-            )
-        } else {
-            listOf(
-                DiscoveryBucket("Indie", "indie alternative dreamy pop hits official audio"),
-                DiscoveryBucket("Acoustic", "acoustic indie folk chill hits official audio"),
-                DiscoveryBucket("R&B Soul", "modern R&B soul velvet vocals official audio")
-            )
-        }
+        val indieBalladPool = listOf(
+            DiscoveryBucket("Indie", "indie alternative dreamy pop hits official audio"),
+            DiscoveryBucket("Acoustic", "acoustic indie folk chill hits official audio"),
+            DiscoveryBucket("R&B Soul", "modern R&B soul velvet vocals official audio")
+        )
 
         val internationalPool = listOf(
             DiscoveryBucket("US-UK Hit", "US UK pop hits Weeknd Taylor Swift Bruno Mars official audio"),
@@ -196,19 +213,11 @@ object SeasonalTrendEngine {
             DiscoveryBucket("US-UK Viral", "top pop synth hits Billie Eilish Dua Lipa Sabrina Carpenter")
         )
 
-        val urbanChillPool = if (isVn) {
-            listOf(
-                DiscoveryBucket("Rap Việt", "rap Việt chill Đen Vâu HIEUTHUHAI Low G MCK"),
-                DiscoveryBucket("Lo-Fi Chill", "nhạc lofi chill Việt Nam đêm khuya remix"),
-                DiscoveryBucket("EDM / Remix", "EDM future bass dance pop hits official audio")
-            )
-        } else {
-            listOf(
-                DiscoveryBucket("Hip-Hop", "hip hop melodic rap trending hits official audio"),
-                DiscoveryBucket("Electronic", "electronic synthwave house dance hits official audio"),
-                DiscoveryBucket("Lo-Fi", "lofi chillhop study beats ambient music")
-            )
-        }
+        val urbanChillPool = listOf(
+            DiscoveryBucket("Hip-Hop", "hip hop melodic rap trending hits official audio"),
+            DiscoveryBucket("Electronic", "electronic synthwave house dance hits official audio"),
+            DiscoveryBucket("Lo-Fi", "lofi chillhop study beats ambient music")
+        )
 
         return listOf(
             localPool[s % localPool.size],
@@ -223,6 +232,51 @@ object SeasonalTrendEngine {
         region: MusicRegion,
         seed: Int
     ): List<DiscoveryBucket> {
+        if (region.code == "VN") {
+            val vnPool: List<DiscoveryBucket> = when (mood) {
+                MoodCategory.CHILL -> listOf(
+                    DiscoveryBucket("Acoustic Việt", "nhạc acoustic Việt Nam chill nhẹ nhàng Vũ Hoàng Dũng official audio"),
+                    DiscoveryBucket("Lo-Fi Việt", "nhạc lofi Việt Nam chill thư giãn buổi tối"),
+                    DiscoveryBucket("R&B Việt", "R&B Việt Nam chill Grey D tlinh Wren Evans official audio"),
+                    DiscoveryBucket("Ballad Nhẹ", "nhạc ballad Việt Nam êm dịu Hà Anh Tuấn Mỹ Tâm official audio")
+                )
+                MoodCategory.FOCUS -> listOf(
+                    DiscoveryBucket("Piano Việt", "nhạc không lời piano Việt Nam thư giãn học bài tập trung"),
+                    DiscoveryBucket("Lo-Fi Học Bài", "nhạc lofi chill Việt Nam không lời tập trung làm việc"),
+                    DiscoveryBucket("Guitar Việt", "nhạc guitar acoustic Việt Nam không lời nhẹ nhàng"),
+                    DiscoveryBucket("Chill Nhẹ", "nhạc indie Việt Nam nhẹ nhàng tập trung Vũ Ngọt")
+                )
+                MoodCategory.WORKOUT -> listOf(
+                    DiscoveryBucket("Remix Việt", "nhạc Việt remix sôi động tập gym vinahouse bass mạnh"),
+                    DiscoveryBucket("Rap Việt Sung", "rap Việt năng lượng HIEUTHUHAI Binz Karik Low G official audio"),
+                    DiscoveryBucket("V-Pop Quẩy", "nhạc trẻ V-Pop sôi động dance remix Tăng Duy Tân SOOBIN"),
+                    DiscoveryBucket("EDM Việt", "nhạc EDM Việt Nam remix Masew Touliver bùng nổ")
+                )
+                MoodCategory.LATE_NIGHT -> listOf(
+                    DiscoveryBucket("Ballad Đêm", "nhạc ballad Việt Nam đêm khuya tâm trạng buồn official audio"),
+                    DiscoveryBucket("Lo-Fi Đêm", "nhạc lofi Việt Nam đêm khuya mưa buồn chill"),
+                    DiscoveryBucket("Indie Đêm", "nhạc indie Việt đêm khuya Vũ buitruonglinh Chillies"),
+                    DiscoveryBucket("R&B Khuya", "R&B Việt Nam đêm khuya chill nhẹ tlinh Obito MCK")
+                )
+                MoodCategory.ENERGIZE -> listOf(
+                    DiscoveryBucket("V-Pop Sôi Động", "nhạc trẻ V-Pop sôi động yêu đời mới nhất official MV"),
+                    DiscoveryBucket("Hit Quẩy VN", "nhạc Việt vui tươi năng lượng Anh Trai Say Hi SOOBIN HIEUTHUHAI"),
+                    DiscoveryBucket("Remix TikTok", "nhạc trẻ Việt Nam remix hot TikTok vui nhộn"),
+                    DiscoveryBucket("Pop Dance VN", "V-Pop dance pop Hoàng Thùy Linh MIN AMEE Bích Phương")
+                )
+                MoodCategory.INDIE -> listOf(
+                    DiscoveryBucket("Indie Việt", "nhạc indie Việt Nam hay nhất Vũ Ngọt Cá Hồi Hoang"),
+                    DiscoveryBucket("Indie Chill", "indie acoustic Việt Nam chill Đà Lạt Chillies Trang"),
+                    DiscoveryBucket("Underground VN", "indie R&B Việt Nam Wren Evans Marzuz Thắng Obito"),
+                    DiscoveryBucket("Nhạc Mộc VN", "nhạc mộc acoustic Việt Nam buitruonglinh Hoàng Dũng Phan Mạnh Quỳnh")
+                )
+                MoodCategory.ALL -> emptyList()
+            }
+            if (vnPool.isEmpty()) return emptyList()
+            val shift = seed % vnPool.size
+            return List(vnPool.size) { idx -> vnPool[(idx + shift) % vnPool.size] }
+        }
+
         val tag = region.moodRegionTag.trim()
         val suffix = if (tag.isNotEmpty()) " $tag" else ""
         val pool: List<DiscoveryBucket> = when (mood) {
@@ -350,7 +404,8 @@ object SeasonalTrendEngine {
     fun mixDiverseTracks(
         buckets: List<Pair<String, List<Track>>>,
         maxPerArtist: Int = 1,
-        maxTotal: Int = 28
+        maxTotal: Int = 28,
+        regionBoost: (Track) -> Double = { 0.0 }
     ): List<Track> {
         if (buckets.isEmpty()) return emptyList()
         val queues = buckets.map { (label, tracks) ->
@@ -359,7 +414,7 @@ object SeasonalTrendEngine {
                 minDesiredCount = 8,
                 strictPrimaryViews = PRIMARY_MIN_TRENDING_VIEWS,
                 fallbackMinViews = FALLBACK_MIN_TRENDING_VIEWS
-            ).sortedByDescending { popularityQualityScore(it, 0) }
+            ).sortedByDescending { popularityQualityScore(it, 0) + regionBoost(it) }
             label to ArrayDeque(filtered)
         }
         val result = ArrayList<Track>(maxTotal)
@@ -421,13 +476,14 @@ object SeasonalTrendEngine {
      * Strict Hot Trend ranker:
      * 1. Strips non-music/spam/shorts/teaser titles and tracks with low view counts
      *    (>= 50,000 views primary threshold, graceful fallback to >= 10,000 if fewer than 10 qualify).
-     * 2. Ranks #1, #2, #3 by real popularity/view count + official channel authority + chart relevance.
+     * 2. Ranks #1, #2, #3 by real popularity/view count + official channel authority + regional affinity.
      * 3. Deduplicates identical/near-identical titles and caps repeated artists.
      */
     fun rankHotTrendTracks(
         rawTracks: List<Track>,
         eventBadge: String,
-        maxTotal: Int = 18
+        maxTotal: Int = 18,
+        regionBoost: (Track) -> Double = { 0.0 }
     ): List<Track> {
         val qualityPool = filterQualityTracks(
             rawTracks = rawTracks,
@@ -442,7 +498,7 @@ object SeasonalTrendEngine {
         val artistCounts = HashMap<String, Int>()
 
         val scored = qualityPool.mapIndexed { index, track ->
-            Pair(track, popularityQualityScore(track, index))
+            Pair(track, popularityQualityScore(track, index) + regionBoost(track))
         }.sortedByDescending { it.second }
 
         for ((track, _) in scored) {
@@ -485,6 +541,7 @@ object SeasonalTrendEngine {
         year: Int,
         month: Int,
         day: Int,
+        isVietnam: Boolean,
         isVietnamOrSea: Boolean
     ): SeasonalEventInfo {
         val daysToXmas = daysUntil(month, day, targetMonth = 12, targetDay = 25, year = year)
@@ -493,13 +550,16 @@ object SeasonalTrendEngine {
             daysToXmas in 1..45 -> "🎄 Còn $daysToXmas ngày đến Giáng Sinh"
             else -> "🎄 Tuyển tập Giáng Sinh Hot"
         }
-        val queries = if (isVietnamOrSea) {
-            listOf(
+        val queries = when {
+            isVietnam -> listOf(
+                "nhạc Giáng Sinh Noel Việt Nam hay nhất V-Pop acoustic official audio",
+                "nhạc mùa đông Việt Nam ballad chill Giáng Sinh 2026 official MV"
+            )
+            isVietnamOrSea -> listOf(
                 "Christmas songs top hits All I Want For Christmas Last Christmas",
                 "nhạc Giáng Sinh Noel hay nhất Việt Nam acoustic remix"
             )
-        } else {
-            listOf(
+            else -> listOf(
                 "Christmas top streaming hits 2026 official audio",
                 "winter holiday cozy pop hits Michael Buble Ariana Grande"
             )
@@ -508,10 +568,14 @@ object SeasonalTrendEngine {
             type = SeasonalEventType.CHRISTMAS,
             tabLabel = "🎄 Giáng Sinh",
             headline = "Hot Trend Mùa Giáng Sinh",
-            subtitle = "Những bản hit Noel đang bùng nổ lượt stream toàn cầu & Việt Nam",
+            subtitle = if (isVietnam) {
+                "Những bản hit Noel & mùa đông Việt Nam đang được nghe nhiều nhất"
+            } else {
+                "Những bản hit Noel đang bùng nổ lượt stream toàn cầu & Việt Nam"
+            },
             countdownBadge = badge,
             ytQueries = queries,
-            scQuery = "christmas holiday lofi pop remix"
+            scQuery = if (isVietnam) "nhac giang sinh noel viet nam lofi chill" else "christmas holiday lofi pop remix"
         )
     }
 
@@ -549,46 +613,79 @@ object SeasonalTrendEngine {
     }
 
     private fun buildTopStreamsEvent(region: MusicRegion): SeasonalEventInfo {
+        val isVn = region.code == "VN"
         val labelRegion = if (region.code == "GLOBAL") "Toàn Cầu" else region.name
+        val queries = if (isVn) {
+            listOf(
+                "Top 50 Việt Nam nhạc trẻ V-Pop thịnh hành official audio",
+                "bảng xếp hạng nhạc Việt nghe nhiều nhất 2026 official MV"
+            )
+        } else {
+            listOf(
+                region.ytTrendingQuery,
+                "most streamed songs 2026 global top hits official audio"
+            )
+        }
         return SeasonalEventInfo(
             type = SeasonalEventType.TOP_STREAMS,
             tabLabel = "🔥 Top Stream",
             headline = "BXH Lượt Nghe $labelRegion",
-            subtitle = "Các ca khúc dẫn đầu lượng phát trực tuyến tuần này",
+            subtitle = if (isVn) {
+                "Các ca khúc V-Pop & nhạc Việt dẫn đầu lượng phát trực tuyến tuần này"
+            } else {
+                "Các ca khúc dẫn đầu lượng phát trực tuyến tuần này"
+            },
             countdownBadge = "🔥 Cập nhật theo lượt stream",
-            ytQueries = listOf(
-                region.ytTrendingQuery,
-                "most streamed songs 2026 global top hits official audio"
-            ),
+            ytQueries = queries,
             scQuery = region.scTrendingQuery
         )
     }
 
-    private fun buildValentineEvent(): SeasonalEventInfo = SeasonalEventInfo(
-        type = SeasonalEventType.VALENTINE,
-        tabLabel = "💖 Tình Yêu",
-        headline = "Hot Trend Mùa Yêu",
-        subtitle = "Những bản tình ca ngọt ngào đạt triệu lượt phát",
-        countdownBadge = "💖 Playlist Tình Ca Đang Hot",
-        ytQueries = listOf(
-            "nhạc tình yêu ngọt ngào V-Pop ballad hits official audio",
-            "romantic pop love songs top streams official audio"
-        ),
-        scQuery = "romantic love songs chill acoustic"
-    )
+    private fun buildValentineEvent(region: MusicRegion): SeasonalEventInfo {
+        val isVn = region.code == "VN"
+        return SeasonalEventInfo(
+            type = SeasonalEventType.VALENTINE,
+            tabLabel = "💖 Tình Yêu",
+            headline = "Hot Trend Mùa Yêu",
+            subtitle = "Những bản tình ca ngọt ngào đạt triệu lượt phát",
+            countdownBadge = "💖 Playlist Tình Ca Đang Hot",
+            ytQueries = if (isVn) {
+                listOf(
+                    "nhạc tình yêu ngọt ngào V-Pop ballad Việt Nam official audio",
+                    "tình ca Việt Nam hay nhất Vũ Hoàng Dũng Grey D Hà Anh Tuấn official MV"
+                )
+            } else {
+                listOf(
+                    "nhạc tình yêu ngọt ngào V-Pop ballad hits official audio",
+                    "romantic pop love songs top streams official audio"
+                )
+            },
+            scQuery = if (isVn) "nhac tinh yeu viet nam chill lofi" else "romantic love songs chill acoustic"
+        )
+    }
 
-    private fun buildSummerEvent(region: MusicRegion): SeasonalEventInfo = SeasonalEventInfo(
-        type = SeasonalEventType.SUMMER_FEST,
-        tabLabel = "☀️ Mùa Hè",
-        headline = "Sôi Động Mùa Hè",
-        subtitle = "Nhạc đi biển, EDM & Pop bùng nổ lượt nghe",
-        countdownBadge = "☀️ Summer Stream Wave",
-        ytQueries = listOf(
-            "summer hits dance pop 2026 ${region.moodRegionTag} official audio",
-            "nhạc mùa hè sôi động du lịch chill"
-        ),
-        scQuery = "summer tropical house pop remix"
-    )
+    private fun buildSummerEvent(region: MusicRegion): SeasonalEventInfo {
+        val isVn = region.code == "VN"
+        return SeasonalEventInfo(
+            type = SeasonalEventType.SUMMER_FEST,
+            tabLabel = "☀️ Mùa Hè",
+            headline = "Sôi Động Mùa Hè",
+            subtitle = "Nhạc đi biển, EDM & Pop bùng nổ lượt nghe",
+            countdownBadge = "☀️ Summer Stream Wave",
+            ytQueries = if (isVn) {
+                listOf(
+                    "nhạc mùa hè Việt Nam sôi động đi biển du lịch V-Pop official audio",
+                    "nhạc trẻ Việt Nam remix mùa hè chill hay nhất 2026"
+                )
+            } else {
+                listOf(
+                    "summer hits dance pop 2026 ${region.moodRegionTag} official audio",
+                    "nhạc mùa hè sôi động du lịch chill"
+                )
+            },
+            scQuery = if (isVn) "nhac viet mua he remix chill" else "summer tropical house pop remix"
+        )
+    }
 
     private fun daysUntil(
         nowMonth: Int,

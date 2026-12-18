@@ -195,4 +195,14 @@
     <string name="karaoke_tap_sync_button">歌詞合わせ</string>
     <string name="karaoke_tap_sync_banner">今流れている歌詞をタップして即座に同期</string>
     <string name="karaoke_tap_sync_done_toast">歌詞を同期 (%1$s) して保存しました！</string>
+    <string name="sc_playlists_section_title">人気の SoundCloud プレイリスト</string>
+    <string name="sc_playlists_section_subtitle">リスナーに人気の厳選プレイリスト</string>
+    <string name="sc_playlists_track_count">%1$d 曲</string>
+    <string name="sc_playlists_play_all">すべて再生</string>
+    <string name="sc_playlists_save_library">ライブラリに保存</string>
+    <string name="sc_playlists_saved_toast">「%1$s」をライブラリに保存しました</string>
+    <string name="sc_playlists_loading_tracks">SoundCloud から曲を読み込み中…</string>
+    <string name="sc_playlists_empty_tracks">現在このプレイリストの曲を読み込めません。</string>
+    <string name="sc_playlists_play_now_cd">プレイリストをすぐ再生</string>
+    <string name="sc_playlists_close_cd">プレイリストを閉じる</string>
 </resources>

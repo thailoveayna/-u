@@ -138,6 +138,16 @@ data class UserPlaylist(
     val tracks: List<Track> = emptyList()
 )
 
+data class CuratedSoundCloudPlaylist(
+    val id: String,
+    val title: String,
+    val curator: String,
+    val playlistUrl: String,
+    val thumbnailUrl: String = "",
+    val trackCount: Int = 0,
+    val vibeTag: String = ""
+)
+
 data class SearchHistoryEntry(
     val id: String,
     val query: String

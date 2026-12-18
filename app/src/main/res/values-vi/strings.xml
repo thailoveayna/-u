@@ -195,4 +195,14 @@
     <string name="karaoke_tap_sync_button">Khớp lời</string>
     <string name="karaoke_tap_sync_banner">Chạm đúng câu nhạc đang phát để khớp lời tức thì</string>
     <string name="karaoke_tap_sync_done_toast">Đã khớp lời (%1$s) và lưu cho bài này!</string>
+    <string name="sc_playlists_section_title">Playlist SoundCloud Hot</string>
+    <string name="sc_playlists_section_subtitle">Playlist tạo sẵn nhiều người nghe từ SoundCloud</string>
+    <string name="sc_playlists_track_count">%1$d bài</string>
+    <string name="sc_playlists_play_all">Phát tất cả</string>
+    <string name="sc_playlists_save_library">Lưu vào Thư viện</string>
+    <string name="sc_playlists_saved_toast">Đã lưu \"%1$s\" vào Thư viện của bạn</string>
+    <string name="sc_playlists_loading_tracks">Đang tải danh sách bài từ SoundCloud…</string>
+    <string name="sc_playlists_empty_tracks">Hiện chưa tải được bài hát từ playlist này.</string>
+    <string name="sc_playlists_play_now_cd">Phát ngay playlist</string>
+    <string name="sc_playlists_close_cd">Đóng playlist</string>
 </resources>
