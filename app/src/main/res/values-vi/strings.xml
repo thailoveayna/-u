@@ -355,4 +355,13 @@
     <string name="v29_share_card_quote_hint">Nhập một câu hát bạn tâm đắc…</string>
     <string name="v29_share_as_image_cta">Chia sẻ thẻ ảnh</string>
     <string name="v29_share_text_link">Chia sẻ liên kết</string>
+
+    <!-- Background Playback & Battery Protection -->
+    <string name="playback_notification_channel_name">Phát nhạc nền</string>
+    <string name="playback_notification_channel_desc">Điều khiển nhạc màn hình khóa và giữ phát nhạc nền ổn định</string>
+    <string name="settings_bg_playback_title">Giữ nhạc phát nền (Pin)</string>
+    <string name="settings_bg_playback_unrestricted">Không giới hạn pin • Đã bảo vệ phát nhạc nền</string>
+    <string name="settings_bg_playback_restricted_hint">Đặt AuraMusic thành Không giới hạn pin để điện thoại không tự tắt nhạc khi khóa màn hình</string>
+    <string name="settings_bg_playback_action">Cài đặt pin</string>
+    <string name="settings_bg_playback_active_badge">Đã tối ưu</string>
 </resources>

@@ -1,9 +1,16 @@
 package com.example
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -366,6 +373,48 @@ private fun AuraMusicAppShell(
         }
     }
 
+    // Android 13+ (API 33+) runtime notification permission ensures the Media3 foreground
+    // playback notification stays visible on the lock screen so OEM battery savers don't kill audio.
+    var hasPromptedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Playback continues smoothly even if denied; user can enable anytime in system settings
+    }
+
+    var isIgnoringBatteryOptimizations by remember {
+        mutableStateOf(
+            runCatching {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            }.getOrDefault(false)
+        )
+    }
+
+    val refreshBatteryOptimizationStatus: () -> Unit = {
+        isIgnoringBatteryOptimizations = runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(false)
+    }
+
+    val openBatteryOptimizationSettings: () -> Unit = {
+        val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val appDetailsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(batteryListIntent)
+        }.onFailure {
+            runCatching { context.startActivity(appDetailsIntent) }
+        }
+    }
+
     // Zero-permission Storage Access Framework launcher for local .mp3/.m4a/.wav/.flac files
     val localAudioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -575,6 +624,28 @@ private fun AuraMusicAppShell(
                 val isNowPlayingVisible = hasActiveTrack && (p > 0.004f || isDraggingSheet)
                 val isNowPlayingMostlyOpen = hasActiveTrack && p > 0.5f
 
+                // Request POST_NOTIFICATIONS once on Android 13+ when playback begins so the
+                // persistent lock-screen Media3 notification is granted by the OS.
+                LaunchedEffect(hasActiveTrack, playerState.isPlaying) {
+                    if (
+                        hasActiveTrack &&
+                        playerState.isPlaying &&
+                        !hasPromptedNotificationPermission &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            hasPromptedNotificationPermission = true
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            hasPromptedNotificationPermission = true
+                        }
+                    }
+                }
+
                 // Keep Discovery chorus preview strictly active only while the Discover tab is front-and-center
                 val isDiscoverForeground = selectedTab == MainNavTab.DISCOVER &&
                     !isNowPlayingVisible &&
@@ -587,8 +658,15 @@ private fun AuraMusicAppShell(
                 DisposableEffect(lifecycleOwner, isDiscoverForeground) {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
-                            Lifecycle.Event.ON_STOP -> viewModel.setDiscoveryTabActive(false)
-                            Lifecycle.Event.ON_START -> if (isDiscoverForeground) viewModel.setDiscoveryTabActive(true)
+                            Lifecycle.Event.ON_STOP -> {
+                                viewModel.setDiscoveryTabActive(false)
+                                viewModel.setUiInForeground(false)
+                            }
+                            Lifecycle.Event.ON_START -> {
+                                viewModel.setUiInForeground(true)
+                                refreshBatteryOptimizationStatus()
+                                if (isDiscoverForeground) viewModel.setDiscoveryTabActive(true)
+                            }
                             else -> Unit
                         }
                     }
@@ -1167,6 +1245,7 @@ private fun AuraMusicAppShell(
             }
 
             if (showSettingsModal) {
+                LaunchedEffect(Unit) { refreshBatteryOptimizationStatus() }
                 ServerSettingsModal(
                     settings = userSettings,
                     account = account,
@@ -1203,7 +1282,9 @@ private fun AuraMusicAppShell(
                     onOpenV29SettingsHub = {
                         showSettingsModal = false
                         showV29HubModal = true
-                    }
+                    },
+                    isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                    onOpenBatterySettings = openBatteryOptimizationSettings
                 )
             }
 

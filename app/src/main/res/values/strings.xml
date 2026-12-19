@@ -355,4 +355,13 @@
     <string name="v29_share_card_quote_hint">Type a favorite lyric line…</string>
     <string name="v29_share_as_image_cta">Share Image Card</string>
     <string name="v29_share_text_link">Share Link</string>
+
+    <!-- Background Playback & Battery Protection -->
+    <string name="playback_notification_channel_name">Music Playback</string>
+    <string name="playback_notification_channel_desc">Persistent lock-screen controls &amp; uninterrupted background playback</string>
+    <string name="settings_bg_playback_title">Background Playback &amp; Battery</string>
+    <string name="settings_bg_playback_unrestricted">Unrestricted • Protected from Doze &amp; sleep kills</string>
+    <string name="settings_bg_playback_restricted_hint">Set AuraMusic to Unrestricted battery so OEM power savers never stop background music</string>
+    <string name="settings_bg_playback_action">Battery</string>
+    <string name="settings_bg_playback_active_badge">Protected</string>
 </resources>

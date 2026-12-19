@@ -355,4 +355,13 @@
     <string name="v29_share_card_quote_hint">输入一句你喜欢的歌词…</string>
     <string name="v29_share_as_image_cta">分享图片卡片</string>
     <string name="v29_share_text_link">分享链接</string>
+
+    <!-- Background Playback & Battery Protection -->
+    <string name="playback_notification_channel_name">后台音乐播放</string>
+    <string name="playback_notification_channel_desc">锁屏播放控制并保持后台稳定播放</string>
+    <string name="settings_bg_playback_title">后台播放与电池优化</string>
+    <string name="settings_bg_playback_unrestricted">不受电池限制 • 后台播放已受保护</string>
+    <string name="settings_bg_playback_restricted_hint">将 AuraMusic 设为不受电池限制，防止锁屏后被系统清理停止</string>
+    <string name="settings_bg_playback_action">电池设置</string>
+    <string name="settings_bg_playback_active_badge">已保护</string>
 </resources>

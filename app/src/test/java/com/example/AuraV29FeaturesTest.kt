@@ -30,26 +30,34 @@ import com.example.model.SecureDnsPreset
 import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.isYouTubeVideo
+import com.example.data.YouTubeMusicService
+import com.example.model.UserSettings
+import com.example.player.AuraPlaybackHost
 import com.example.player.AuraVideoSurfaceHost
 import com.example.player.EqualizerSettings
 import com.example.player.VocalRemoverSettings
+import com.example.ui.components.AuraAccountInfo
 import com.example.ui.components.EqualizerModal
 import com.example.ui.components.FindOtherLyricsModal
 import com.example.ui.components.KaraokeStageControlDeck
 import com.example.ui.components.KaraokeVideoStageView
 import com.example.ui.components.ListeningAnalyticsModal
+import com.example.ui.components.ServerSettingsModal
 import com.example.ui.components.ShareCardModal
 import com.example.ui.components.V29SettingsHubModal
 import com.example.ui.screens.SearchScreen
 import com.example.ui.theme.AuraChampagne
 import com.example.ui.theme.AuraMusicTheme
 import com.example.util.ShareTrackCardRenderer
+import com.example.data.VisualEffectsPrefs
+import com.example.viewmodel.AppUpdateUiState
 import com.example.viewmodel.KaraokeStageState
 import com.example.viewmodel.SearchUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -507,5 +515,101 @@ class AuraV29FeaturesTest {
         assertTrue(exitedVideo)
         assertTrue(deckVideoToggled)
         AuraVideoSurfaceHost.resetVideoFrame()
+    }
+
+    @Test
+    fun backgroundPlaybackHostSurvivesUiUnbindAndReattachesSameController() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        org.robolectric.Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+            android.content.ComponentName(app, com.example.player.AuraPlaybackService::class.java),
+            android.os.Binder()
+        )
+        val service = YouTubeMusicService()
+        val firstController = AuraPlaybackHost.getOrCreate(app, service)
+        val uiToken = Any()
+        AuraPlaybackHost.bindUiCallbacks(
+            token = uiToken,
+            onToast = {},
+            onTrackChanged = {},
+            shouldAutoSkipTrack = { false },
+            onListeningSessionRecorded = { _, _ -> }
+        )
+        firstController.setUiInForeground(true)
+
+        // Simulate Android destroying MainActivity / ViewModel.onCleared() while minimized
+        AuraPlaybackHost.unbindUiCallbacks(uiToken)
+
+        val survivingController = AuraPlaybackHost.activeControllerOrNull()
+        assertNotNull(survivingController)
+        assertSame(firstController, survivingController)
+
+        // Reopening the app should re-attach to the exact same process-scoped controller
+        val reattachedController = AuraPlaybackHost.getOrCreate(app, service)
+        assertSame(firstController, reattachedController)
+        reattachedController.setUiInForeground(true)
+    }
+
+    @Test
+    fun backgroundPlaybackStringsAndBatterySettingsCardWorkAcrossAllFourLanguages() {
+        val baseContext = ApplicationProvider.getApplicationContext<Context>()
+        AppLanguage.entries.forEach { lang ->
+            val config = Configuration(baseContext.resources.configuration).apply {
+                setLocale(lang.locale)
+            }
+            val localized = baseContext.createConfigurationContext(config)
+            assertTrue(localized.getString(R.string.playback_notification_channel_name).isNotBlank())
+            assertTrue(localized.getString(R.string.playback_notification_channel_desc).isNotBlank())
+            assertTrue(localized.getString(R.string.settings_bg_playback_title).isNotBlank())
+            assertTrue(localized.getString(R.string.settings_bg_playback_unrestricted).isNotBlank())
+            assertTrue(localized.getString(R.string.settings_bg_playback_restricted_hint).isNotBlank())
+            assertTrue(localized.getString(R.string.settings_bg_playback_action).isNotBlank())
+            assertTrue(localized.getString(R.string.settings_bg_playback_active_badge).isNotBlank())
+        }
+
+        var batterySettingsOpened = false
+        composeRule.setContent {
+            AuraMusicTheme(accentColor = AuraChampagne) {
+                ServerSettingsModal(
+                    settings = UserSettings(userId = "guest_local"),
+                    account = AuraAccountInfo(
+                        uid = null,
+                        displayName = null,
+                        email = null,
+                        photoUrl = null
+                    ),
+                    visualEffects = VisualEffectsPrefs(),
+                    activeLanguage = AppLanguage.VIETNAMESE,
+                    activeRegion = RegionCatalog.GLOBAL,
+                    activeInstance = "YouTube + SoundCloud",
+                    appUpdateState = AppUpdateUiState(),
+                    offlineTrackCount = 0,
+                    offlineStorageBytes = 0L,
+                    accentColor = AuraChampagne,
+                    onSignInWithGoogle = {},
+                    onSignOut = {},
+                    onSelectLanguage = {},
+                    onToggleSnowfall = {},
+                    onToggleLiquidGlass = {},
+                    onToggleFadeTransition = {},
+                    onSelectFadeDurationMs = {},
+                    onToggleAutoCheckUpdates = {},
+                    onCheckUpdatesNow = {},
+                    onSaveGithubRepo = {},
+                    onOpenUpdateModal = {},
+                    onOpenRegionPicker = {},
+                    onClearAllOfflineDownloads = {},
+                    onExportLibraryJson = {},
+                    onImportLibraryJson = {},
+                    onSave = { _, _ -> },
+                    onDismiss = {},
+                    isIgnoringBatteryOptimizations = false,
+                    onOpenBatterySettings = { batterySettingsOpened = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_battery_optimization_card").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(batterySettingsOpened)
     }
 }

@@ -47,7 +47,9 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GraphicEq
@@ -388,7 +390,9 @@ fun ServerSettingsModal(
     onImportLibraryJson: () -> Unit,
     onSave: (String, AudioQuality) -> Unit,
     onDismiss: () -> Unit,
-    onOpenV29SettingsHub: () -> Unit = {}
+    onOpenV29SettingsHub: () -> Unit = {},
+    isIgnoringBatteryOptimizations: Boolean = false,
+    onOpenBatterySettings: () -> Unit = {}
 ) {
     var instanceUrl by remember(settings.customInstanceUrl) { mutableStateOf(settings.customInstanceUrl) }
     var selectedQuality by remember(settings.preferredQuality) { mutableStateOf(settings.preferredQuality) }
@@ -472,6 +476,87 @@ fun ServerSettingsModal(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = AuraCyan
+                        )
+                    }
+                }
+
+                // Background Playback & Battery Protection Card (Guides user to Unrestricted Battery)
+                GlassSurface(
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = if (isIgnoringBatteryOptimizations) {
+                        AuraCyan.copy(alpha = 0.14f)
+                    } else {
+                        accentColor.copy(alpha = 0.16f)
+                    },
+                    borderColor = if (isIgnoringBatteryOptimizations) {
+                        AuraCyan.copy(alpha = 0.55f)
+                    } else {
+                        accentColor.copy(alpha = 0.52f)
+                    },
+                    contentPadding = PaddingValues(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .tactilePressScale {
+                            onOpenBatterySettings()
+                        }
+                        .testTag("settings_battery_optimization_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(
+                                    color = if (isIgnoringBatteryOptimizations) {
+                                        AuraCyan.copy(alpha = 0.22f)
+                                    } else {
+                                        accentColor.copy(alpha = 0.22f)
+                                    },
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isIgnoringBatteryOptimizations) {
+                                    Icons.Filled.VerifiedUser
+                                } else {
+                                    Icons.Filled.BatteryChargingFull
+                                },
+                                contentDescription = stringResource(R.string.settings_bg_playback_title),
+                                tint = if (isIgnoringBatteryOptimizations) AuraCyan else accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_bg_playback_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = InkPrimary
+                            )
+                            Text(
+                                text = if (isIgnoringBatteryOptimizations) {
+                                    stringResource(R.string.settings_bg_playback_unrestricted)
+                                } else {
+                                    stringResource(R.string.settings_bg_playback_restricted_hint)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isIgnoringBatteryOptimizations) AuraCyan else InkSecondary
+                            )
+                        }
+                        Text(
+                            text = if (isIgnoringBatteryOptimizations) {
+                                stringResource(R.string.settings_bg_playback_active_badge)
+                            } else {
+                                stringResource(R.string.settings_bg_playback_action)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isIgnoringBatteryOptimizations) AuraCyan else accentColor
                         )
                     }
                 }

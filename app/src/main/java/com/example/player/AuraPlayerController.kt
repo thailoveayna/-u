@@ -169,6 +169,41 @@ class AuraPlayerController(
     @Volatile
     var fadeDurationMs: Int = 3000
 
+    /**
+     * Tracks whether the Activity UI is visible in foreground.
+     * In background (screen off or minimized), AuraPlayerController drops polling frequency by 10x
+     * and avoids spawning unattached secondary crossfade ExoPlayers so Android/OEM battery managers
+     * never throttle or kill the playback process.
+     */
+    @Volatile
+    private var isUiInForeground: Boolean = true
+
+    fun setUiInForeground(inForeground: Boolean) {
+        val changed = isUiInForeground != inForeground
+        isUiInForeground = inForeground
+        if (!inForeground) {
+            if (!isCrossfadingActive) {
+                releasePreloadedDeck()
+            }
+        } else if (changed) {
+            val ctrl = mediaController
+            if (ctrl == null) {
+                connectToService()
+            } else {
+                val pos = ctrl.currentPosition.coerceAtLeast(0L)
+                val dur = ctrl.duration.takeIf { it > 0L }
+                    ?: ((_state.value.currentTrack?.durationSec ?: 0) * 1000L)
+                _state.update {
+                    it.copy(
+                        positionMs = pos,
+                        durationMs = dur,
+                        isPlaying = ctrl.isPlaying
+                    )
+                }
+            }
+        }
+    }
+
     /** v2.9: Skip disliked/blocked tracks automatically during queue/radio advancement. */
     @Volatile
     var shouldAutoSkipTrack: ((Track) -> Boolean)? = null
@@ -368,26 +403,37 @@ class AuraPlayerController(
     }
 
     private fun connectToService() {
-        val sessionToken = SessionToken(appContext, ComponentName(appContext, AuraPlaybackService::class.java))
-        val future = MediaController.Builder(appContext, sessionToken).buildAsync()
-        controllerFuture = future
-        future.addListener(
-            {
-                try {
-                    val controller = future.get()
-                    mediaController = controller
-                    controller.addListener(playerListener)
-                    controller.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
-                    pendingTrack?.let { track ->
-                        pendingTrack = null
-                        loadAndPlayTrack(track)
+        val existing = mediaController
+        if (existing != null && existing.isConnected) return
+        val inFlight = controllerFuture
+        if (inFlight != null && !inFlight.isDone) return
+        try {
+            val sessionToken = SessionToken(appContext, ComponentName(appContext, AuraPlaybackService::class.java))
+            val future = MediaController.Builder(appContext, sessionToken).buildAsync()
+            controllerFuture = future
+            future.addListener(
+                {
+                    try {
+                        val controller = future.get()
+                        mediaController = controller
+                        controller.removeListener(playerListener)
+                        controller.addListener(playerListener)
+                        controller.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+                        pendingTrack?.let { track ->
+                            pendingTrack = null
+                            loadAndPlayTrack(track)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to connect MediaController", e)
+                        controllerFuture = null
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to connect MediaController", e)
-                }
-            },
-            ContextCompat.getMainExecutor(appContext)
-        )
+                },
+                ContextCompat.getMainExecutor(appContext)
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initiate MediaController connection", e)
+            controllerFuture = null
+        }
     }
 
     private fun startProgressTicker() {
@@ -395,6 +441,7 @@ class AuraPlayerController(
         progressJob = scope.launch {
             while (isActive) {
                 val ctrl = mediaController
+                val foreground = isUiInForeground
                 if (ctrl != null && ctrl.isPlaying && !isCrossfadingActive) {
                     val pos = ctrl.currentPosition.coerceAtLeast(0L)
                     val dur = ctrl.duration.takeIf { it > 0L }
@@ -409,28 +456,33 @@ class AuraPlayerController(
                     if (canAutoAdvance) {
                         val remaining = dur - pos
 
-                        // 1. Preload & pre-buffer next track automatically when 30 seconds remain
-                        if (remaining in 1L..PRELOAD_LEAD_TIME_MS) {
-                            maybePreloadNextTrack(currentState)
-                        }
+                        // Foreground: full 30s dual-deck preload + synchronized equal-power crossfade.
+                        // Background: skip secondary unattached ExoPlayer (which lacks MediaSession
+                        // WakeLock/audio focus protection) and let the primary foreground service
+                        // ExoPlayer advance cleanly via STATE_ENDED without dropouts or OEM kills.
+                        if (foreground) {
+                            if (remaining in 1L..PRELOAD_LEAD_TIME_MS) {
+                                maybePreloadNextTrack(currentState)
+                            }
 
-                        // 2. Launch AuraMusic dual-deck synchronized equal-power crossfade
-                        val crossfadeWindowMs = fadeDurationMs.toLong().coerceIn(1200L, 6000L)
-                        if (fadeTransitionEnabled && !isFadingOutForSwitch && fadeJob?.isActive != true &&
-                            dur > crossfadeWindowMs + 2500L && remaining in 1L..crossfadeWindowMs
-                        ) {
-                            val readyDeck = preloadedDeck
-                            if (readyDeck != null && readyDeck.isReady) {
-                                preloadedDeck = null
-                                preloadingTrackId = null
-                                startSynchronizedCrossfade(
-                                    deck = readyDeck,
-                                    crossfadeMs = remaining.coerceIn(900L, crossfadeWindowMs)
-                                )
-                            } else {
-                                // Fallback smooth tail fade if track wasn't preloaded in time (e.g. direct scrub to end)
-                                val linear = (remaining.toFloat() / crossfadeWindowMs.toFloat()).coerceIn(0f, 1f)
-                                ctrl.volume = (linear * linear).coerceIn(0.02f, 1.0f)
+                            val crossfadeWindowMs = fadeDurationMs.toLong().coerceIn(1200L, 6000L)
+                            if (fadeTransitionEnabled && !isFadingOutForSwitch && fadeJob?.isActive != true &&
+                                dur > crossfadeWindowMs + 2500L && remaining in 1L..crossfadeWindowMs
+                            ) {
+                                val readyDeck = preloadedDeck
+                                if (readyDeck != null && readyDeck.isReady) {
+                                    preloadedDeck = null
+                                    preloadingTrackId = null
+                                    startSynchronizedCrossfade(
+                                        deck = readyDeck,
+                                        crossfadeMs = remaining.coerceIn(900L, crossfadeWindowMs)
+                                    )
+                                } else {
+                                    val linear = (remaining.toFloat() / crossfadeWindowMs.toFloat()).coerceIn(0f, 1f)
+                                    ctrl.volume = (linear * linear).coerceIn(0.02f, 1.0f)
+                                }
+                            } else if (ctrl.volume < 0.99f && !pendingFadeIn && !isFadingOutForSwitch && fadeJob?.isActive != true) {
+                                ctrl.volume = 1.0f
                             }
                         } else if (ctrl.volume < 0.99f && !pendingFadeIn && !isFadingOutForSwitch && fadeJob?.isActive != true) {
                             ctrl.volume = 1.0f
@@ -446,14 +498,19 @@ class AuraPlayerController(
                         activeAnalyticsTrack = activeTrack
                         lastAnalyticsPollMs = nowWallMs
                     } else if (ctrl?.isPlaying == true) {
-                        val delta = (nowWallMs - lastAnalyticsPollMs).coerceIn(0L, 1_500L)
+                        val delta = (nowWallMs - lastAnalyticsPollMs).coerceIn(0L, 2_500L)
                         activeAnalyticsListenedMs += delta
                         lastAnalyticsPollMs = nowWallMs
                     } else {
                         lastAnalyticsPollMs = nowWallMs
                     }
                 }
-                delay(120L)
+                val tickDelayMs = when {
+                    ctrl?.isPlaying == true && foreground -> 150L
+                    ctrl?.isPlaying == true -> 1_200L
+                    else -> 2_000L
+                }
+                delay(tickDelayMs)
             }
         }
     }
@@ -540,7 +597,7 @@ class AuraPlayerController(
     }
 
     private fun maybePreloadNextTrack(currentState: PlayerState) {
-        if (preferVideoPlayback) return
+        if (preferVideoPlayback || !isUiInForeground) return
         val nextIndex = peekNextQueueIndex(currentState) ?: return
         val nextTrack = currentState.queue.getOrNull(nextIndex) ?: return
 
@@ -1655,9 +1712,10 @@ class AuraPlayerController(
         overrideUri: Uri? = null,
         resumePositionMs: Long = 0L
     ) {
-        val controller = mediaController
+        val controller = mediaController?.takeIf { it.isConnected }
         if (controller == null) {
             pendingTrack = track
+            connectToService()
             return
         }
         if (!forceDemoFallback && !useBackupExtractor && overrideUri == null) {

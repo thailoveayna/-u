@@ -63,6 +63,7 @@ import com.example.player.AudioSpectrumBus
 import com.example.player.AudioSpectrumFrame
 import com.example.player.AudioStudioState
 import com.example.player.AuraEqualizerBus
+import com.example.player.AuraPlaybackHost
 import com.example.player.AuraPlayerController
 import com.example.player.DiscoveryChorusPreviewPlayer
 import com.example.player.DiscoveryPreviewState
@@ -225,12 +226,9 @@ class AuraMusicViewModel(
     )
     val listeningHistory: StateFlow<List<ListeningHistoryEntry>> = _listeningHistory.asStateFlow()
 
-    val playerController = AuraPlayerController(
+    val playerController: AuraPlayerController = AuraPlaybackHost.getOrCreate(
         appContext = appContext,
-        youtubeService = youtubeService,
-        scope = viewModelScope,
-        onToast = ::showToast,
-        onTrackChanged = ::onActiveTrackChanged
+        youtubeService = youtubeService
     )
 
     private val discoveryPreviewPlayer = DiscoveryChorusPreviewPlayer(
@@ -335,6 +333,10 @@ class AuraMusicViewModel(
     fun setFadeDurationMs(durationMs: Int) {
         appPreferences.setFadeDurationMs(durationMs)
         playerController.fadeDurationMs = durationMs
+    }
+
+    fun setUiInForeground(inForeground: Boolean) {
+        playerController.setUiInForeground(inForeground)
     }
 
     // --- Studio Equalizer & v2.9 Per-Output / Studio DSP Controls ---
@@ -657,13 +659,22 @@ class AuraMusicViewModel(
         SecureDnsBus.configure(initialNet.secureDnsPreset, initialNet.customDnsUrl)
         NetworkQualityHelper.smallArtworkOnMobileData = initialNet.smallArtworkOnMobileData
         playerController.audioQuality = NetworkQualityHelper.effectiveStreamingQuality(appContext, initialNet)
-        playerController.shouldAutoSkipTrack = { track ->
-            val bl = v29Preferences.blocklist.value
-            bl.isTrackBlocked(track) || (bl.skipDislikedSongs && bl.isTrackDisliked(track.id))
-        }
-        playerController.onListeningSessionRecorded = { track, listenedMs ->
-            v29Preferences.recordListeningSession(track, listenedMs)
-            _analyticsSnapshot.value = v29Preferences.computeAnalytics(_analyticsRange.value)
+        AuraPlaybackHost.bindUiCallbacks(
+            token = this,
+            onToast = ::showToast,
+            onTrackChanged = ::onActiveTrackChanged,
+            shouldAutoSkipTrack = { track ->
+                val bl = v29Preferences.blocklist.value
+                bl.isTrackBlocked(track) || (bl.skipDislikedSongs && bl.isTrackDisliked(track.id))
+            },
+            onListeningSessionRecorded = { track, listenedMs ->
+                v29Preferences.recordListeningSession(track, listenedMs)
+                _analyticsSnapshot.value = v29Preferences.computeAnalytics(_analyticsRange.value)
+            }
+        )
+        // Re-hydrate lyrics immediately if re-attaching to a track already playing in background
+        playerController.state.value.currentTrack?.let { activeTrack ->
+            loadLyricsForTrack(activeTrack)
         }
 
         // Auto-switch per-output Equalizer profile whenever audio output device changes
@@ -2771,22 +2782,26 @@ class AuraMusicViewModel(
 
     fun prepareForSignOut() {
         _cloudSyncActive.value = false
-        releaseSessionResourcesIfNeeded()
+        releaseSessionResourcesIfNeeded(stopBackgroundPlayback = true)
     }
 
-    private fun releaseSessionResourcesIfNeeded() {
+    private fun releaseSessionResourcesIfNeeded(stopBackgroundPlayback: Boolean) {
         if (sessionResourcesReleased) return
         sessionResourcesReleased = true
         runCatching { discoveryPreviewPlayer.stopPreview() }
         runCatching { discoveryPreviewPlayer.release() }
         runCatching { audioOutputMonitor.release() }
-        runCatching { playerController.stopPlayback() }
-        runCatching { playerController.release() }
+        if (stopBackgroundPlayback) {
+            runCatching { AuraPlaybackHost.stopForSignOut(this) }
+        } else {
+            // Keep AuraPlaybackHost & AuraPlaybackService running uninterrupted in background!
+            runCatching { AuraPlaybackHost.unbindUiCallbacks(this) }
+        }
     }
 
     override fun onCleared() {
         _cloudSyncActive.value = false
-        releaseSessionResourcesIfNeeded()
+        releaseSessionResourcesIfNeeded(stopBackgroundPlayback = false)
         super.onCleared()
     }
 

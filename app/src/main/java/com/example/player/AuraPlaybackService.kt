@@ -1,30 +1,39 @@
 package com.example.player
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.example.MainActivity
+import com.example.R
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 class AuraPlaybackService : MediaSessionService() {
 
+    companion object {
+        const val MEDIA_NOTIFICATION_CHANNEL_ID = "aura_media_playback_channel"
+    }
+
     private var mediaSession: MediaSession? = null
+    private var rawExoPlayer: ExoPlayer? = null
 
     private val sessionCallback = object : MediaSession.Callback {
         override fun onAddMediaItems(
@@ -49,6 +58,14 @@ class AuraPlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        ensurePlaybackNotificationChannel()
+
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId(MEDIA_NOTIFICATION_CHANNEL_ID)
+            .build()
+        notificationProvider.setSmallIcon(R.drawable.ic_launcher_foreground)
+        setMediaNotificationProvider(notificationProvider)
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -76,14 +93,17 @@ class AuraPlaybackService : MediaSessionService() {
             }
         }
 
-        val player = ExoPlayer.Builder(this, renderersFactory)
+        // WAKE_MODE_NETWORK holds a partial CPU WakeLock + Wi-Fi Lock strictly while playing/buffering
+        // and auto-releases when paused/idle — prevents Android Doze from cutting off background audio.
+        val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
-        player.volume = 1.0f
-        player.addListener(object : Player.Listener {
+        exoPlayer.volume = 1.0f
+        exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) {
                     AudioSpectrumBus.reset()
@@ -96,7 +116,10 @@ class AuraPlaybackService : MediaSessionService() {
                 }
             }
         })
-        AuraVideoSurfaceHost.attachPlayer(player)
+        rawExoPlayer = exoPlayer
+        AuraVideoSurfaceHost.attachPlayer(exoPlayer)
+
+        val sessionPlayer = AuraQueueForwardingPlayer(exoPlayer)
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -108,10 +131,27 @@ class AuraPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setCallback(sessionCallback)
             .setSessionActivity(sessionActivityPendingIntent)
             .build()
+    }
+
+    private fun ensurePlaybackNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            if (manager.getNotificationChannel(MEDIA_NOTIFICATION_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    MEDIA_NOTIFICATION_CHANNEL_ID,
+                    getString(R.string.playback_notification_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = getString(R.string.playback_notification_channel_desc)
+                    setShowBadge(false)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -119,20 +159,90 @@ class AuraPlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        val player = rawExoPlayer ?: mediaSession?.player
+        val isActivelyPlayingOrBuffering = player != null &&
+            player.mediaItemCount > 0 &&
+            (player.isPlaying || player.playWhenReady || player.playbackState == Player.STATE_BUFFERING)
+        if (!isActivelyPlayingOrBuffering) {
             stopSelf()
         }
     }
 
     override fun onDestroy() {
         AudioSpectrumBus.reset()
+        rawExoPlayer?.let { AuraVideoSurfaceHost.detachPlayer(it) }
         mediaSession?.run {
-            (player as? ExoPlayer)?.let { AuraVideoSurfaceHost.detachPlayer(it) }
-            player.release()
             release()
         }
+        rawExoPlayer?.release()
+        rawExoPlayer = null
         mediaSession = null
         super.onDestroy()
+    }
+}
+
+/**
+ * Forwards Lock Screen, Media Notification, and Bluetooth headset Next/Previous commands straight
+ * to [AuraPlaybackHost]'s queue controller so track skipping keeps working seamlessly even when
+ * the Activity UI is closed or the screen is off.
+ */
+@OptIn(UnstableApi::class)
+private class AuraQueueForwardingPlayer(
+    player: Player
+) : ForwardingPlayer(player) {
+
+    override fun getAvailableCommands(): Player.Commands {
+        val hasQueue = (AuraPlaybackHost.activeControllerOrNull()?.state?.value?.queue?.size ?: 0) > 1
+        val base = super.getAvailableCommands()
+        return if (hasQueue) {
+            base.buildUpon()
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .build()
+        } else {
+            base
+        }
+    }
+
+    override fun isCommandAvailable(command: Int): Boolean {
+        val hasQueue = (AuraPlaybackHost.activeControllerOrNull()?.state?.value?.queue?.size ?: 0) > 1
+        if (hasQueue && (
+                command == Player.COMMAND_SEEK_TO_NEXT ||
+                    command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
+                    command == Player.COMMAND_SEEK_TO_PREVIOUS ||
+                    command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+                )
+        ) {
+            return true
+        }
+        return super.isCommandAvailable(command)
+    }
+
+    override fun seekToNext() {
+        val host = AuraPlaybackHost.activeControllerOrNull()
+        if (host != null && host.state.value.queue.isNotEmpty()) {
+            host.skipNext()
+        } else {
+            super.seekToNext()
+        }
+    }
+
+    override fun seekToNextMediaItem() {
+        seekToNext()
+    }
+
+    override fun seekToPrevious() {
+        val host = AuraPlaybackHost.activeControllerOrNull()
+        if (host != null && host.state.value.queue.isNotEmpty()) {
+            host.skipPrevious()
+        } else {
+            super.seekToPrevious()
+        }
+    }
+
+    override fun seekToPreviousMediaItem() {
+        seekToPrevious()
     }
 }

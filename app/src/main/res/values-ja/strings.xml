@@ -355,4 +355,13 @@
     <string name="v29_share_card_quote_hint">お気に入りの歌詞を入力…</string>
     <string name="v29_share_as_image_cta">画像カードをシェア</string>
     <string name="v29_share_text_link">リンクを共有</string>
+
+    <!-- Background Playback & Battery Protection -->
+    <string name="playback_notification_channel_name">バックグラウンド再生</string>
+    <string name="playback_notification_channel_desc">ロック画面操作と安定したバックグラウンド再生</string>
+    <string name="settings_bg_playback_title">バックグラウンド再生と電池</string>
+    <string name="settings_bg_playback_unrestricted">制限なし • バックグラウンド再生保護済み</string>
+    <string name="settings_bg_playback_restricted_hint">電池設定を「制限なし」にすると画面オフ時の自動停止を防げます</string>
+    <string name="settings_bg_playback_action">電池設定</string>
+    <string name="settings_bg_playback_active_badge">保護済み</string>
 </resources>
