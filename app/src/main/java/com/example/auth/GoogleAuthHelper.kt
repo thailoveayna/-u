@@ -9,7 +9,6 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -31,7 +30,10 @@ private tailrec fun Context?.findActivity(): Activity? = when (this) {
 }
 
 private fun resolveDefaultWebClientId(context: Context): String? {
-    return runCatching { context.getString(R.string.default_web_client_id).trim() }
+    return runCatching {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId != 0) context.getString(resId).trim() else null
+    }
         .getOrNull()
         ?.takeIf { it.isNotBlank() && !it.startsWith("000000") }
 }
