@@ -56,7 +56,9 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.Track
 import com.example.model.isKaraokeBeat
+import com.example.model.isYouTubeVideo
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.OndemandVideo
 import com.example.player.VocalRemoverMode
 import com.example.player.VocalRemoverSettings
 import com.example.ui.theme.AuraCyan
@@ -107,6 +109,45 @@ fun KaraokeBeatBadge(
 }
 
 /**
+ * Crisp neon "YT VIDEO" indicator badge for playable YouTube videos inside Karaoke search & stage.
+ */
+@Composable
+fun KaraokeYouTubeVideoBadge(
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(KtvNeonMagenta.copy(alpha = 0.18f))
+            .border(0.75.dp, KtvNeonMagenta.copy(alpha = 0.62f), RoundedCornerShape(50))
+            .padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 1.5.dp else 3.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.OndemandVideo,
+            contentDescription = null,
+            tint = KtvNeonMagenta,
+            modifier = Modifier.size(if (compact) 10.dp else 12.dp)
+        )
+        Text(
+            text = stringResource(R.string.karaoke_yt_video_badge),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = if (compact) 9.sp else 10.sp,
+                letterSpacing = 0.35.sp
+            ),
+            color = Color(0xFFFFD2E4),
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+    }
+}
+
+/**
  * Neon Stage Karaoke Control Deck docked cleanly inside NowPlayingScreen (Karaoke Stage).
  * Gives singers instant 1-tap access to:
  * - Next #1 KTV Room Queue preview banner (tap to manage queue)
@@ -134,6 +175,8 @@ fun KaraokeStageControlDeck(
     onToggleTapSyncMode: () -> Unit,
     onNudgeLyricOffset: (Long) -> Unit,
     onResetLyricOffset: () -> Unit,
+    isVideoModeActive: Boolean = false,
+    onToggleVideoMode: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -220,6 +263,47 @@ fun KaraokeStageControlDeck(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // 0) 1-Tap Watch YouTube Video Toggle (available for every YouTube song/video)
+            if (track.isYouTubeVideo) {
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (isVideoModeActive) KtvStageCyan.copy(alpha = 0.28f)
+                            else KtvNeonMagenta.copy(alpha = 0.16f)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (isVideoModeActive) KtvStageCyan else KtvNeonMagenta.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(50)
+                        )
+                        .tactilePressScale(pressedScale = 0.93f, enableHaptic = true, onClick = onToggleVideoMode)
+                        .padding(horizontal = 12.dp)
+                        .testTag("stage_video_mode_toggle"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.OndemandVideo,
+                        contentDescription = null,
+                        tint = if (isVideoModeActive) KtvStageCyan else KtvNeonMagenta,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(
+                            if (isVideoModeActive) R.string.karaoke_video_toggle_on
+                            else R.string.karaoke_video_toggle_off
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
             // 1) Real-time LR4 Vocal Separator Toggle
             Row(
                 modifier = Modifier

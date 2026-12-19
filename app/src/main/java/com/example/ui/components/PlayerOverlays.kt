@@ -387,7 +387,8 @@ fun ServerSettingsModal(
     onExportLibraryJson: () -> Unit,
     onImportLibraryJson: () -> Unit,
     onSave: (String, AudioQuality) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenV29SettingsHub: () -> Unit = {}
 ) {
     var instanceUrl by remember(settings.customInstanceUrl) { mutableStateOf(settings.customInstanceUrl) }
     var selectedQuality by remember(settings.preferredQuality) { mutableStateOf(settings.preferredQuality) }
@@ -432,6 +433,48 @@ fun ServerSettingsModal(
                     accentColor = accentColor,
                     onSelectLanguage = onSelectLanguage
                 )
+
+                // SimpMusic v2.9 Pro Studio Hub (Lyrics Sources, Secure DNS, Granular Quality, Text Size, Blocklist)
+                GlassSurface(
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = accentColor.copy(alpha = 0.22f),
+                    borderColor = AuraCyan.copy(alpha = 0.62f),
+                    contentPadding = PaddingValues(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .tactilePressScale {
+                            animatedDismiss()
+                            onOpenV29SettingsHub()
+                        }
+                        .testTag("settings_open_v29_hub_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.v29_hub_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = stringResource(R.string.v29_hub_subtitle),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AuraCyan
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.v29_open_action),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = AuraCyan
+                        )
+                    }
+                }
 
                 // Active Streaming Catalog Badge
                 GlassSurface(

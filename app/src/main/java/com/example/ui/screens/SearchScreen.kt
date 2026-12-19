@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -30,7 +32,9 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NorthWest
+import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -67,6 +71,7 @@ import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.KtvNeonMagenta
+import com.example.ui.components.KtvPriorityAmber
 import com.example.ui.components.KtvStageCyan
 import com.example.ui.components.appleSlidePopIn
 import com.example.ui.components.tactilePressScale
@@ -264,21 +269,26 @@ fun SearchScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // In Karaoke Mode: 2-Source Switcher ("Khớp lời 100%" Studio+VocalCut vs "Karaoke YouTube" Beat/Tone Nam-Nữ)
+        // In Karaoke Mode: 3-Source Switcher ("Khớp lời" Studio+VocalCut vs "Karaoke YT" Video Karaoke vs "Video YouTube" mọi video trên YT)
+        val isYouTubeVideoSearchActive = isKaraokeMode && (
+            searchState.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_KARAOKE ||
+                searchState.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_VIDEO
+            )
         if (isKaraokeMode) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val isStudioSync = searchState.karaokeSearchSource == KaraokeSearchSource.STUDIO_SYNC
                 val isYtKaraoke = searchState.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_KARAOKE
+                val isYtVideo = searchState.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_VIDEO
 
                 Row(
                     modifier = Modifier
-                        .weight(1f)
                         .minimumInteractiveComponentSize()
                         .height(36.dp)
                         .clip(RoundedCornerShape(50))
@@ -296,7 +306,7 @@ fun SearchScreen(
                             enableHaptic = true,
                             onClick = { onSelectKaraokeSearchSource(KaraokeSearchSource.STUDIO_SYNC) }
                         )
-                        .padding(horizontal = 10.dp)
+                        .padding(horizontal = 12.dp)
                         .testTag("search_source_studio_sync"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
@@ -320,7 +330,6 @@ fun SearchScreen(
 
                 Row(
                     modifier = Modifier
-                        .weight(1f)
                         .minimumInteractiveComponentSize()
                         .height(36.dp)
                         .clip(RoundedCornerShape(50))
@@ -338,13 +347,13 @@ fun SearchScreen(
                             enableHaptic = true,
                             onClick = { onSelectKaraokeSearchSource(KaraokeSearchSource.YOUTUBE_KARAOKE) }
                         )
-                        .padding(horizontal = 10.dp)
+                        .padding(horizontal = 12.dp)
                         .testTag("search_source_youtube_karaoke"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Search,
+                        imageVector = Icons.Default.OndemandVideo,
                         contentDescription = null,
                         tint = if (isYtKaraoke) KtvNeonMagenta else InkSecondary,
                         modifier = Modifier.size(15.dp)
@@ -355,6 +364,47 @@ fun SearchScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = if (isYtKaraoke) Color.White else InkSecondary,
                         fontWeight = if (isYtKaraoke) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (isYtVideo) KtvPriorityAmber.copy(alpha = 0.22f)
+                            else Color.White.copy(alpha = 0.07f)
+                        )
+                        .border(
+                            width = 0.9.dp,
+                            color = if (isYtVideo) KtvPriorityAmber.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(50)
+                        )
+                        .tactilePressScale(
+                            pressedScale = 0.95f,
+                            enableHaptic = true,
+                            onClick = { onSelectKaraokeSearchSource(KaraokeSearchSource.YOUTUBE_VIDEO) }
+                        )
+                        .padding(horizontal = 12.dp)
+                        .testTag("search_source_youtube_video"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SmartDisplay,
+                        contentDescription = null,
+                        tint = if (isYtVideo) KtvPriorityAmber else InkSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = stringResource(R.string.karaoke_source_youtube_video),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isYtVideo) Color.White else InkSecondary,
+                        fontWeight = if (isYtVideo) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -607,6 +657,7 @@ fun SearchScreen(
                             isLiked = track.id in likedTrackIds,
                             accentColor = accentColor,
                             isKaraokeMode = isKaraokeMode,
+                            showYouTubeVideoBadge = isYouTubeVideoSearchActive,
                             onClick = {
                                 keyboardController?.hide()
                                 onPlayTrack(track, searchState.instantTracks)
@@ -651,6 +702,7 @@ fun SearchScreen(
                         isLiked = track.id in likedTrackIds,
                         accentColor = accentColor,
                         isKaraokeMode = isKaraokeMode,
+                        showYouTubeVideoBadge = isYouTubeVideoSearchActive,
                         onClick = { onPlayTrack(track, searchState.results) },
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },

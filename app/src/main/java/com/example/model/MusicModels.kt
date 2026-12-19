@@ -32,7 +32,8 @@ enum class AppExperienceMode {
 
 enum class KaraokeSearchSource {
     STUDIO_SYNC,     // Original studio track (100% locked LRCLIB lyrics + Pro LR4 Vocal Separator)
-    YOUTUBE_KARAOKE  // Dedicated YouTube Karaoke / Beat / Tone Nam / Tone Nữ search
+    YOUTUBE_KARAOKE, // Dedicated YouTube Karaoke Videos (with burned-in lyrics / Beat / Tone Nam-Nữ)
+    YOUTUBE_VIDEO    // All YouTube Videos (MVs, live stages, covers, lyric videos & karaoke videos)
 }
 
 enum class MoodCategory(
@@ -97,6 +98,14 @@ val Track.isKaraokeBeat: Boolean
     get() = KARAOKE_BEAT_REGEX.containsMatchIn(title) ||
         KARAOKE_BEAT_REGEX.containsMatchIn(artist) ||
         KARAOKE_BEAT_REGEX.containsMatchIn(vibeBadge)
+
+val Track.isYouTubeVideo: Boolean
+    get() = sourceType == TrackSource.PIPED &&
+        id.length == 11 &&
+        !id.startsWith("demo_") &&
+        !id.startsWith("local_") &&
+        !id.startsWith("sc_") &&
+        id.all { it.isLetterOrDigit() || it == '_' || it == '-' }
 
 fun Track.karaokeCleanTitle(): String {
     val stripped = KARAOKE_TITLE_STRIP_REGEX.replace(title, " ")

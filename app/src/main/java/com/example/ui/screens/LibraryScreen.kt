@@ -35,20 +35,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,6 +91,7 @@ import com.example.ui.theme.AuraRose
 import com.example.ui.theme.AuraViolet
 import com.example.ui.theme.GlassBorderBright
 import com.example.ui.theme.GlassBorderSubtle
+import com.example.ui.theme.GlassFillDark
 import com.example.ui.theme.GlassFillLight
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
@@ -121,6 +127,13 @@ fun LibraryScreen(
     onImportLocalAudio: () -> Unit,
     onOpenEqualizer: () -> Unit,
     isKaraokeMode: Boolean = false,
+    downloadedOnlyMode: Boolean = false,
+    isBulkDownloadsPaused: Boolean = false,
+    onOpenAnalytics: () -> Unit = {},
+    onToggleDownloadedOnly: (Boolean) -> Unit = {},
+    onPauseAllDownloads: () -> Unit = {},
+    onResumeAllDownloads: () -> Unit = {},
+    onRetryFailedDownloads: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
@@ -240,7 +253,106 @@ fun LibraryScreen(
                 onPrioritizeKtvSong = onPrioritizeKtvSong,
                 onAddToPlaylist = onAddToPlaylist,
                 isKaraokeMode = isKaraokeMode,
-                emptyMessage = stringResource(R.string.offline_downloads_empty)
+                emptyMessage = stringResource(R.string.offline_downloads_empty),
+                headerExtraContent = {
+                    GlassSurface(
+                        shape = RoundedCornerShape(18.dp),
+                        containerColor = GlassFillLight,
+                        borderColor = offlineEmerald.copy(alpha = 0.36f),
+                        contentPadding = PaddingValues(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("offline_bulk_controls_card")
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.v29_downloaded_only_mode),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = InkPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.v29_downloaded_only_mode_desc),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = InkSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = downloadedOnlyMode,
+                                    onCheckedChange = onToggleDownloadedOnly,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = offlineEmerald
+                                    ),
+                                    modifier = Modifier.testTag("offline_downloaded_only_switch")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = if (isBulkDownloadsPaused) onResumeAllDownloads else onPauseAllDownloads,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isBulkDownloadsPaused) offlineEmerald else GlassFillDark,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("offline_pause_resume_all_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isBulkDownloadsPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(
+                                            if (isBulkDownloadsPaused) R.string.v29_resume_all else R.string.v29_pause_all
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                }
+                                Button(
+                                    onClick = onRetryFailedDownloads,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = AuraCyan.copy(alpha = 0.24f),
+                                        contentColor = AuraCyan
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("offline_retry_failed_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.v29_retry_failed),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             )
         } else {
             LazyColumn(
@@ -263,6 +375,25 @@ fun LibraryScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        GlassSurface(
+                            shape = CircleShape,
+                            containerColor = accentColor.copy(alpha = 0.20f),
+                            borderColor = AuraCyan.copy(alpha = 0.55f),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            IconButton(
+                                onClick = onOpenAnalytics,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("library_analytics_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.BarChart,
+                                    contentDescription = stringResource(R.string.v29_analytics_title),
+                                    tint = AuraCyan
+                                )
+                            }
+                        }
                         GlassSurface(
                             shape = CircleShape,
                             containerColor = if (isEqualizerEnabled) AuraCyan.copy(alpha = 0.24f) else GlassFillLight,
@@ -751,7 +882,8 @@ private fun PlaylistDetailView(
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onRemoveTrack: ((Track) -> Unit)? = null,
-    emptyMessage: String = "No songs here yet. Tap the menu on any song to add it!"
+    emptyMessage: String = "No songs here yet. Tap the menu on any song to add it!",
+    headerExtraContent: (@Composable () -> Unit)? = null
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -800,6 +932,10 @@ private fun PlaylistDetailView(
                     }
                 }
             }
+        }
+
+        if (headerExtraContent != null) {
+            item { headerExtraContent() }
         }
 
         if (tracks.isEmpty()) {

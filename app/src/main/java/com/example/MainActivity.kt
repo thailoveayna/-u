@@ -51,11 +51,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -76,10 +78,12 @@ import com.example.data.LocalLibraryBackupManager
 import com.example.data.RegionDetector
 import com.example.model.AppExperienceMode
 import com.example.model.DownloadStatus
+import com.example.model.KaraokeSearchSource
 import com.example.model.LocalAppLanguage
 import com.example.model.Track
 import com.example.model.UiState
 import com.example.model.UserSettings
+import com.example.model.isYouTubeVideo
 import com.example.player.QueueContext
 import com.example.player.VocalRemoverMode
 import com.example.ui.components.AddToPlaylistModal
@@ -92,11 +96,13 @@ import com.example.ui.components.BackupImportConfirmModal
 import com.example.ui.components.ChristmasFairyLightsBar
 import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.EqualizerModal
+import com.example.ui.components.FindOtherLyricsModal
 import com.example.ui.components.FirstLaunchLanguageModal
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.FrostedToastOverlay
 import com.example.ui.components.GlassNavigationRail
+import com.example.ui.components.ListeningAnalyticsModal
 import com.example.ui.components.SoundCloudPlaylistDetailModal
 import com.example.ui.components.LocalLiquidBackdropState
 import com.example.ui.components.LocalLiquidGlassEnabled
@@ -106,7 +112,9 @@ import com.example.ui.components.NeonStageModeIntroOverlay
 import com.example.ui.components.PlaybackSpeedModal
 import com.example.ui.components.RegionPickerModal
 import com.example.ui.components.ServerSettingsModal
+import com.example.ui.components.ShareCardModal
 import com.example.ui.components.SleepTimerModal
+import com.example.ui.components.V29SettingsHubModal
 import com.example.ui.components.liquidBackdropSource
 import com.example.ui.components.rememberLiquidBackdropState
 import com.example.ui.screens.AuthScreen
@@ -294,6 +302,19 @@ private fun AuraMusicAppShell(
     val offlineStorageBytes by viewModel.offlineStorageBytes.collectAsStateWithLifecycle()
     val pendingBackupImport by viewModel.pendingBackupImport.collectAsStateWithLifecycle()
 
+    // SimpMusic v2.9 Pro Studio state flows
+    val lyricsPrefs by viewModel.lyricsPrefs.collectAsStateWithLifecycle()
+    val networkPrefs by viewModel.networkPrefs.collectAsStateWithLifecycle()
+    val appTextScale by viewModel.appTextScale.collectAsStateWithLifecycle()
+    val blocklistState by viewModel.blocklistState.collectAsStateWithLifecycle()
+    val customEqPresets by viewModel.customEqPresets.collectAsStateWithLifecycle()
+    val perOutputEqEnabled by viewModel.perOutputEqEnabled.collectAsStateWithLifecycle()
+    val isBulkDownloadsPaused by viewModel.isBulkDownloadsPaused.collectAsStateWithLifecycle()
+    val lyricsCandidates by viewModel.lyricsCandidates.collectAsStateWithLifecycle()
+    val isSearchingLyricsCandidates by viewModel.isSearchingLyricsCandidates.collectAsStateWithLifecycle()
+    val analyticsSnapshot by viewModel.analyticsSnapshot.collectAsStateWithLifecycle()
+    val isRenderingShareCard by viewModel.isRenderingShareCard.collectAsStateWithLifecycle()
+
     val settingsUi by viewModel.userSettingsState.collectAsStateWithLifecycle()
     val likedSongsUi by viewModel.likedSongsState.collectAsStateWithLifecycle()
     val playlistsUi by viewModel.playlistsState.collectAsStateWithLifecycle()
@@ -323,6 +344,10 @@ private fun AuraMusicAppShell(
     var showEqualizerModal by remember { mutableStateOf(false) }
     var showAudioOutputModal by remember { mutableStateOf(false) }
     var showSettingsModal by remember { mutableStateOf(false) }
+    var showV29HubModal by remember { mutableStateOf(false) }
+    var showFindOtherLyricsModal by remember { mutableStateOf(false) }
+    var showAnalyticsModal by remember { mutableStateOf(false) }
+    var trackForShareCardModal by remember { mutableStateOf<Track?>(null) }
     var showRegionModal by remember { mutableStateOf(false) }
     var trackForPlaylistModal by remember { mutableStateOf<Track?>(null) }
 
@@ -433,10 +458,18 @@ private fun AuraMusicAppShell(
     val localizedContext = remember(context, localizedConfig) {
         context.createConfigurationContext(localizedConfig)
     }
+    val baseDensity = LocalDensity.current
+    val scaledDensity = remember(baseDensity, appTextScale) {
+        Density(
+            density = baseDensity.density,
+            fontScale = baseDensity.fontScale * appTextScale.multiplier
+        )
+    }
 
     CompositionLocalProvider(
         LocalContext provides localizedContext,
         LocalConfiguration provides localizedConfig,
+        LocalDensity provides scaledDensity,
         LocalAppLanguage provides activeLanguage,
         LocalLiquidGlassEnabled provides visualEffects.liquidGlassEnabled,
         LocalLiquidBackdropState provides shellBackdrop
@@ -488,8 +521,8 @@ private fun AuraMusicAppShell(
                         }
                     }
                 }
-                val playTrackForActiveMode: (Track, List<Track>, QueueContext) -> Unit = { track, list, ctx ->
-                    viewModel.playTrack(track, list, ctx)
+                val playTrackForActiveMode: (Track, List<Track>, QueueContext, Boolean?) -> Unit = { track, list, ctx, preferVideo ->
+                    viewModel.playTrack(track, list, ctx, preferVideo = preferVideo)
                     if (isKaraokeMode) {
                         isDraggingSheet = false
                         scope.launch {
@@ -663,7 +696,7 @@ private fun AuraMusicAppShell(
                                                 viewModel.setSnowfallEnabled(!visualEffects.snowfallEnabled)
                                             },
                                             onPlayTrack = { track, list ->
-                                                playTrackForActiveMode(track, list, QueueContext.DISCOVERY)
+                                                playTrackForActiveMode(track, list, QueueContext.DISCOVERY, null)
                                             },
                                             onToggleLike = viewModel::toggleLike,
                                             onDownloadTrack = viewModel::downloadTrackForOffline,
@@ -714,7 +747,7 @@ private fun AuraMusicAppShell(
                                             onSignInWithGoogle = signInWithGoogleFromShell,
                                             onSignOut = signOutFromShell,
                                             onPlayTrack = { track, list ->
-                                                playTrackForActiveMode(track, list, QueueContext.LIBRARY_PLAYLIST)
+                                                playTrackForActiveMode(track, list, QueueContext.LIBRARY_PLAYLIST, null)
                                             },
                                             onToggleLike = viewModel::toggleLike,
                                             onDownloadTrack = viewModel::downloadTrackForOffline,
@@ -729,6 +762,16 @@ private fun AuraMusicAppShell(
                                             onImportLocalAudio = openLocalAudioPicker,
                                             onOpenEqualizer = { showEqualizerModal = true },
                                             isKaraokeMode = isKaraokeMode,
+                                            downloadedOnlyMode = networkPrefs.downloadedOnlyMode,
+                                            isBulkDownloadsPaused = isBulkDownloadsPaused,
+                                            onOpenAnalytics = {
+                                                viewModel.refreshAnalyticsSnapshot()
+                                                showAnalyticsModal = true
+                                            },
+                                            onToggleDownloadedOnly = viewModel::setDownloadedOnlyMode,
+                                            onPauseAllDownloads = viewModel::pauseAllDownloads,
+                                            onResumeAllDownloads = viewModel::resumeAllDownloads,
+                                            onRetryFailedDownloads = viewModel::retryFailedDownloads,
                                             modifier = Modifier.statusBarsPadding()
                                         )
 
@@ -747,7 +790,14 @@ private fun AuraMusicAppShell(
                                             onDeleteHistory = viewModel::deleteSearchHistoryEntry,
                                             onOpenRegionPicker = { showRegionModal = true },
                                             onPlayTrack = { track, list ->
-                                                playTrackForActiveMode(track, list, QueueContext.DISCOVERY)
+                                                val launchVideo = if (isKaraokeMode) {
+                                                    val src = searchState.karaokeSearchSource
+                                                    (src == KaraokeSearchSource.YOUTUBE_KARAOKE || src == KaraokeSearchSource.YOUTUBE_VIDEO) &&
+                                                        track.isYouTubeVideo
+                                                } else {
+                                                    false
+                                                }
+                                                playTrackForActiveMode(track, list, QueueContext.DISCOVERY, launchVideo)
                                             },
                                             onToggleLike = viewModel::toggleLike,
                                             onDownloadTrack = viewModel::downloadTrackForOffline,
@@ -881,7 +931,7 @@ private fun AuraMusicAppShell(
                             )
                         },
                         onPlayTrack = { track, list ->
-                            playTrackForActiveMode(track, list, QueueContext.DISCOVERY)
+                            playTrackForActiveMode(track, list, QueueContext.DISCOVERY, null)
                         },
                         onToggleLike = viewModel::toggleLike,
                         onDownloadTrack = viewModel::downloadTrackForOffline,
@@ -965,7 +1015,19 @@ private fun AuraMusicAppShell(
                             onNudgeLyricOffset = viewModel::nudgeLyricOffset,
                             onResetLyricOffset = viewModel::resetLyricOffset,
                             onToggleTapSyncMode = viewModel::toggleTapSyncMode,
-                            onSyncLineAt = { lineMs -> viewModel.syncLyricsToLine(lineMs, tapSyncDoneTemplate) }
+                            onSyncLineAt = { lineMs -> viewModel.syncLyricsToLine(lineMs, tapSyncDoneTemplate) },
+                            isDisliked = playerState.currentTrack?.id in blocklistState.dislikedTrackIds,
+                            showRomanization = lyricsPrefs.showRomanization,
+                            onToggleRomanization = viewModel::setShowRomanization,
+                            onOpenFindOtherLyrics = {
+                                viewModel.searchOtherLyricsForCurrentTrack()
+                                showFindOtherLyricsModal = true
+                            },
+                            onOpenShareCard = { trackForShareCardModal = playerState.currentTrack },
+                            onToggleDislike = { playerState.currentTrack?.let(viewModel::toggleDislikeTrack) },
+                            onBlockTrack = { playerState.currentTrack?.let(viewModel::blockTrack) },
+                            onBlockArtist = { playerState.currentTrack?.artist?.let(viewModel::blockArtist) },
+                            onToggleVideoMode = viewModel::toggleKaraokeVideoMode
                         )
                     }
                 }
@@ -1015,7 +1077,21 @@ private fun AuraMusicAppShell(
                     onChangeVirtualizer = viewModel::setEqualizerVirtualizer,
                     onChangePreampDb = viewModel::setEqualizerPreampDb,
                     onReset = viewModel::resetEqualizer,
-                    onDismiss = { showEqualizerModal = false }
+                    onDismiss = { showEqualizerModal = false },
+                    activeOutputName = audioOutputDevice.name,
+                    perOutputEnabled = perOutputEqEnabled,
+                    onTogglePerOutput = viewModel::setPerOutputEqEnabled,
+                    customPresets = customEqPresets,
+                    onSaveCustomPreset = viewModel::saveCustomEqPreset,
+                    onApplyCustomPreset = viewModel::applyCustomEqPreset,
+                    onDeleteCustomPreset = viewModel::deleteCustomEqPreset,
+                    onToggleMonoAudio = viewModel::setEqualizerMonoAudio,
+                    onChangeStereoBalance = viewModel::setEqualizerStereoBalance,
+                    onToggleCrossfeed = viewModel::setEqualizerCrossfeed,
+                    onToggleNightMode = viewModel::setEqualizerNightMode,
+                    onChangeChorusDepth = viewModel::setEqualizerChorusDepth,
+                    onChangeFlangerDepth = viewModel::setEqualizerFlangerDepth,
+                    onChangeDistortionDrive = viewModel::setEqualizerDistortionDrive
                 )
             }
 
@@ -1123,7 +1199,108 @@ private fun AuraMusicAppShell(
                         importLibraryBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                     },
                     onSave = viewModel::saveServerSettings,
-                    onDismiss = { showSettingsModal = false }
+                    onDismiss = { showSettingsModal = false },
+                    onOpenV29SettingsHub = {
+                        showSettingsModal = false
+                        showV29HubModal = true
+                    }
+                )
+            }
+
+            if (showV29HubModal) {
+                V29SettingsHubModal(
+                    lyricsPrefs = lyricsPrefs,
+                    networkPrefs = networkPrefs,
+                    textScale = appTextScale,
+                    blocklist = blocklistState,
+                    accentColor = accentColor,
+                    onToggleLyricsProvider = viewModel::toggleLyricsProvider,
+                    onMoveLyricsProvider = viewModel::moveLyricsProvider,
+                    onTogglePreferWordByWord = viewModel::setPreferWordByWord,
+                    onTogglePreferYoutubeTranscripts = viewModel::setPreferYoutubeTranscripts,
+                    onToggleAllowAutoCaptions = viewModel::setAllowAutoCaptions,
+                    onToggleRomanization = viewModel::setShowRomanization,
+                    onSelectDnsPreset = viewModel::selectSecureDnsPreset,
+                    onSaveCustomDnsUrl = viewModel::saveCustomDnsUrl,
+                    onSelectWifiQuality = viewModel::setWifiQuality,
+                    onSelectMobileQuality = viewModel::setMobileQuality,
+                    onSelectDownloadQuality = viewModel::setDownloadQuality,
+                    onToggleSmallArtworkMobile = viewModel::setSmallArtworkOnMobileData,
+                    onToggleDownloadedOnly = viewModel::setDownloadedOnlyMode,
+                    onToggleAutoDownloadPlaylists = viewModel::setAutoDownloadPlaylistTracks,
+                    onSelectTextScale = viewModel::setAppTextScale,
+                    onToggleSkipDisliked = viewModel::setSkipDislikedSongs,
+                    onUnblockTrack = viewModel::unblockTrack,
+                    onUnblockArtist = viewModel::unblockArtist,
+                    onDismiss = { showV29HubModal = false }
+                )
+            }
+
+            if (showFindOtherLyricsModal) {
+                val activeTrack = playerState.currentTrack
+                FindOtherLyricsModal(
+                    trackTitle = activeTrack?.title.orEmpty(),
+                    candidates = lyricsCandidates,
+                    isLoading = isSearchingLyricsCandidates,
+                    hasPinnedOverride = activeTrack != null && viewModel.hasPinnedLyricsForTrack(activeTrack.id),
+                    accentColor = accentColor,
+                    onSelectCandidate = { candidate ->
+                        viewModel.pinLyricsCandidate(candidate)
+                        showFindOtherLyricsModal = false
+                    },
+                    onRevertToAutomatic = {
+                        viewModel.revertCurrentTrackLyricsToAutomatic()
+                        showFindOtherLyricsModal = false
+                    },
+                    onRefresh = viewModel::searchOtherLyricsForCurrentTrack,
+                    onDismiss = { showFindOtherLyricsModal = false }
+                )
+            }
+
+            if (showAnalyticsModal) {
+                ListeningAnalyticsModal(
+                    snapshot = analyticsSnapshot,
+                    accentColor = accentColor,
+                    onSelectRange = viewModel::selectAnalyticsRange,
+                    onDismiss = { showAnalyticsModal = false }
+                )
+            }
+
+            trackForShareCardModal?.let { shareTrack ->
+                val suggestedLine = remember(lyricsState, playerState.positionMs) {
+                    val synced = lyricsState as? com.example.model.LyricsState.Synced
+                    if (synced != null && synced.lines.isNotEmpty()) {
+                        synced.lines.lastOrNull { it.timeMs <= playerState.positionMs }?.text
+                            ?: synced.lines.firstOrNull()?.text
+                    } else null
+                }
+                ShareCardModal(
+                    track = shareTrack,
+                    suggestedLyricLine = suggestedLine,
+                    accentColor = accentColor,
+                    isRendering = isRenderingShareCard,
+                    onShareImageCard = { quote ->
+                        viewModel.shareTrackAsImageCard(
+                            track = shareTrack,
+                            lyricQuote = quote,
+                            accentArgb = accentColor.toArgb()
+                        )
+                    },
+                    onShareTextLink = {
+                        val shareUrl = shareTrack.streamUrl?.takeIf { it.startsWith("http") }
+                            ?: "https://music.youtube.com/watch?v=${shareTrack.id}"
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "${shareTrack.title} — ${shareTrack.artist}\n$shareUrl"
+                            )
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(sendIntent, shareTrack.title))
+                        }
+                    },
+                    onDismiss = { trackForShareCardModal = null }
                 )
             }
 

@@ -40,6 +40,7 @@ import com.example.model.RepeatMode
 import com.example.model.SleepTimerMode
 import com.example.model.Track
 import com.example.model.TrackSource
+import com.example.model.isYouTubeVideo
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +90,8 @@ data class PlayerState(
     val audioBitrateKbps: Int? = null,
     val audioSampleRateHz: Int? = null,
     val audioCodecLabel: String? = null,
+    val isVideoModeActive: Boolean = false,
+    val isLoadingVideoStream: Boolean = false,
     val lastError: String? = null
 )
 
@@ -97,6 +100,7 @@ private data class ResolvedTrackMedia(
     val fallbackUrls: List<String>,
     val mediaItem: MediaItem,
     val usedDemoFallback: Boolean = false,
+    val isVideoStream: Boolean = false,
     val notice: String? = null,
     val cacheableCandidateUrls: List<String> = emptyList()
 )
@@ -150,16 +154,43 @@ class AuraPlayerController(
     private var pendingTrack: Track? = null
     private var fallbackAttemptedTrackId: String? = null
     private var backupEngineAttemptedTrackId: String? = null
+    private var videoAudioFallbackTrackId: String? = null
     private var remainingCandidateUrls: ArrayDeque<String> = ArrayDeque()
 
     @Volatile
     var audioQuality: AudioQuality = AudioQuality.HIGH
 
     @Volatile
+    var preferVideoPlayback: Boolean = false
+
+    @Volatile
     var fadeTransitionEnabled: Boolean = true
 
     @Volatile
     var fadeDurationMs: Int = 3000
+
+    /** v2.9: Skip disliked/blocked tracks automatically during queue/radio advancement. */
+    @Volatile
+    var shouldAutoSkipTrack: ((Track) -> Boolean)? = null
+
+    /** v2.9: Reports real listened duration (ms) when a track session ends or switches. */
+    @Volatile
+    var onListeningSessionRecorded: ((Track, Long) -> Unit)? = null
+
+    private var activeAnalyticsTrack: Track? = null
+    private var activeAnalyticsListenedMs: Long = 0L
+    private var lastAnalyticsPollMs: Long = 0L
+
+    private fun flushListeningSession() {
+        val track = activeAnalyticsTrack
+        val ms = activeAnalyticsListenedMs
+        activeAnalyticsTrack = null
+        activeAnalyticsListenedMs = 0L
+        lastAnalyticsPollMs = 0L
+        if (track != null && ms >= 5_000L) {
+            onListeningSessionRecorded?.invoke(track, ms)
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -210,10 +241,11 @@ class AuraPlayerController(
             val resumePosMs = (mediaController?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0L)
             val currentUriScheme = mediaController?.currentMediaItem?.localConfiguration?.uri?.scheme
             if (active != null && (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)) {
+                val activeVideoMode = preferVideoPlayback && active.isYouTubeVideo
                 if (currentUriScheme == "file") {
                     // Only delete cached local file if the error actually happened while playing it
                     AuraMediaCache.deleteCompletedTrackFile(appContext, active.id, audioQuality)
-                } else {
+                } else if (!activeVideoMode) {
                     // If background anti-drop cache already finished downloading this track, seamlessly
                     // resume from local flash storage at the exact playback position!
                     val readyLocal = AuraMediaCache.getCompletedTrackFile(appContext, active.id, audioQuality)
@@ -226,7 +258,7 @@ class AuraPlayerController(
                 youtubeService.invalidateStreamCache(if (active.sourceType == TrackSource.SOUNDCLOUD) active.streamUrl else active.id)
                 val nextUrl = remainingCandidateUrls.removeFirstOrNull()
                 if (!nextUrl.isNullOrBlank()) {
-                    Log.w(TAG, "Retrying alternate extracted audio format at ${resumePosMs}ms for ${active.id}")
+                    Log.w(TAG, "Retrying alternate extracted stream at ${resumePosMs}ms for ${active.id}")
                     loadAndPlayTrack(active, overrideUri = Uri.parse(nextUrl), resumePositionMs = resumePosMs)
                     return
                 }
@@ -234,6 +266,17 @@ class AuraPlayerController(
                     backupEngineAttemptedTrackId = active.id
                     Log.w(TAG, "Trying backup extraction engine at ${resumePosMs}ms for ${active.id}")
                     loadAndPlayTrack(active, useBackupExtractor = true, resumePositionMs = resumePosMs)
+                    return
+                }
+                if (activeVideoMode && videoAudioFallbackTrackId != active.id) {
+                    videoAudioFallbackTrackId = active.id
+                    preferVideoPlayback = false
+                    backupEngineAttemptedTrackId = null
+                    remainingCandidateUrls.clear()
+                    AuraVideoSurfaceHost.resetVideoFrame()
+                    _state.update { it.copy(isVideoModeActive = false, isLoadingVideoStream = false) }
+                    onToast("Không phát được video YouTube — chuyển sang nhạc nền")
+                    loadAndPlayTrack(active, resumePositionMs = resumePosMs)
                     return
                 }
                 if (fallbackAttemptedTrackId != active.id) {
@@ -244,7 +287,14 @@ class AuraPlayerController(
                 }
             }
             AudioSpectrumBus.reset()
-            _state.update { it.copy(isPlaying = false, isBuffering = false, lastError = error.localizedMessage) }
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    isLoadingVideoStream = false,
+                    lastError = error.localizedMessage
+                )
+            }
             onToast("Playback interrupted — switching or retrying may help")
         }
     }
@@ -387,6 +437,22 @@ class AuraPlayerController(
                         }
                     }
                 }
+                // v2.9 real listening session timer (counts only while actively playing)
+                val activeTrack = _state.value.currentTrack
+                val nowWallMs = System.currentTimeMillis()
+                if (activeTrack != null) {
+                    if (activeAnalyticsTrack?.id != activeTrack.id) {
+                        flushListeningSession()
+                        activeAnalyticsTrack = activeTrack
+                        lastAnalyticsPollMs = nowWallMs
+                    } else if (ctrl?.isPlaying == true) {
+                        val delta = (nowWallMs - lastAnalyticsPollMs).coerceIn(0L, 1_500L)
+                        activeAnalyticsListenedMs += delta
+                        lastAnalyticsPollMs = nowWallMs
+                    } else {
+                        lastAnalyticsPollMs = nowWallMs
+                    }
+                }
                 delay(120L)
             }
         }
@@ -396,24 +462,48 @@ class AuraPlayerController(
         if (current.queue.size <= 1) {
             return if (current.repeatMode == RepeatMode.ALL && current.queue.size == 1) 0 else null
         }
-        return when {
-            current.shuffleEnabled -> {
-                val pinned = plannedShuffleNextIndex
-                if (pinned != null && pinned in current.queue.indices && pinned != current.currentIndex) {
-                    pinned
-                } else {
-                    var randomIdx = current.queue.indices.random()
-                    if (randomIdx == current.currentIndex) {
-                        randomIdx = (randomIdx + 1) % current.queue.size
-                    }
-                    plannedShuffleNextIndex = randomIdx
-                    randomIdx
+        val skipPredicate = shouldAutoSkipTrack
+        if (current.shuffleEnabled) {
+            val pinned = plannedShuffleNextIndex
+            if (pinned != null && pinned in current.queue.indices && pinned != current.currentIndex) {
+                val pinnedTrack = current.queue[pinned]
+                if (skipPredicate == null || !skipPredicate(pinnedTrack)) {
+                    return pinned
                 }
             }
-            current.currentIndex + 1 < current.queue.size -> current.currentIndex + 1
-            current.repeatMode == RepeatMode.ALL -> 0
-            else -> null
+            val eligible = current.queue.indices.filter { idx ->
+                idx != current.currentIndex && (skipPredicate == null || !skipPredicate(current.queue[idx]))
+            }
+            val chosen = if (eligible.isNotEmpty()) {
+                eligible.random()
+            } else {
+                (current.currentIndex + 1) % current.queue.size
+            }
+            plannedShuffleNextIndex = chosen
+            return chosen
         }
+
+        // Linear scan skipping disliked/blocked tracks up to one full pass
+        val total = current.queue.size
+        var candidate = current.currentIndex + 1
+        var checked = 0
+        while (checked < total) {
+            if (candidate >= total) {
+                if (current.repeatMode == RepeatMode.ALL) {
+                    candidate = 0
+                } else {
+                    return null
+                }
+            }
+            if (candidate == current.currentIndex && checked > 0) return null
+            val candidateTrack = current.queue[candidate]
+            if (skipPredicate == null || !skipPredicate(candidateTrack)) {
+                return candidate
+            }
+            candidate++
+            checked++
+        }
+        return if (current.currentIndex + 1 < total) current.currentIndex + 1 else if (current.repeatMode == RepeatMode.ALL) 0 else null
     }
 
     @OptIn(UnstableApi::class)
@@ -450,6 +540,7 @@ class AuraPlayerController(
     }
 
     private fun maybePreloadNextTrack(currentState: PlayerState) {
+        if (preferVideoPlayback) return
         val nextIndex = peekNextQueueIndex(currentState) ?: return
         val nextTrack = currentState.queue.getOrNull(nextIndex) ?: return
 
@@ -790,11 +881,41 @@ class AuraPlayerController(
         return matching + rest
     }
 
+    fun setVideoPlaybackEnabled(
+        enabled: Boolean,
+        reloadCurrentIfYouTube: Boolean = true
+    ) {
+        val previous = preferVideoPlayback
+        preferVideoPlayback = enabled
+        val active = _state.value.currentTrack
+        val canUseVideo = enabled && (active?.isYouTubeVideo == true)
+        _state.update {
+            it.copy(
+                isVideoModeActive = canUseVideo,
+                isLoadingVideoStream = canUseVideo && reloadCurrentIfYouTube && previous != enabled
+            )
+        }
+        if (!enabled) {
+            AuraVideoSurfaceHost.resetVideoFrame()
+        }
+        if (reloadCurrentIfYouTube && previous != enabled && active != null && active.isYouTubeVideo) {
+            val resumeMs = (mediaController?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0L)
+            AuraVideoSurfaceHost.resetVideoFrame()
+            loadAndPlayTrack(active, resumePositionMs = resumeMs)
+        }
+    }
+
     fun playTrack(
         track: Track,
         newQueue: List<Track>? = null,
-        context: QueueContext = QueueContext.DISCOVERY
+        context: QueueContext = QueueContext.DISCOVERY,
+        preferVideo: Boolean? = null
     ) {
+        if (preferVideo != null) {
+            preferVideoPlayback = preferVideo
+        }
+        val activeVideo = preferVideoPlayback && track.isYouTubeVideo
+        AuraVideoSurfaceHost.resetVideoFrame()
         cancelActiveCrossfade()
         releasePreloadedDeck()
         relatedQueueJob?.cancel()
@@ -832,6 +953,8 @@ class AuraPlayerController(
                 positionMs = 0L,
                 durationMs = track.durationSec * 1000L,
                 isBuffering = true,
+                isVideoModeActive = activeVideo,
+                isLoadingVideoStream = activeVideo,
                 lastError = null
             )
         }
@@ -1124,13 +1247,18 @@ class AuraPlayerController(
      * Swaps the currently playing track in-place with a dedicated Karaoke Beat version
      * without disturbing the rest of the KTV room queue.
      */
-    fun replaceActiveTrackWithBeat(beatTrack: Track) {
+    fun replaceActiveTrackWithBeat(beatTrack: Track, preferVideo: Boolean? = null) {
+        if (preferVideo != null) {
+            preferVideoPlayback = preferVideo
+        }
         val current = _state.value
         val activeIdx = current.currentIndex
         if (current.queue.isEmpty() || activeIdx !in current.queue.indices) {
-            playTrack(beatTrack, listOf(beatTrack), QueueContext.DISCOVERY)
+            playTrack(beatTrack, listOf(beatTrack), QueueContext.DISCOVERY, preferVideo = preferVideo)
             return
         }
+        val activeVideo = preferVideoPlayback && beatTrack.isYouTubeVideo
+        AuraVideoSurfaceHost.resetVideoFrame()
         cancelActiveCrossfade()
         releasePreloadedDeck()
         plannedShuffleNextIndex = null
@@ -1144,7 +1272,9 @@ class AuraPlayerController(
                 currentIndex = activeIdx,
                 positionMs = 0L,
                 durationMs = beatTrack.durationSec * 1000L,
-                isBuffering = true
+                isBuffering = true,
+                isVideoModeActive = activeVideo,
+                isLoadingVideoStream = activeVideo
             )
         }
         onTrackChanged(beatTrack)
@@ -1170,7 +1300,7 @@ class AuraPlayerController(
 
         // If user skips into a track that was ALREADY preloaded during the 30s window, do an instant sync crossfade!
         val readyDeck = preloadedDeck
-        if (readyDeck != null && readyDeck.isReady && readyDeck.track.id == target.id &&
+        if (!preferVideoPlayback && readyDeck != null && readyDeck.isReady && readyDeck.track.id == target.id &&
             fadeTransitionEnabled && mediaController?.isPlaying == true && !isCrossfadingActive
         ) {
             preloadedDeck = null
@@ -1182,6 +1312,8 @@ class AuraPlayerController(
             return
         }
 
+        val activeVideo = preferVideoPlayback && target.isYouTubeVideo
+        AuraVideoSurfaceHost.resetVideoFrame()
         cancelActiveCrossfade()
         releasePreloadedDeck()
         plannedShuffleNextIndex = null
@@ -1192,7 +1324,9 @@ class AuraPlayerController(
                 currentIndex = index,
                 positionMs = 0L,
                 durationMs = target.durationSec * 1000L,
-                isBuffering = true
+                isBuffering = true,
+                isVideoModeActive = activeVideo,
+                isLoadingVideoStream = activeVideo
             )
         }
         onTrackChanged(target)
@@ -1282,16 +1416,22 @@ class AuraPlayerController(
         var fallbacks: List<String> = emptyList()
         var cacheableCandidates: List<String> = emptyList()
         var usedDemo = false
+        var isVideoStream = false
         var notice: String? = null
 
-        val offlineLocalFile = if (overrideUri == null && !forceDemoFallback && !useBackupExtractor) {
+        val wantsYouTubeVideo = preferVideoPlayback && track.isYouTubeVideo && !forceDemoFallback && overrideUri == null
+
+        val offlineLocalFile = if (!wantsYouTubeVideo && overrideUri == null && !forceDemoFallback && !useBackupExtractor) {
             OfflineDownloadManager.getOfflineAudioFile(appContext, track.id)
         } else {
             null
         }
 
         val resolvedUri: Uri? = when {
-            overrideUri != null -> overrideUri
+            overrideUri != null -> {
+                isVideoStream = preferVideoPlayback && track.isYouTubeVideo
+                overrideUri
+            }
             offlineLocalFile != null -> {
                 Log.d(TAG, "Offline-first 0ms local playback for ${track.title}")
                 Uri.fromFile(offlineLocalFile)
@@ -1300,6 +1440,63 @@ class AuraPlayerController(
                 usedDemo = true
                 val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
                 DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+            }
+            wantsYouTubeVideo && useBackupExtractor -> {
+                val videoResult = youtubeService.extractBackupVideoStream(track.id, audioQuality)
+                if (!videoResult.streamUrl.isNullOrBlank()) {
+                    fallbacks = videoResult.fallbackUrls
+                    isVideoStream = true
+                    Uri.parse(videoResult.streamUrl)
+                } else {
+                    // Graceful degradation: fall back to audio stream instead of dead silence
+                    val audioResult = youtubeService.extractBackupAudioStream(track.id, audioQuality)
+                    if (!audioResult.streamUrl.isNullOrBlank()) {
+                        fallbacks = audioResult.fallbackUrls
+                        notice = "Video YouTube tạm gián đoạn — đang phát nhạc nền"
+                        Uri.parse(audioResult.streamUrl)
+                    } else {
+                        usedDemo = true
+                        notice = "Stream unavailable — playing AuraMusic ambient fallback"
+                        val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                        DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                    }
+                }
+            }
+            wantsYouTubeVideo -> {
+                val primaryVideo = youtubeService.extractVideoStream(track.id, audioQuality)
+                if (!primaryVideo.streamUrl.isNullOrBlank()) {
+                    fallbacks = primaryVideo.fallbackUrls
+                    isVideoStream = true
+                    Uri.parse(primaryVideo.streamUrl)
+                } else {
+                    youtubeService.invalidateStreamCache(track.id)
+                    val backupVideo = youtubeService.extractBackupVideoStream(track.id, audioQuality)
+                    if (!backupVideo.streamUrl.isNullOrBlank()) {
+                        fallbacks = backupVideo.fallbackUrls
+                        isVideoStream = true
+                        Uri.parse(backupVideo.streamUrl)
+                    } else {
+                        // Video unavailable — seamlessly play YouTube audio stream
+                        val audioFallback = youtubeService.extractAudioStream(track.id, audioQuality)
+                        if (!audioFallback.streamUrl.isNullOrBlank()) {
+                            fallbacks = audioFallback.fallbackUrls
+                            notice = "Video YouTube không khả dụng — đang phát âm thanh"
+                            Uri.parse(audioFallback.streamUrl)
+                        } else {
+                            val backupAudio = youtubeService.extractBackupAudioStream(track.id, audioQuality)
+                            if (!backupAudio.streamUrl.isNullOrBlank()) {
+                                fallbacks = backupAudio.fallbackUrls
+                                notice = "Video YouTube không khả dụng — đang phát âm thanh"
+                                Uri.parse(backupAudio.streamUrl)
+                            } else {
+                                usedDemo = true
+                                notice = "Stream unavailable — playing AuraMusic ambient fallback"
+                                val fallbackTrack = DemoCatalog.tracks[kotlin.math.abs(track.id.hashCode()) % DemoCatalog.tracks.size]
+                                DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
+                            }
+                        }
+                    }
+                }
             }
             useBackupExtractor -> {
                 val result = youtubeService.extractBackupAudioStream(track.id, audioQuality)
@@ -1422,9 +1619,9 @@ class AuraPlayerController(
             .setMediaUri(resolvedUri)
             .build()
 
-        // Local file:// URIs play straight from complete 100% disk file without SimpleCache wrapping
+        // Video streams & local files bypass audio-only SimpleCache so we never evict cached music tracks
         val isLocalFile = resolvedUri.scheme == "file"
-        val cacheKey = if (!isLocalFile && !usedDemo &&
+        val cacheKey = if (!isVideoStream && !isLocalFile && !usedDemo &&
             (track.sourceType == TrackSource.PIPED || track.sourceType == TrackSource.SOUNDCLOUD)
         ) {
             AuraMediaCache.audioCacheKey(track.id, audioQuality)
@@ -1445,8 +1642,9 @@ class AuraPlayerController(
             fallbackUrls = fallbacks,
             mediaItem = mediaItem,
             usedDemoFallback = usedDemo,
+            isVideoStream = isVideoStream,
             notice = notice,
-            cacheableCandidateUrls = cacheableCandidates
+            cacheableCandidateUrls = if (isVideoStream) emptyList() else cacheableCandidates
         )
     }
 
@@ -1465,6 +1663,7 @@ class AuraPlayerController(
         if (!forceDemoFallback && !useBackupExtractor && overrideUri == null) {
             fallbackAttemptedTrackId = null
             backupEngineAttemptedTrackId = null
+            videoAudioFallbackTrackId = null
             remainingCandidateUrls.clear()
         }
         loadTrackJob?.cancel()
@@ -1488,17 +1687,29 @@ class AuraPlayerController(
 
                 if (resolved == null) {
                     withContext(Dispatchers.Main) { controller.volume = 1.0f }
-                    _state.update { it.copy(isBuffering = false, isPlaying = false) }
+                    _state.update { it.copy(isBuffering = false, isPlaying = false, isLoadingVideoStream = false) }
                     return@launch
+                }
+
+                _state.update {
+                    it.copy(
+                        isVideoModeActive = resolved.isVideoStream,
+                        isLoadingVideoStream = false
+                    )
                 }
 
                 if (resolved.usedDemoFallback) {
                     fallbackAttemptedTrackId = track.id
                     if (!useBackupExtractor) backupEngineAttemptedTrackId = track.id
                     resolved.notice?.let(onToast)
-                } else if (resolved.fallbackUrls.isNotEmpty()) {
-                    remainingCandidateUrls.clear()
-                    remainingCandidateUrls.addAll(resolved.fallbackUrls)
+                } else {
+                    if (!resolved.notice.isNullOrBlank()) {
+                        onToast(resolved.notice)
+                    }
+                    if (resolved.fallbackUrls.isNotEmpty()) {
+                        remainingCandidateUrls.clear()
+                        remainingCandidateUrls.addAll(resolved.fallbackUrls)
+                    }
                 }
 
                 withContext(Dispatchers.Main) {
@@ -1680,8 +1891,11 @@ class AuraPlayerController(
             var remaining = totalMs
             while (remaining > 0L && isActive) {
                 delay(1000L)
-                remaining = (remaining - 1000L).coerceAtLeast(0L)
-                _state.update { it.copy(sleepTimerRemainingMs = remaining) }
+                // v2.9 Bug Fix: Pause-aware sleep timer — only count down while audio is playing
+                if (_state.value.isPlaying) {
+                    remaining = (remaining - 1000L).coerceAtLeast(0L)
+                    _state.update { it.copy(sleepTimerRemainingMs = remaining) }
+                }
             }
             if (isActive) {
                 withContext(Dispatchers.Main) {
@@ -1695,6 +1909,7 @@ class AuraPlayerController(
     }
 
     private fun handleTrackEnded() {
+        flushListeningSession()
         val current = _state.value
         if (current.sleepTimerMode == SleepTimerMode.END_OF_TRACK) {
             mediaController?.pause()
@@ -1709,7 +1924,7 @@ class AuraPlayerController(
             }
             RepeatMode.ALL -> skipNext()
             RepeatMode.OFF -> {
-                if (current.currentIndex + 1 < current.queue.size || current.shuffleEnabled) {
+                if (peekNextQueueIndex(current) != null) {
                     skipNext()
                 } else {
                     _state.update { it.copy(isPlaying = false) }

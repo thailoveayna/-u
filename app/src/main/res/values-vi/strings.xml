@@ -186,9 +186,21 @@
     <string name="intro_music_subtitle">Chế độ nghe nhạc chuẩn phòng thu</string>
     <string name="karaoke_home_picks_title">Bài Hát Karaoke Hot</string>
     <string name="karaoke_home_trending_title">Top Bài Dễ Hát Hôm Nay</string>
-    <string name="karaoke_search_placeholder">Tìm bài hát hoặc bản Karaoke YouTube…</string>
-    <string name="karaoke_source_studio_sync">Khớp lời 100%</string>
-    <string name="karaoke_source_youtube_beat">Karaoke YouTube</string>
+    <string name="karaoke_search_placeholder">Tìm bài hát, Beat Karaoke hoặc Video YouTube…</string>
+    <string name="karaoke_source_studio_sync">Khớp lời</string>
+    <string name="karaoke_source_youtube_beat">Karaoke YT</string>
+    <string name="karaoke_source_youtube_video">Video YouTube</string>
+    <string name="karaoke_yt_video_badge">YT VIDEO</string>
+    <string name="karaoke_video_toggle_on">Đang bật Video</string>
+    <string name="karaoke_video_toggle_off">Xem Video YT</string>
+    <string name="karaoke_video_loading">Đang tải video YouTube…</string>
+    <string name="karaoke_video_fullscreen">Toàn màn hình video</string>
+    <string name="karaoke_video_split_view">Chia video &amp; lời</string>
+    <string name="karaoke_video_exit">Tắt video (chỉ nghe nhạc)</string>
+    <string name="karaoke_video_rewind_10s">Tua lùi 10 giây</string>
+    <string name="karaoke_video_forward_10s">Tua tới 10 giây</string>
+    <string name="cd_play">Phát</string>
+    <string name="cd_pause">Tạm dừng</string>
     <string name="karaoke_vocal_preset_standard">Tách chuẩn</string>
     <string name="karaoke_vocal_preset_ultra">Tách cực mạnh</string>
     <string name="karaoke_vocal_preset_guide">Hát cùng</string>
@@ -245,4 +257,102 @@
     <string name="audio_studio_alarm">Chuông báo</string>
     <string name="audio_studio_settings">Cài đặt</string>
     <string name="audio_studio_done">Hoàn tất</string>
+
+    <!-- SimpMusic v2.9 Pro Studio Features -->
+    <string name="close_action">Đóng</string>
+    <string name="save_action">Lưu</string>
+    <string name="delete_action">Xóa</string>
+    <string name="retry_action">Thử lại</string>
+    <string name="v29_open_action">Mở</string>
+    <string name="v29_hub_title">Trung tâm Pro Studio v2.9</string>
+    <string name="v29_hub_subtitle">Đa nguồn lời bài hát, DNS bảo mật, chất lượng mạng, cỡ chữ &amp; danh sách chặn</string>
+    <string name="v29_tab_lyrics">Lời nhạc</string>
+    <string name="v29_tab_network">Mạng &amp; Tải</string>
+    <string name="v29_tab_filters">Bộ lọc</string>
+
+    <!-- Lyrics, Your Way & Romanization -->
+    <string name="v29_lyrics_priority_title">Nguồn Lời Bài Hát &amp; Thứ Tự Ưu Tiên</string>
+    <string name="v29_prefer_word_by_word">Ưu tiên lời khớp từng chữ</string>
+    <string name="v29_prefer_word_by_word_desc">Tự động chọn bản lời đồng bộ theo từng âm tiết khi có sẵn</string>
+    <string name="v29_prefer_yt_transcripts">Ưu tiên phụ đề YouTube</string>
+    <string name="v29_prefer_yt_transcripts_desc">Thử lấy bản lời theo thời gian từ YouTube trước các nguồn khác</string>
+    <string name="v29_allow_auto_captions">Cho phép phụ đề tự động</string>
+    <string name="v29_allow_auto_captions_desc">Dùng phụ đề YouTube tự sinh khi bài hát chưa có bản chính thức</string>
+    <string name="v29_romanization_toggle">Phiên âm Latin mở rộng</string>
+    <string name="v29_romanization_toggle_desc">Phiên âm tiếng Nhật, Hàn, Nga, Hy Lạp, Georgia, Bengal, Tamil, Telugu, Gujarati, Kannada, Malayalam</string>
+    <string name="v29_romanize_short">Phiên âm</string>
+    <string name="v29_find_other_lyrics">Tìm nguồn lời khác</string>
+    <string name="v29_searching_lyrics_sources">Đang tìm trên tất cả nguồn lời đã bật…</string>
+    <string name="v29_no_lyrics_candidates">Chưa tìm thấy bản lời thay thế</string>
+    <string name="v29_no_lyrics_candidates_hint">Hãy bật thêm nguồn trong Trung tâm Pro Studio v2.9 hoặc thử tải lại.</string>
+    <string name="v29_lyrics_revert_auto">Quay về chọn tự động</string>
+    <string name="v29_lyrics_revert_auto_desc">Bỏ ghim bản lời thủ công cho bài hát này</string>
+    <string name="v29_badge_word_synced">KHỚP TỪ</string>
+    <string name="v29_badge_synced">ĐỒNG BỘ</string>
+    <string name="v29_badge_plain">VĂN BẢN</string>
+
+    <!-- Studio DSP FX & Per-Output EQ -->
+    <string name="v29_eq_per_output_title">Tự động EQ theo thiết bị</string>
+    <string name="v29_eq_save_preset">Lưu cấu hình</string>
+    <string name="v29_eq_preset_name_hint">Tên cấu hình EQ của bạn</string>
+    <string name="v29_studio_effects_title">Hiệu ứng Studio DSP</string>
+    <string name="v29_fx_mono_audio">Âm thanh Mono</string>
+    <string name="v29_fx_crossfeed">Crossfeed tai nghe</string>
+    <string name="v29_fx_night_mode">Chế độ Ban đêm (DRC)</string>
+    <string name="v29_fx_balance">Cân bằng Trái / Phải</string>
+    <string name="v29_fx_chorus">Hiệu ứng Chorus</string>
+    <string name="v29_fx_flanger">Hiệu ứng Flanger</string>
+    <string name="v29_fx_distortion">Độ ấm Tube Distortion</string>
+
+    <!-- Secure DNS, Granular Quality & Downloads -->
+    <string name="v29_secure_dns_title">DNS Bảo mật (DNS-over-HTTPS)</string>
+    <string name="v29_granular_quality_title">Chất lượng âm thanh chi tiết</string>
+    <string name="v29_wifi_quality">Phát qua Wi-Fi</string>
+    <string name="v29_mobile_quality">Phát qua dữ liệu di động</string>
+    <string name="v29_download_quality">Chất lượng tải ngoại tuyến</string>
+    <string name="v29_downloads_section_title">Tải xuống &amp; Tiết kiệm dữ liệu</string>
+    <string name="v29_small_artwork_mobile">Ảnh bìa nhỏ khi dùng 4G/5G</string>
+    <string name="v29_small_artwork_mobile_desc">Tải ảnh bìa 256px gọn nhẹ hơn khi kết nối dữ liệu di động</string>
+    <string name="v29_downloaded_only_mode">Chỉ phát nhạc đã tải</string>
+    <string name="v29_downloaded_only_mode_desc">Chỉ phát các bài đã lưu ngoại tuyến để tiết kiệm dung lượng mạng</string>
+    <string name="v29_auto_download_playlists">Tự tải bài mới thêm vào Playlist</string>
+    <string name="v29_auto_download_playlists_desc">Tự động tải về máy mỗi khi bạn thêm bài mới vào danh sách phát</string>
+    <string name="v29_pause_all">Tạm dừng hết</string>
+    <string name="v29_resume_all">Tiếp tục hết</string>
+    <string name="v29_retry_failed">Tải lại lỗi</string>
+
+    <!-- Text Scaling, Blocklist & Dislikes -->
+    <string name="v29_text_size_title">Cỡ chữ toàn ứng dụng</string>
+    <string name="v29_skip_disliked_songs">Tự bỏ qua bài không thích</string>
+    <string name="v29_skip_disliked_songs_desc">Tự động nhảy qua bài đã gắn Không thích trong hàng chờ</string>
+    <string name="v29_dislike_song">Không thích bài này</string>
+    <string name="v29_remove_dislike">Bỏ trạng thái không thích</string>
+    <string name="v29_block_song">Chặn bài hát này</string>
+    <string name="v29_block_artist">Chặn nghệ sĩ này</string>
+    <string name="v29_blocked_tracks">Bài hát đã chặn</string>
+    <string name="v29_blocked_artists">Nghệ sĩ đã chặn</string>
+    <string name="v29_blocklist_empty">Chưa có bài hát hoặc nghệ sĩ nào bị chặn.</string>
+    <string name="v29_unblock_action">Bỏ chặn</string>
+
+    <!-- Listening Analytics & History -->
+    <string name="v29_analytics_title">Thống kê Nghe nhạc</string>
+    <string name="v29_analytics_subtitle">Thời gian nghe, nghệ sĩ hàng đầu, thể loại &amp; lịch sử chi tiết</string>
+    <string name="v29_analytics_7d">7 ngày</string>
+    <string name="v29_analytics_30d">30 ngày</string>
+    <string name="v29_analytics_all">Tất cả</string>
+    <string name="v29_analytics_total_time">Tổng thời gian nghe</string>
+    <string name="v29_analytics_sessions">Lượt phát</string>
+    <string name="v29_analytics_top_genres">Thể loại &amp; Tâm trạng nổi bật</string>
+    <string name="v29_analytics_top_artists">Nghệ sĩ nghe nhiều nhất</string>
+    <string name="v29_analytics_top_song">Bài nghe nhiều nhất</string>
+    <string name="v29_analytics_recent_sessions">Lịch sử nghe gần đây</string>
+    <string name="v29_analytics_empty">Hãy nghe vài bài hát để mở khóa bảng thống kê nghe nhạc của bạn.</string>
+
+    <!-- Share as Image Card -->
+    <string name="v29_share_card_title">Chia sẻ thẻ ảnh bài hát</string>
+    <string name="v29_share_card_subtitle">Tạo poster 1080×1350 phong cách Obsidian Aurora cực đẹp cho Story</string>
+    <string name="v29_share_card_quote_label">Trích dẫn lời bài hát (Tùy chọn)</string>
+    <string name="v29_share_card_quote_hint">Nhập một câu hát bạn tâm đắc…</string>
+    <string name="v29_share_as_image_cta">Chia sẻ thẻ ảnh</string>
+    <string name="v29_share_text_link">Chia sẻ liên kết</string>
 </resources>

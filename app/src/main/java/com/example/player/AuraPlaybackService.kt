@@ -96,6 +96,7 @@ class AuraPlaybackService : MediaSessionService() {
                 }
             }
         })
+        AuraVideoSurfaceHost.attachPlayer(player)
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -127,6 +128,7 @@ class AuraPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         AudioSpectrumBus.reset()
         mediaSession?.run {
+            (player as? ExoPlayer)?.let { AuraVideoSurfaceHost.detachPlayer(it) }
             player.release()
             release()
         }

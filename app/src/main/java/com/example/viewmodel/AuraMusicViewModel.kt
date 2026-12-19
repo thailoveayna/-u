@@ -11,6 +11,7 @@ import com.example.data.AppPreferences
 import com.example.data.AppUpdateCheckResult
 import com.example.data.AppUpdateInfo
 import com.example.data.AppUpdateService
+import com.example.data.AuraV29Preferences
 import com.example.data.BackupImportMode
 import com.example.data.DemoCatalog
 import com.example.data.LibraryRepository
@@ -18,22 +19,34 @@ import com.example.data.LocalGuestLibraryRepository
 import com.example.data.LocalLibraryBackupManager
 import com.example.data.LyricsService
 import com.example.data.MusicRegion
+import com.example.data.NetworkQualityHelper
 import com.example.data.OfflineDownloadManager
 import com.example.data.ParsedLibraryBackup
 import com.example.data.RegionCatalog
 import com.example.data.RegionDetector
+import com.example.data.SecureDnsBus
 import com.example.data.VisualEffectsPrefs
 import com.example.data.YouTubeMusicService
+import com.example.model.AnalyticsRange
+import com.example.model.AnalyticsSnapshot
 import com.example.model.AppExperienceMode
 import com.example.model.AppLanguage
+import com.example.model.AppTextScale
 import com.example.model.AudioQuality
+import com.example.model.BlocklistState
 import com.example.model.CuratedSoundCloudPlaylist
+import com.example.model.CustomEqPreset
 import com.example.model.DownloadStatus
 import com.example.model.KaraokeSearchSource
+import com.example.model.LyricsCandidate
+import com.example.model.LyricsPreferences
+import com.example.model.LyricsProvider
 import com.example.model.LyricsState
 import com.example.model.MoodCategory
+import com.example.model.NetworkQualityPrefs
 import com.example.model.OfflineTrackRecord
 import com.example.model.SearchHistoryEntry
+import com.example.model.SecureDnsPreset
 import com.example.model.SleepTimerMode
 import com.example.model.Track
 import com.example.model.TrackSource
@@ -42,6 +55,7 @@ import com.example.model.UserPlaylist
 import com.example.model.UserSettings
 import com.example.model.formatFileSize
 import com.example.model.isKaraokeBeat
+import com.example.model.isYouTubeVideo
 import com.example.model.sanitizeFirestoreId
 import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputMonitor
@@ -59,6 +73,7 @@ import com.example.player.PlayerState
 import com.example.player.QueueContext
 import com.example.player.VocalRemoverMode
 import com.example.player.VocalRemoverSettings
+import com.example.util.ShareTrackCardRenderer
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -172,12 +187,35 @@ class AuraMusicViewModel(
     val localTracks: StateFlow<List<Track>> = _localTracks.asStateFlow()
 
     private val appPreferences = AppPreferences(appContext)
+    private val v29Preferences = AuraV29Preferences(appContext)
     private val audioOutputMonitor = AudioOutputMonitor(appContext)
     private val offlineManager = OfflineDownloadManager(appContext)
 
     val offlineTracks: StateFlow<List<OfflineTrackRecord>> = offlineManager.offlineTracks
     val downloadStates: StateFlow<Map<String, DownloadStatus>> = offlineManager.downloadStates
     val offlineStorageBytes: StateFlow<Long> = offlineManager.totalStorageBytes
+    val isBulkDownloadsPaused: StateFlow<Boolean> = offlineManager.isBulkPaused
+
+    // SimpMusic v2.9 State Flows
+    val lyricsPrefs: StateFlow<LyricsPreferences> = v29Preferences.lyricsPrefs
+    val networkPrefs: StateFlow<NetworkQualityPrefs> = v29Preferences.networkPrefs
+    val appTextScale: StateFlow<AppTextScale> = v29Preferences.textScale
+    val blocklistState: StateFlow<BlocklistState> = v29Preferences.blocklist
+    val customEqPresets: StateFlow<List<CustomEqPreset>> = v29Preferences.customEqPresets
+    val perOutputEqEnabled: StateFlow<Boolean> = v29Preferences.perOutputEqEnabled
+
+    private val _lyricsCandidates = MutableStateFlow<List<LyricsCandidate>>(emptyList())
+    val lyricsCandidates: StateFlow<List<LyricsCandidate>> = _lyricsCandidates.asStateFlow()
+    private val _isSearchingLyricsCandidates = MutableStateFlow(false)
+    val isSearchingLyricsCandidates: StateFlow<Boolean> = _isSearchingLyricsCandidates.asStateFlow()
+    private var lyricsCandidatesJob: Job? = null
+
+    private val _analyticsRange = MutableStateFlow(AnalyticsRange.THIRTY_DAYS)
+    private val _analyticsSnapshot = MutableStateFlow(v29Preferences.computeAnalytics(AnalyticsRange.THIRTY_DAYS))
+    val analyticsSnapshot: StateFlow<AnalyticsSnapshot> = _analyticsSnapshot.asStateFlow()
+
+    private val _isRenderingShareCard = MutableStateFlow(false)
+    val isRenderingShareCard: StateFlow<Boolean> = _isRenderingShareCard.asStateFlow()
 
     private val _pendingBackupImport = MutableStateFlow<ParsedLibraryBackup?>(null)
     val pendingBackupImport: StateFlow<ParsedLibraryBackup?> = _pendingBackupImport.asStateFlow()
@@ -299,11 +337,41 @@ class AuraMusicViewModel(
         playerController.fadeDurationMs = durationMs
     }
 
-    // --- Studio Equalizer Controls ---
+    // --- Studio Equalizer & v2.9 Per-Output / Studio DSP Controls ---
+
+    private fun currentOutputProfileKey(): String {
+        val dev = audioOutputDevice.value
+        return "${dev.type.name}_${dev.name.trim().lowercase()}"
+    }
 
     private fun applyAndSaveEqualizer(updated: EqualizerSettings) {
         AuraEqualizerBus.update(updated)
-        appPreferences.saveEqualizerSettings(AuraEqualizerBus.current)
+        val normalized = AuraEqualizerBus.current
+        appPreferences.saveEqualizerSettings(normalized)
+        if (v29Preferences.perOutputEqEnabled.value) {
+            v29Preferences.saveEqProfileForOutput(currentOutputProfileKey(), normalized)
+        }
+    }
+
+    fun setPerOutputEqEnabled(enabled: Boolean) {
+        v29Preferences.setPerOutputEqEnabled(enabled)
+        if (enabled) {
+            v29Preferences.saveEqProfileForOutput(currentOutputProfileKey(), AuraEqualizerBus.current)
+        }
+    }
+
+    fun saveCustomEqPreset(name: String) {
+        val saved = v29Preferences.saveCustomEqPreset(name, AuraEqualizerBus.current)
+        showToast("Saved EQ preset \"${saved.name}\"")
+    }
+
+    fun applyCustomEqPreset(preset: CustomEqPreset) {
+        applyAndSaveEqualizer(preset.settings.copy(enabled = true, preset = EqualizerPreset.CUSTOM))
+        showToast("Applied \"${preset.name}\"")
+    }
+
+    fun deleteCustomEqPreset(id: String) {
+        v29Preferences.deleteCustomEqPreset(id)
     }
 
     fun setEqualizerEnabled(enabled: Boolean) {
@@ -368,6 +436,42 @@ class AuraMusicViewModel(
                 preset = EqualizerPreset.CUSTOM,
                 preampDb = db.coerceIn(-6f, 6f)
             )
+        )
+    }
+
+    fun setEqualizerMonoAudio(enabled: Boolean) {
+        applyAndSaveEqualizer(AuraEqualizerBus.current.copy(enabled = true, monoAudio = enabled))
+    }
+
+    fun setEqualizerStereoBalance(balance: Float) {
+        applyAndSaveEqualizer(
+            AuraEqualizerBus.current.copy(enabled = true, stereoBalance = balance.coerceIn(-1f, 1f))
+        )
+    }
+
+    fun setEqualizerCrossfeed(enabled: Boolean) {
+        applyAndSaveEqualizer(AuraEqualizerBus.current.copy(enabled = true, headphoneCrossfeed = enabled))
+    }
+
+    fun setEqualizerNightMode(enabled: Boolean) {
+        applyAndSaveEqualizer(AuraEqualizerBus.current.copy(enabled = true, nightMode = enabled))
+    }
+
+    fun setEqualizerChorusDepth(depth: Float) {
+        applyAndSaveEqualizer(
+            AuraEqualizerBus.current.copy(enabled = true, preset = EqualizerPreset.CUSTOM, chorusDepth = depth.coerceIn(0f, 1f))
+        )
+    }
+
+    fun setEqualizerFlangerDepth(depth: Float) {
+        applyAndSaveEqualizer(
+            AuraEqualizerBus.current.copy(enabled = true, preset = EqualizerPreset.CUSTOM, flangerDepth = depth.coerceIn(0f, 1f))
+        )
+    }
+
+    fun setEqualizerDistortionDrive(drive: Float) {
+        applyAndSaveEqualizer(
+            AuraEqualizerBus.current.copy(enabled = true, preset = EqualizerPreset.CUSTOM, distortionDrive = drive.coerceIn(0f, 1f))
         )
     }
 
@@ -547,6 +651,38 @@ class AuraMusicViewModel(
 
         // Hydrate saved Studio Equalizer settings immediately into the live DSP bus
         AuraEqualizerBus.update(appPreferences.loadEqualizerSettings())
+
+        // Hydrate SimpMusic v2.9 Secure DNS, Granular Quality, Auto-Skip & Listening Analytics
+        val initialNet = v29Preferences.networkPrefs.value
+        SecureDnsBus.configure(initialNet.secureDnsPreset, initialNet.customDnsUrl)
+        NetworkQualityHelper.smallArtworkOnMobileData = initialNet.smallArtworkOnMobileData
+        playerController.audioQuality = NetworkQualityHelper.effectiveStreamingQuality(appContext, initialNet)
+        playerController.shouldAutoSkipTrack = { track ->
+            val bl = v29Preferences.blocklist.value
+            bl.isTrackBlocked(track) || (bl.skipDislikedSongs && bl.isTrackDisliked(track.id))
+        }
+        playerController.onListeningSessionRecorded = { track, listenedMs ->
+            v29Preferences.recordListeningSession(track, listenedMs)
+            _analyticsSnapshot.value = v29Preferences.computeAnalytics(_analyticsRange.value)
+        }
+
+        // Auto-switch per-output Equalizer profile whenever audio output device changes
+        viewModelScope.launch {
+            var lastDeviceKey = currentOutputProfileKey()
+            audioOutputMonitor.activeDevice.collect { dev ->
+                val nextKey = "${dev.type.name}_${dev.name.trim().lowercase()}"
+                if (nextKey != lastDeviceKey) {
+                    lastDeviceKey = nextKey
+                    if (v29Preferences.perOutputEqEnabled.value) {
+                        val savedForDevice = v29Preferences.loadEqProfileForOutput(nextKey)
+                        if (savedForDevice != null) {
+                            AuraEqualizerBus.update(savedForDevice)
+                            showToast("EQ profile loaded for ${dev.name}")
+                        }
+                    }
+                }
+            }
+        }
 
         // Hydrate persisted stream URL cache and hook auto-persistence + pre-warm NewPipe off main thread
         youtubeService.onStreamCacheUpdated = { snapshot ->
@@ -1022,6 +1158,7 @@ class AuraMusicViewModel(
 
             if (targetMode == AppExperienceMode.MUSIC) {
                 KaraokeVocalRemoverBus.setEnabled(false)
+                playerController.setVideoPlaybackEnabled(enabled = false, reloadCurrentIfYouTube = false)
                 _searchState.update {
                     it.copy(
                         beatPriorityOnly = false,
@@ -1214,13 +1351,15 @@ class AuraMusicViewModel(
         usedFallback: Boolean,
         stillLoading: Boolean
     ) {
-        if (mood == MoodCategory.ALL && allTracks.isNotEmpty()) {
-            lastHomeBaseTracks = allTracks
+        val bl = v29Preferences.blocklist.value
+        val filteredAll = allTracks.filterNot { bl.isTrackBlocked(it) }.ifEmpty { allTracks }
+        if (mood == MoodCategory.ALL && filteredAll.isNotEmpty()) {
+            lastHomeBaseTracks = filteredAll
         }
-        val (quickPicks, isPersonalized) = buildPersonalizedQuickPicks(mood, allTracks)
+        val (quickPicks, isPersonalized) = buildPersonalizedQuickPicks(mood, filteredAll)
         val quickPickIds = quickPicks.map { it.id }.toSet()
-        val remaining = allTracks.filterNot { it.id in quickPickIds }
-        val trending = if (remaining.size >= 6) remaining + allTracks.filter { it.id in quickPickIds } else allTracks
+        val remaining = filteredAll.filterNot { it.id in quickPickIds }
+        val trending = if (remaining.size >= 6) remaining + filteredAll.filter { it.id in quickPickIds } else filteredAll
         _homeState.update {
             it.copy(
                 selectedMood = mood,
@@ -1422,12 +1561,16 @@ class AuraMusicViewModel(
             instantSearchJob = viewModelScope.launch {
                 delay(320L)
                 if (_searchState.value.query.trim() != trimmed) return@launch
-                val useYoutubeKaraoke = _appMode.value == AppExperienceMode.KARAOKE &&
+                val isKaraoke = _appMode.value == AppExperienceMode.KARAOKE
+                val useYoutubeKaraoke = isKaraoke &&
                     _searchState.value.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_KARAOKE
+                val useYoutubeVideo = isKaraoke &&
+                    _searchState.value.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_VIDEO
                 val preview = youtubeService.searchMusic(
                     query = trimmed,
                     region = activeRegionSnapshot,
                     prioritizeKaraokeBeat = useYoutubeKaraoke,
+                    youtubeVideoMode = useYoutubeVideo,
                     onPartialResult = { partial ->
                         if (_searchState.value.query.trim() == trimmed && !_searchState.value.hasSearched) {
                             val topInstant = partial.tracks.take(6)
@@ -1500,12 +1643,16 @@ class AuraMusicViewModel(
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             var prefetched = false
-            val useYoutubeKaraoke = _appMode.value == AppExperienceMode.KARAOKE &&
+            val isKaraoke = _appMode.value == AppExperienceMode.KARAOKE
+            val useYoutubeKaraoke = isKaraoke &&
                 _searchState.value.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_KARAOKE
+            val useYoutubeVideo = isKaraoke &&
+                _searchState.value.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_VIDEO
             val result = youtubeService.searchMusic(
                 query = q,
                 region = activeRegionSnapshot,
                 prioritizeKaraokeBeat = useYoutubeKaraoke,
+                youtubeVideoMode = useYoutubeVideo,
                 onPartialResult = { partial ->
                     if (partial.tracks.isNotEmpty()) {
                         _searchState.update {
@@ -1564,13 +1711,19 @@ class AuraMusicViewModel(
         }
     }
 
-    // --- Lyrics ---
+    // --- Lyrics & v2.9 Multi-Source Lyrics / Find Other Lyrics ---
 
     private fun loadLyricsForTrack(track: Track, forceRefresh: Boolean = false) {
         lyricsJob?.cancel()
         _lyricsState.value = LyricsState.Loading
         lyricsJob = viewModelScope.launch {
-            _lyricsState.value = lyricsService.fetchLyrics(track, forceRefresh = forceRefresh)
+            val pinned = if (!forceRefresh) v29Preferences.loadPinnedLyrics(track.id) else null
+            _lyricsState.value = lyricsService.fetchLyrics(
+                track = track,
+                forceRefresh = forceRefresh,
+                preferences = v29Preferences.lyricsPrefs.value,
+                pinnedOverride = pinned
+            )
         }
     }
 
@@ -1578,15 +1731,278 @@ class AuraMusicViewModel(
         playerState.value.currentTrack?.let { loadLyricsForTrack(it, forceRefresh = true) }
     }
 
+    fun hasPinnedLyricsForTrack(trackId: String): Boolean {
+        return v29Preferences.loadPinnedLyrics(trackId) != null
+    }
+
+    fun searchOtherLyricsForCurrentTrack() {
+        val track = playerState.value.currentTrack ?: return
+        lyricsCandidatesJob?.cancel()
+        _isSearchingLyricsCandidates.value = true
+        _lyricsCandidates.value = emptyList()
+        lyricsCandidatesJob = viewModelScope.launch {
+            val list = lyricsService.searchAllLyricsCandidates(track, v29Preferences.lyricsPrefs.value)
+            _lyricsCandidates.value = list
+            _isSearchingLyricsCandidates.value = false
+        }
+    }
+
+    fun pinLyricsCandidate(candidate: LyricsCandidate) {
+        val track = playerState.value.currentTrack ?: return
+        v29Preferences.savePinnedLyrics(track.id, candidate.state)
+        lyricsService.invalidateCache(track.id)
+        _lyricsState.value = candidate.state
+        showToast("Pinned lyrics from ${candidate.provider.displayName}")
+    }
+
+    fun revertCurrentTrackLyricsToAutomatic() {
+        val track = playerState.value.currentTrack ?: return
+        v29Preferences.clearPinnedLyrics(track.id)
+        lyricsService.invalidateCache(track.id)
+        loadLyricsForTrack(track, forceRefresh = true)
+        showToast("Reverted to automatic lyrics")
+    }
+
+    fun toggleLyricsProvider(provider: LyricsProvider, enabled: Boolean) {
+        v29Preferences.updateLyricsPrefs { cur ->
+            cur.copy(
+                sources = cur.sources.map {
+                    if (it.provider == provider) it.copy(enabled = enabled) else it
+                }
+            )
+        }
+        lyricsService.invalidateCache()
+    }
+
+    fun moveLyricsProvider(provider: LyricsProvider, delta: Int) {
+        v29Preferences.updateLyricsPrefs { cur ->
+            val list = cur.sources.toMutableList()
+            val idx = list.indexOfFirst { it.provider == provider }
+            val target = idx + delta
+            if (idx in list.indices && target in list.indices) {
+                val item = list.removeAt(idx)
+                list.add(target, item)
+            }
+            cur.copy(sources = list)
+        }
+        lyricsService.invalidateCache()
+    }
+
+    fun setPreferWordByWord(enabled: Boolean) {
+        v29Preferences.updateLyricsPrefs { it.copy(preferWordByWord = enabled) }
+        lyricsService.invalidateCache()
+    }
+
+    fun setPreferYoutubeTranscripts(enabled: Boolean) {
+        v29Preferences.updateLyricsPrefs { it.copy(preferYoutubeTranscripts = enabled) }
+        lyricsService.invalidateCache()
+    }
+
+    fun setAllowAutoCaptions(enabled: Boolean) {
+        v29Preferences.updateLyricsPrefs { it.copy(allowAutoCaptions = enabled) }
+        lyricsService.invalidateCache()
+    }
+
+    fun setShowRomanization(enabled: Boolean) {
+        v29Preferences.updateLyricsPrefs { it.copy(showRomanization = enabled) }
+    }
+
+    // --- SimpMusic v2.9 Network, Secure DNS, Quality, Text Size, Blocklist, Analytics & Share Card ---
+
+    fun selectSecureDnsPreset(preset: SecureDnsPreset) {
+        v29Preferences.updateNetworkPrefs { it.copy(secureDnsPreset = preset) }
+        val prefs = v29Preferences.networkPrefs.value
+        SecureDnsBus.configure(prefs.secureDnsPreset, prefs.customDnsUrl)
+        showToast("Secure DNS: ${preset.displayName}")
+    }
+
+    fun saveCustomDnsUrl(url: String) {
+        v29Preferences.updateNetworkPrefs { it.copy(secureDnsPreset = SecureDnsPreset.CUSTOM, customDnsUrl = url.trim()) }
+        SecureDnsBus.configure(SecureDnsPreset.CUSTOM, url.trim())
+        showToast("Saved custom Secure DNS")
+    }
+
+    fun setWifiQuality(quality: AudioQuality) {
+        v29Preferences.updateNetworkPrefs { it.copy(wifiQuality = quality) }
+        playerController.audioQuality = NetworkQualityHelper.effectiveStreamingQuality(appContext, v29Preferences.networkPrefs.value)
+    }
+
+    fun setMobileQuality(quality: AudioQuality) {
+        v29Preferences.updateNetworkPrefs { it.copy(mobileQuality = quality) }
+        playerController.audioQuality = NetworkQualityHelper.effectiveStreamingQuality(appContext, v29Preferences.networkPrefs.value)
+    }
+
+    fun setDownloadQuality(quality: AudioQuality) {
+        v29Preferences.updateNetworkPrefs { it.copy(downloadQuality = quality) }
+    }
+
+    fun setSmallArtworkOnMobileData(enabled: Boolean) {
+        v29Preferences.updateNetworkPrefs { it.copy(smallArtworkOnMobileData = enabled) }
+        NetworkQualityHelper.smallArtworkOnMobileData = enabled
+    }
+
+    fun setDownloadedOnlyMode(enabled: Boolean) {
+        v29Preferences.updateNetworkPrefs { it.copy(downloadedOnlyMode = enabled) }
+        showToast(if (enabled) "Downloaded Music Only enabled" else "Online streaming restored")
+    }
+
+    fun setAutoDownloadPlaylistTracks(enabled: Boolean) {
+        v29Preferences.updateNetworkPrefs { it.copy(autoDownloadPlaylistTracks = enabled) }
+    }
+
+    fun setAppTextScale(scale: AppTextScale) {
+        v29Preferences.setTextScale(scale)
+    }
+
+    fun blockTrack(track: Track) {
+        v29Preferences.blockTrack(track)
+        if (playerState.value.currentTrack?.id == track.id) {
+            playerController.skipNext()
+        }
+        _homeState.update { state ->
+            state.copy(
+                quickPicks = state.quickPicks.filterNot { it.id == track.id },
+                trendingTracks = state.trendingTracks.filterNot { it.id == track.id }
+            )
+        }
+        showToast("Blocked \"${track.title}\"")
+    }
+
+    fun unblockTrack(trackId: String) {
+        v29Preferences.unblockTrack(trackId)
+    }
+
+    fun blockArtist(artist: String) {
+        v29Preferences.blockArtist(artist)
+        val norm = artist.trim().lowercase()
+        if (playerState.value.currentTrack?.artist?.lowercase()?.contains(norm) == true) {
+            playerController.skipNext()
+        }
+        _homeState.update { state ->
+            state.copy(
+                quickPicks = state.quickPicks.filterNot { it.artist.lowercase().contains(norm) },
+                trendingTracks = state.trendingTracks.filterNot { it.artist.lowercase().contains(norm) }
+            )
+        }
+        showToast("Blocked artist \"$artist\"")
+    }
+
+    fun unblockArtist(artist: String) {
+        v29Preferences.unblockArtist(artist)
+    }
+
+    fun toggleDislikeTrack(track: Track) {
+        val nowDisliked = v29Preferences.toggleDislikeTrack(track.id)
+        if (nowDisliked) {
+            showToast("Disliked \"${track.title}\"")
+            if (v29Preferences.blocklist.value.skipDislikedSongs && playerState.value.currentTrack?.id == track.id) {
+                playerController.skipNext()
+            }
+        } else {
+            showToast("Removed dislike")
+        }
+    }
+
+    fun setSkipDislikedSongs(enabled: Boolean) {
+        v29Preferences.setSkipDislikedSongs(enabled)
+    }
+
+    fun selectAnalyticsRange(range: AnalyticsRange) {
+        _analyticsRange.value = range
+        _analyticsSnapshot.value = v29Preferences.computeAnalytics(range)
+    }
+
+    fun refreshAnalyticsSnapshot() {
+        _analyticsSnapshot.value = v29Preferences.computeAnalytics(_analyticsRange.value)
+    }
+
+    fun shareTrackAsImageCard(track: Track, lyricQuote: String?, accentArgb: Int) {
+        if (_isRenderingShareCard.value) return
+        _isRenderingShareCard.value = true
+        viewModelScope.launch {
+            ShareTrackCardRenderer.renderAndShareCard(
+                context = appContext,
+                track = track,
+                lyricQuote = lyricQuote,
+                accentArgb = accentArgb
+            ).onFailure {
+                showToast("Could not create share card image")
+            }
+            _isRenderingShareCard.value = false
+        }
+    }
+
+    fun pauseAllDownloads() {
+        val count = offlineManager.pauseAllDownloads()
+        showToast(if (count > 0) "Paused $count active downloads" else "Downloads paused")
+    }
+
+    fun resumeAllDownloads() {
+        val count = offlineManager.resumeAllDownloads(
+            scope = viewModelScope,
+            youtubeService = youtubeService,
+            lyricsService = lyricsService,
+            preferredQuality = v29Preferences.networkPrefs.value.downloadQuality
+        )
+        showToast(if (count > 0) "Resumed $count downloads" else "Downloads resumed")
+    }
+
+    fun retryFailedDownloads() {
+        val count = offlineManager.retryFailedDownloads(
+            scope = viewModelScope,
+            youtubeService = youtubeService,
+            lyricsService = lyricsService,
+            preferredQuality = v29Preferences.networkPrefs.value.downloadQuality
+        )
+        showToast(if (count > 0) "Retrying $count failed downloads" else "No failed downloads to retry")
+    }
+
     // --- Playback Actions ---
 
     fun playTrack(
         track: Track,
         queueContext: List<Track>? = null,
-        origin: QueueContext = QueueContext.DISCOVERY
+        origin: QueueContext = QueueContext.DISCOVERY,
+        preferVideo: Boolean? = null
     ) {
+        val netPrefs = v29Preferences.networkPrefs.value
+        if (netPrefs.downloadedOnlyMode &&
+            track.sourceType != TrackSource.LOCAL &&
+            track.sourceType != TrackSource.DEMO &&
+            !offlineManager.isDownloaded(track.id)
+        ) {
+            showToast("Downloaded Music Only mode is active")
+            return
+        }
+        playerController.audioQuality = NetworkQualityHelper.effectiveStreamingQuality(appContext, netPrefs)
         discoveryPreviewPlayer.stopPreview()
-        playerController.playTrack(track, queueContext, origin)
+        val bl = v29Preferences.blocklist.value
+        val filteredQueue = queueContext?.filterNot { it.id != track.id && bl.isTrackBlocked(it) }
+        val resolvedPreferVideo = when {
+            _appMode.value != AppExperienceMode.KARAOKE -> false
+            preferVideo != null -> preferVideo && track.isYouTubeVideo
+            else -> null
+        }
+        playerController.playTrack(
+            track = track,
+            newQueue = filteredQueue,
+            context = origin,
+            preferVideo = resolvedPreferVideo
+        )
+    }
+
+    fun toggleKaraokeVideoMode() {
+        val active = playerState.value.currentTrack ?: return
+        if (!active.isYouTubeVideo) {
+            showToast("Video YouTube chỉ hỗ trợ cho bài hát từ YouTube")
+            return
+        }
+        val nextEnabled = !playerState.value.isVideoModeActive
+        playerController.setVideoPlaybackEnabled(enabled = nextEnabled, reloadCurrentIfYouTube = true)
+    }
+
+    fun setKaraokeVideoMode(enabled: Boolean) {
+        playerController.setVideoPlaybackEnabled(enabled = enabled, reloadCurrentIfYouTube = true)
     }
 
     fun setKaraokeSearchSource(source: KaraokeSearchSource) {
@@ -1740,7 +2156,7 @@ class AuraMusicViewModel(
             _karaokeStageState.update { it.copy(isFindingBeat = false) }
             if (beatTrack != null && beatTrack.id != active.id) {
                 KaraokeVocalRemoverBus.setEnabled(false)
-                playerController.replaceActiveTrackWithBeat(beatTrack)
+                playerController.replaceActiveTrackWithBeat(beatTrack, preferVideo = beatTrack.isYouTubeVideo)
                 showToast(switchedToastTemplate.format(beatTrack.title))
             } else {
                 KaraokeVocalRemoverBus.setEnabled(true)
@@ -2061,6 +2477,9 @@ class AuraMusicViewModel(
                         if (exists) "Removed from ${playlist.name}"
                         else "Added to ${playlist.name}"
                     )
+                    if (!exists && v29Preferences.networkPrefs.value.autoDownloadPlaylistTracks) {
+                        downloadTrackForOffline(track)
+                    }
                 }
                 .onFailure {
                     showToast("Could not update playlist")
@@ -2198,19 +2617,22 @@ class AuraMusicViewModel(
             showToast("\"${track.title}\" đã có sẵn offline")
             return
         }
-        showToast("Đang tải offline chất lượng cao: ${track.title}")
-        viewModelScope.launch {
+        val dlQuality = v29Preferences.networkPrefs.value.downloadQuality
+        showToast("Downloading (${dlQuality.name.lowercase()}): ${track.title}")
+        val job = viewModelScope.launch {
             offlineManager.downloadTrack(
                 track = track,
                 youtubeService = youtubeService,
-                lyricsService = lyricsService
+                lyricsService = lyricsService,
+                preferredQuality = dlQuality
             ).onSuccess { rec ->
-                val lyricsNote = if (rec.hasCachedLyrics) " + lời bài hát" else ""
-                showToast("Đã tải offline (${formatFileSize(rec.fileSizeBytes)}$lyricsNote): ${track.title}")
+                val lyricsNote = if (rec.hasCachedLyrics) " + lyrics" else ""
+                showToast("Downloaded (${formatFileSize(rec.fileSizeBytes)}$lyricsNote): ${track.title}")
             }.onFailure {
-                showToast("Tải thất bại \"${track.title}\" — chạm để thử lại")
+                showToast("Download failed \"${track.title}\" — tap to retry")
             }
         }
+        offlineManager.registerActiveDownloadJob(track, job)
     }
 
     fun removeOfflineDownload(track: Track) {

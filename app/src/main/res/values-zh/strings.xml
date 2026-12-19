@@ -186,9 +186,21 @@
     <string name="intro_music_subtitle">高保真音乐模式</string>
     <string name="karaoke_home_picks_title">热门 K 歌精选</string>
     <string name="karaoke_home_trending_title">KTV 热门榜</string>
-    <string name="karaoke_search_placeholder">搜索歌曲或 YouTube 卡拉OK 伴奏…</string>
-    <string name="karaoke_source_studio_sync">精准同步原曲</string>
-    <string name="karaoke_source_youtube_beat">YouTube 伴奏</string>
+    <string name="karaoke_search_placeholder">搜索歌曲、卡拉OK 伴奏或 YouTube 视频…</string>
+    <string name="karaoke_source_studio_sync">精准同步</string>
+    <string name="karaoke_source_youtube_beat">YouTube K歌</string>
+    <string name="karaoke_source_youtube_video">YouTube 视频</string>
+    <string name="karaoke_yt_video_badge">YT VIDEO</string>
+    <string name="karaoke_video_toggle_on">视频开启</string>
+    <string name="karaoke_video_toggle_off">看 YouTube 视频</string>
+    <string name="karaoke_video_loading">正在加载 YouTube 视频…</string>
+    <string name="karaoke_video_fullscreen">全屏视频</string>
+    <string name="karaoke_video_split_view">视频与歌词分屏</string>
+    <string name="karaoke_video_exit">退出视频模式</string>
+    <string name="karaoke_video_rewind_10s">快退 10 秒</string>
+    <string name="karaoke_video_forward_10s">快进 10 秒</string>
+    <string name="cd_play">播放</string>
+    <string name="cd_pause">暂停</string>
     <string name="karaoke_vocal_preset_standard">标准消音</string>
     <string name="karaoke_vocal_preset_ultra">强力消音</string>
     <string name="karaoke_vocal_preset_guide">导唱 50%</string>
@@ -245,4 +257,102 @@
     <string name="audio_studio_alarm">闹钟</string>
     <string name="audio_studio_settings">设置</string>
     <string name="audio_studio_done">完成</string>
+
+    <!-- SimpMusic v2.9 Pro Studio Features -->
+    <string name="close_action">关闭</string>
+    <string name="save_action">保存</string>
+    <string name="delete_action">删除</string>
+    <string name="retry_action">重试</string>
+    <string name="v29_open_action">打开</string>
+    <string name="v29_hub_title">Pro Studio v2.9 中心</string>
+    <string name="v29_hub_subtitle">多源歌词、安全 DNS、网络音质、全局字号与屏蔽管理</string>
+    <string name="v29_tab_lyrics">歌词</string>
+    <string name="v29_tab_network">网络与下载</string>
+    <string name="v29_tab_filters">过滤</string>
+
+    <!-- Lyrics, Your Way & Romanization -->
+    <string name="v29_lyrics_priority_title">歌词源与优先级</string>
+    <string name="v29_prefer_word_by_word">优先逐字歌词</string>
+    <string name="v29_prefer_word_by_word_desc">可用时优先选择逐字同步歌词</string>
+    <string name="v29_prefer_yt_transcripts">优先 YouTube 字幕</string>
+    <string name="v29_prefer_yt_transcripts_desc">先尝试加载 YouTube 时间轴字幕</string>
+    <string name="v29_allow_auto_captions">允许自动生成字幕</string>
+    <string name="v29_allow_auto_captions_desc">缺少官方字幕时使用 YouTube 自动字幕</string>
+    <string name="v29_romanization_toggle">扩展多语种罗马音</string>
+    <string name="v29_romanization_toggle_desc">支持日韩俄、希腊、格鲁吉亚、孟加拉、泰米尔等文字转写</string>
+    <string name="v29_romanize_short">罗马音</string>
+    <string name="v29_find_other_lyrics">查找其他歌词</string>
+    <string name="v29_searching_lyrics_sources">正在搜索所有已启用的歌词源…</string>
+    <string name="v29_no_lyrics_candidates">未找到其他歌词</string>
+    <string name="v29_no_lyrics_candidates_hint">可在 Pro Studio v2.9 中启用更多歌词源或重试。</string>
+    <string name="v29_lyrics_revert_auto">恢复自动匹配</string>
+    <string name="v29_lyrics_revert_auto_desc">移除当前歌曲的手动固定歌词</string>
+    <string name="v29_badge_word_synced">逐字同步</string>
+    <string name="v29_badge_synced">时间同步</string>
+    <string name="v29_badge_plain">纯文本</string>
+
+    <!-- Studio DSP FX & Per-Output EQ -->
+    <string name="v29_eq_per_output_title">按输出设备自动切换 EQ</string>
+    <string name="v29_eq_save_preset">保存预设</string>
+    <string name="v29_eq_preset_name_hint">自定义预设名称</string>
+    <string name="v29_studio_effects_title">工作室 DSP 音效</string>
+    <string name="v29_fx_mono_audio">单声道输出</string>
+    <string name="v29_fx_crossfeed">耳机声场交叉</string>
+    <string name="v29_fx_night_mode">夜间动态压缩</string>
+    <string name="v29_fx_balance">左右声道平衡</string>
+    <string name="v29_fx_chorus">合唱 Chorus</string>
+    <string name="v29_fx_flanger">镶边 Flanger</string>
+    <string name="v29_fx_distortion">电子管失真</string>
+
+    <!-- Secure DNS, Granular Quality & Downloads -->
+    <string name="v29_secure_dns_title">安全 DNS (DNS-over-HTTPS)</string>
+    <string name="v29_granular_quality_title">精细音质设置</string>
+    <string name="v29_wifi_quality">Wi-Fi 播放音质</string>
+    <string name="v29_mobile_quality">移动网络音质</string>
+    <string name="v29_download_quality">离线下载音质</string>
+    <string name="v29_downloads_section_title">下载与省流模式</string>
+    <string name="v29_small_artwork_mobile">移动网络加载小封面</string>
+    <string name="v29_small_artwork_mobile_desc">蜂窝网络下加载 256px 精简专辑封面</string>
+    <string name="v29_downloaded_only_mode">仅播放已下载音乐</string>
+    <string name="v29_downloaded_only_mode_desc">仅播放本地缓存曲目以节省流量</string>
+    <string name="v29_auto_download_playlists">歌单新增自动下载</string>
+    <string name="v29_auto_download_playlists_desc">添加歌曲到歌单时自动离线下载</string>
+    <string name="v29_pause_all">全部暂停</string>
+    <string name="v29_resume_all">全部继续</string>
+    <string name="v29_retry_failed">重试失败</string>
+
+    <!-- Text Scaling, Blocklist & Dislikes -->
+    <string name="v29_text_size_title">应用全局字体大小</string>
+    <string name="v29_skip_disliked_songs">自动跳过不喜欢</string>
+    <string name="v29_skip_disliked_songs_desc">队列播放时自动跳过已标记不喜欢的歌曲</string>
+    <string name="v29_dislike_song">不喜欢此曲</string>
+    <string name="v29_remove_dislike">取消不喜欢</string>
+    <string name="v29_block_song">屏蔽歌曲</string>
+    <string name="v29_block_artist">屏蔽艺人</string>
+    <string name="v29_blocked_tracks">已屏蔽歌曲</string>
+    <string name="v29_blocked_artists">已屏蔽艺人</string>
+    <string name="v29_blocklist_empty">暂无屏蔽的歌曲或艺人。</string>
+    <string name="v29_unblock_action">取消屏蔽</string>
+
+    <!-- Listening Analytics & History -->
+    <string name="v29_analytics_title">听歌统计分析</string>
+    <string name="v29_analytics_subtitle">收听时长、最常听艺人、流派与详细记录</string>
+    <string name="v29_analytics_7d">7 天</string>
+    <string name="v29_analytics_30d">30 天</string>
+    <string name="v29_analytics_all">全部</string>
+    <string name="v29_analytics_total_time">累计听歌时长</string>
+    <string name="v29_analytics_sessions">播放次数</string>
+    <string name="v29_analytics_top_genres">热门流派与情绪</string>
+    <string name="v29_analytics_top_artists">最爱艺人</string>
+    <string name="v29_analytics_top_song">单曲循环最多</string>
+    <string name="v29_analytics_recent_sessions">最近收听历史</string>
+    <string name="v29_analytics_empty">播放几首歌曲即可生成你的听歌分析报告。</string>
+
+    <!-- Share as Image Card -->
+    <string name="v29_share_card_title">生成分享海报卡片</string>
+    <string name="v29_share_card_subtitle">导出 1080×1350 Obsidian Aurora 高清分享卡片</string>
+    <string name="v29_share_card_quote_label">精选歌词引用（可选）</string>
+    <string name="v29_share_card_quote_hint">输入一句你喜欢的歌词…</string>
+    <string name="v29_share_as_image_cta">分享图片卡片</string>
+    <string name="v29_share_text_link">分享链接</string>
 </resources>

@@ -166,6 +166,7 @@ class YouTubeMusicService(
     )
 
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private val videoStreamCache = ConcurrentHashMap<String, CachedStream>()
     private val inFlightExtractions = ConcurrentHashMap<String, Deferred<StreamExtractionResult?>>()
     private val extractionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val homeFeedCache = ConcurrentHashMap<String, CachedDiscovery>()
@@ -865,7 +866,7 @@ class YouTubeMusicService(
             .replace(Regex("""\s+"""), " ")
             .trim()
         val hasKaraokeTerm = Regex("""(?i)\b(karaoke|beat|instrumental|off\s*vocal|ktv)\b|伴奏|カラオケ""").containsMatchIn(cleaned)
-        return if (hasKaraokeTerm) cleaned else "$cleaned karaoke beat"
+        return if (hasKaraokeTerm) cleaned else "$cleaned karaoke"
     }
 
     private fun prioritizeKaraokeBeats(tracks: List<Track>): List<Track> {
@@ -874,9 +875,9 @@ class YouTubeMusicService(
             val t = track.title.lowercase()
             var score = 0
             if (track.isKaraokeBeat) score += 6
-            if (t.contains("karaoke")) score += 4
+            if (t.contains("karaoke")) score += 5
             if (t.contains("beat") || t.contains("instrumental") || t.contains("伴奏") || t.contains("カラオケ")) score += 3
-            if (t.contains("beat chuẩn") || t.contains("tone nam") || t.contains("tone nữ")) score += 2
+            if (t.contains("beat chuẩn") || t.contains("tone nam") || t.contains("tone nữ") || t.contains("lyrics")) score += 2
             score
         }
     }
@@ -885,6 +886,7 @@ class YouTubeMusicService(
         query: String,
         region: MusicRegion = activeRegion,
         prioritizeKaraokeBeat: Boolean = false,
+        youtubeVideoMode: Boolean = false,
         onPartialResult: ((DiscoveryResult) -> Unit)? = null
     ): DiscoveryResult = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
@@ -892,8 +894,9 @@ class YouTubeMusicService(
             return@withContext DiscoveryResult(emptyList(), lastHealthyInstance, false)
         }
 
+        val isYoutubeOnlyVideoSearch = prioritizeKaraokeBeat || youtubeVideoMode
         val effectiveQuery = if (prioritizeKaraokeBeat) ensureKaraokeBeatQuery(trimmed) else trimmed
-        val cacheKey = "${effectiveQuery.lowercase()}|$prioritizeKaraokeBeat|${region.code}|${customInstanceUrl.trim()}"
+        val cacheKey = "${effectiveQuery.lowercase()}|$prioritizeKaraokeBeat|$youtubeVideoMode|${region.code}|${customInstanceUrl.trim()}"
         searchCache[cacheKey]?.let { cached ->
             if (System.currentTimeMillis() - cached.cachedAtMs <= SEARCH_CACHE_TTL_MS) {
                 return@withContext cached.result
@@ -907,8 +910,8 @@ class YouTubeMusicService(
 
         val (ytTracks, scTracks, activeLabel) = coroutineScope {
             val scDeferred = async {
-                if (prioritizeKaraokeBeat) {
-                    // YouTube Karaoke search prioritizes YouTube video Karaoke channels over SoundCloud
+                if (isYoutubeOnlyVideoSearch) {
+                    // YouTube Karaoke / Video search focuses strictly on playable YouTube videos
                     emptyList()
                 } else {
                     withTimeoutOrNull(SOUNDCLOUD_DISCOVERY_BUDGET_MS) {
@@ -919,11 +922,11 @@ class YouTubeMusicService(
                 }
             }
 
-            // For YouTube Karaoke Beat search, query standard YouTube video catalog in parallel
-            // because dedicated Karaoke channels (Beat Chuẩn, Tone Nam/Nữ) publish on standard YouTube!
-            val ytStandardKaraokeDeferred = async {
-                if (prioritizeKaraokeBeat && !hasCustomInstance) {
-                    withTimeoutOrNull(3_200L) {
+            // Query standard YouTube video catalog directly so ALL YouTube videos (Karaoke videos with
+            // burned-in lyrics, Beat videos, MVs, Live stages, Covers) appear with full thumbnails!
+            val ytStandardVideoDeferred = async {
+                if (isYoutubeOnlyVideoSearch && !hasCustomInstance) {
+                    withTimeoutOrNull(3_600L) {
                         runCatching {
                             searchInnerTubeStandard(
                                 query = effectiveQuery,
@@ -948,9 +951,9 @@ class YouTubeMusicService(
                 )
             }
 
+            val ytStandard = ytStandardVideoDeferred.await()
             val (yt, ytSource) = ytDeferred.await()
-            val ytStandard = ytStandardKaraokeDeferred.await()
-            val mergedYt = if (prioritizeKaraokeBeat && ytStandard.isNotEmpty()) {
+            val mergedYt = if (isYoutubeOnlyVideoSearch && ytStandard.isNotEmpty()) {
                 (ytStandard + yt).distinctBy { it.id }
             } else {
                 yt
@@ -962,7 +965,11 @@ class YouTubeMusicService(
                 onPartialResult?.invoke(
                     DiscoveryResult(
                         tracks = prioritizedYt,
-                        activeInstance = if (prioritizeKaraokeBeat && ytStandard.isNotEmpty()) "YouTube Karaoke" else (ytSource ?: ENGINE_YT_INNERTUBE),
+                        activeInstance = when {
+                            youtubeVideoMode -> "YouTube Video"
+                            prioritizeKaraokeBeat && ytStandard.isNotEmpty() -> "YouTube Karaoke"
+                            else -> ytSource ?: ENGINE_YT_INNERTUBE
+                        },
                         usedFallback = false
                     )
                 )
@@ -970,6 +977,7 @@ class YouTubeMusicService(
 
             val sc = scDeferred.await()
             val label = when {
+                youtubeVideoMode && prioritizedYt.isNotEmpty() -> "YouTube Video"
                 prioritizeKaraokeBeat && prioritizedYt.isNotEmpty() -> "YouTube Karaoke"
                 prioritizedYt.isNotEmpty() && sc.isNotEmpty() -> ENGINE_DIRECT
                 prioritizedYt.isNotEmpty() -> ytSource ?: ENGINE_YT_INNERTUBE
@@ -1309,6 +1317,271 @@ class YouTubeMusicService(
             instanceUsed = null,
             errorMessage = lastError ?: "Could not extract backup audio stream"
         )
+    }
+
+    /**
+     * Multi-engine YouTube Video + Audio stream extraction for Karaoke Video Stage:
+     * 1. Parallel InnerTube IOS (adaptive HLS 360p-1080p) + ANDROID_VR + ANDROID_TESTSUITE (muxed 720p/360p MP4)
+     * 2. Parallel backup race: NewPipeExtractor (videoStreams + hlsUrl) + Piped/Invidious video streams
+     */
+    suspend fun extractVideoStream(
+        videoId: String,
+        quality: AudioQuality = AudioQuality.HIGH
+    ): StreamExtractionResult = withContext(Dispatchers.IO) {
+        val cacheKey = "video|$videoId|${quality.name}"
+        videoStreamCache[cacheKey]?.let { cached ->
+            val cachedUrl = cached.result.streamUrl.orEmpty()
+            if (System.currentTimeMillis() - cached.cachedAtMs <= STREAM_CACHE_TTL_MS &&
+                cachedUrl.startsWith("http") &&
+                !isGoogleVideoUrlExpired(cachedUrl)
+            ) {
+                return@withContext cached.result
+            } else {
+                videoStreamCache.remove(cacheKey)
+            }
+        }
+
+        // 1. Primary (Ultra-Fast): Parallel InnerTube IOS (HLS) + ANDROID_VR + ANDROID_TESTSUITE (Muxed MP4)
+        val fastInnerTube = raceFirstNonNull(
+            timeoutMs = 4_200L,
+            tasks = innerTubeProfiles.map { profile ->
+                suspend {
+                    val urls = runCatching { extractVideoWithInnerTube(videoId, profile, quality) }
+                        .getOrDefault(emptyList())
+                    if (urls.isNotEmpty()) {
+                        urls.forEach { AuraMediaCache.registerStreamUserAgent(it, profile.userAgent) }
+                        StreamExtractionResult(
+                            streamUrl = urls.first(),
+                            instanceUsed = "${profile.label} Video",
+                            fallbackUrls = urls.drop(1)
+                        )
+                    } else null
+                }
+            }
+        )
+        if (fastInnerTube != null && !fastInnerTube.streamUrl.isNullOrBlank()) {
+            videoStreamCache[cacheKey] = CachedStream(fastInnerTube, System.currentTimeMillis())
+            lastHealthyInstance = fastInnerTube.instanceUsed
+            return@withContext fastInnerTube
+        }
+
+        // 2. Secondary (Parallel Race): NewPipeExtractor + Piped/Invidious video endpoints
+        val backup = extractBackupVideoStream(videoId, quality)
+        if (!backup.streamUrl.isNullOrBlank()) {
+            return@withContext backup
+        }
+
+        StreamExtractionResult(
+            streamUrl = null,
+            instanceUsed = null,
+            errorMessage = "Could not extract playable YouTube video stream"
+        )
+    }
+
+    suspend fun extractBackupVideoStream(
+        videoId: String,
+        quality: AudioQuality = AudioQuality.HIGH
+    ): StreamExtractionResult = withContext(Dispatchers.IO) {
+        videoStreamCache.keys.removeIf { it.startsWith("video|$videoId|") }
+        val cacheKey = "video|$videoId|${quality.name}"
+
+        val tasks = mutableListOf<suspend () -> StreamExtractionResult?>()
+        tasks.add {
+            val urls = runCatching { extractVideoWithNewPipe(videoId, quality) }.getOrDefault(emptyList())
+            if (urls.isNotEmpty()) {
+                StreamExtractionResult(
+                    streamUrl = urls.first(),
+                    instanceUsed = "$ENGINE_NEWPIPE Video",
+                    fallbackUrls = urls.drop(1)
+                )
+            } else null
+        }
+        buildInstanceChain().take(3).forEach { base ->
+            tasks.add {
+                val urls = runCatching {
+                    if (isLikelyInvidious(base)) extractInvidiousVideo(base, videoId, quality)
+                    else extractPipedVideo(base, videoId, quality)
+                }.getOrDefault(emptyList())
+                if (urls.isNotEmpty()) {
+                    StreamExtractionResult(
+                        streamUrl = urls.first(),
+                        instanceUsed = "$base (Video)",
+                        fallbackUrls = urls.drop(1)
+                    )
+                } else null
+            }
+        }
+
+        val raced = raceFirstNonNull(timeoutMs = 6_500L, tasks = tasks)
+        if (raced != null && !raced.streamUrl.isNullOrBlank()) {
+            videoStreamCache[cacheKey] = CachedStream(raced, System.currentTimeMillis())
+            lastHealthyInstance = raced.instanceUsed
+            return@withContext raced
+        }
+
+        StreamExtractionResult(
+            streamUrl = null,
+            instanceUsed = null,
+            errorMessage = "Backup YouTube video stream unavailable"
+        )
+    }
+
+    private fun extractVideoWithInnerTube(
+        videoId: String,
+        profile: InnerTubeClientProfile,
+        quality: AudioQuality
+    ): List<String> {
+        val glCode = if (activeRegion.code == "GLOBAL") "US" else activeRegion.code
+        val clientJson = JSONObject().apply {
+            put("clientName", profile.clientName)
+            put("clientVersion", profile.clientVersion)
+            put("hl", "en")
+            put("gl", glCode)
+            put("osName", profile.osName)
+            put("osVersion", profile.osVersion)
+            profile.deviceMake?.let { put("deviceMake", it) }
+            profile.deviceModel?.let { put("deviceModel", it) }
+            profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
+        }
+        val payload = JSONObject().apply {
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+            put("context", JSONObject().put("client", clientJson))
+        }
+
+        val request = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("User-Agent", profile.userAgent)
+            .header("X-YouTube-Client-Name", profile.clientNameId)
+            .header("X-YouTube-Client-Version", profile.clientVersion)
+            .header("Origin", "https://www.youtube.com")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            val body = response.body?.string() ?: return emptyList()
+            val root = JSONObject(body)
+            val streamingData = root.optJSONObject("streamingData") ?: return emptyList()
+
+            val hlsUrl = streamingData.optString("hlsManifestUrl", "")
+                .trim()
+                .takeIf { it.startsWith("http") }
+
+            val muxedCandidates = mutableListOf<Pair<Int, String>>()
+            val formats = streamingData.optJSONArray("formats")
+            if (formats != null) {
+                for (i in 0 until formats.length()) {
+                    val obj = formats.optJSONObject(i) ?: continue
+                    val url = obj.optString("url", "").trim()
+                    if (!url.startsWith("http")) continue
+                    val mime = obj.optString("mimeType", "").lowercase()
+                    if (!mime.contains("video")) continue
+                    val height = obj.optInt("height", 360)
+                    val mp4Bonus = if (mime.contains("mp4")) 1000 else 0
+                    muxedCandidates.add((height + mp4Bonus) to url)
+                }
+            }
+
+            val orderedMuxed = when (quality) {
+                AudioQuality.DATA_SAVER -> muxedCandidates.sortedBy { it.first }
+                else -> muxedCandidates.sortedByDescending { it.first }
+            }.map { it.second }
+
+            return buildList {
+                if (quality == AudioQuality.DATA_SAVER) {
+                    addAll(orderedMuxed)
+                    hlsUrl?.let(::add)
+                } else {
+                    // Prefer adaptive HLS (up to 1080p) on IOS, then 720p/360p muxed MP4
+                    hlsUrl?.let(::add)
+                    addAll(orderedMuxed)
+                }
+            }.distinct()
+        }
+    }
+
+    private fun extractVideoWithNewPipe(videoId: String, quality: AudioQuality): List<String> {
+        NewPipeDownloaderImpl.ensureInitialized()
+        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+        val streamInfo = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+
+        val hlsUrl = streamInfo.hlsUrl
+            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+
+        val muxed = streamInfo.videoStreams
+            .filter { s ->
+                val u = s.content
+                !u.isNullOrBlank() && (u.startsWith("http://") || u.startsWith("https://"))
+            }
+            .sortedWith(
+                compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> {
+                    if (it.format == MediaFormat.MPEG_4) 1 else 0
+                }.thenByDescending {
+                    it.resolution.filter(Char::isDigit).toIntOrNull() ?: 360
+                }
+            )
+            .let { list -> if (quality == AudioQuality.DATA_SAVER) list.reversed() else list }
+            .mapNotNull { it.content }
+
+        return buildList {
+            if (quality == AudioQuality.DATA_SAVER) {
+                addAll(muxed)
+                hlsUrl?.let(::add)
+            } else {
+                hlsUrl?.let(::add)
+                addAll(muxed)
+            }
+        }.distinct()
+    }
+
+    private fun extractPipedVideo(baseUrl: String, videoId: String, quality: AudioQuality): List<String> {
+        val body = executeGet("$baseUrl/streams/$videoId")
+        val json = JSONObject(body)
+        val hls = json.optString("hls", "").trim().takeIf { it.startsWith("http") }
+        val muxed = mutableListOf<Pair<Int, String>>()
+        val videoStreams = json.optJSONArray("videoStreams")
+        if (videoStreams != null) {
+            for (i in 0 until videoStreams.length()) {
+                val obj = videoStreams.optJSONObject(i) ?: continue
+                if (obj.optBoolean("videoOnly", true)) continue
+                val url = obj.optString("url", "").trim()
+                if (!url.startsWith("http")) continue
+                val height = obj.optString("quality", "360").filter(Char::isDigit).toIntOrNull() ?: 360
+                muxed.add(height to url)
+            }
+        }
+        val orderedMuxed = (if (quality == AudioQuality.DATA_SAVER) muxed.sortedBy { it.first } else muxed.sortedByDescending { it.first })
+            .map { it.second }
+        return buildList {
+            hls?.let(::add)
+            addAll(orderedMuxed)
+        }.distinct()
+    }
+
+    private fun extractInvidiousVideo(baseUrl: String, videoId: String, quality: AudioQuality): List<String> {
+        val body = executeGet("$baseUrl/api/v1/videos/$videoId")
+        val json = JSONObject(body)
+        val hls = json.optString("hlsUrl", "").trim().takeIf { it.startsWith("http") }
+        val muxed = mutableListOf<Pair<Int, String>>()
+        val formats = json.optJSONArray("formatStreams")
+        if (formats != null) {
+            for (i in 0 until formats.length()) {
+                val obj = formats.optJSONObject(i) ?: continue
+                val url = obj.optString("url", "").trim()
+                if (!url.startsWith("http")) continue
+                val height = obj.optString("resolution", "360").filter(Char::isDigit).toIntOrNull() ?: 360
+                muxed.add(height to url)
+            }
+        }
+        val orderedMuxed = (if (quality == AudioQuality.DATA_SAVER) muxed.sortedBy { it.first } else muxed.sortedByDescending { it.first })
+            .map { it.second }
+        return buildList {
+            hls?.let(::add)
+            addAll(orderedMuxed)
+        }.distinct()
     }
 
     /**

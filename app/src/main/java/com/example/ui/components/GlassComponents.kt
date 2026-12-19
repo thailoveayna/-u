@@ -98,6 +98,7 @@ import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.formatDuration
 import com.example.model.isKaraokeBeat
+import com.example.model.isYouTubeVideo
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
 import com.example.ui.theme.AuraViolet
@@ -351,16 +352,18 @@ fun TrackArtwork(
                         activeUrl.startsWith("/") -> File(activeUrl)
                         else -> activeUrl
                     }
+                    val useCompactOnMobile = !activeUrl.startsWith("/") &&
+                        com.example.data.NetworkQualityHelper.shouldUseCompactArtwork(context)
                     val needsTrim = ArtworkUrlResolver.needsLetterboxTrimCheck(activeUrl)
                     ImageRequest.Builder(context)
                         .data(dataModel)
                         .crossfade(if (isHero) 240 else 160)
                         .precision(Precision.EXACT)
                         .apply {
-                            if (isHero) {
-                                size(Size.ORIGINAL)
-                            } else {
-                                size(544, 544)
+                            when {
+                                useCompactOnMobile -> size(256, 256)
+                                isHero -> size(Size.ORIGINAL)
+                                else -> size(544, 544)
                             }
                             if (needsTrim) {
                                 allowHardware(false)
@@ -554,6 +557,7 @@ fun GlassTrackRow(
     onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier,
     isKaraokeMode: Boolean = false,
+    showYouTubeVideoBadge: Boolean = false,
     onPrioritizeKtv: (() -> Unit)? = null,
     downloadStatus: DownloadStatus = DownloadStatus.Idle,
     onDownloadClick: (() -> Unit)? = null,
@@ -605,7 +609,11 @@ fun GlassTrackRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     if (isKaraokeMode) {
-                        KaraokeBeatBadge(isBeat = track.isKaraokeBeat, compact = true)
+                        if (showYouTubeVideoBadge && track.isYouTubeVideo) {
+                            KaraokeYouTubeVideoBadge(compact = true)
+                        } else {
+                            KaraokeBeatBadge(isBeat = track.isKaraokeBeat, compact = true)
+                        }
                     } else {
                         TrackSourceBadge(sourceType = track.sourceType, compact = true)
                     }

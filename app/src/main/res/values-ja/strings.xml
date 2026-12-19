@@ -186,9 +186,21 @@
     <string name="intro_music_subtitle">高音質ミュージックモード</string>
     <string name="karaoke_home_picks_title">人気カラオケ選曲</string>
     <string name="karaoke_home_trending_title">定番カラオケヒット</string>
-    <string name="karaoke_search_placeholder">曲名や YouTube カラオケ伴奏を検索…</string>
-    <string name="karaoke_source_studio_sync">完全同期スタジオ</string>
-    <string name="karaoke_source_youtube_beat">YouTube カラオケ</string>
+    <string name="karaoke_search_placeholder">曲名・カラオケ伴奏・YouTube 動画を検索…</string>
+    <string name="karaoke_source_studio_sync">完全同期</string>
+    <string name="karaoke_source_youtube_beat">YT カラオケ</string>
+    <string name="karaoke_source_youtube_video">YouTube 動画</string>
+    <string name="karaoke_yt_video_badge">YT VIDEO</string>
+    <string name="karaoke_video_toggle_on">動画 ON</string>
+    <string name="karaoke_video_toggle_off">YT 動画を見る</string>
+    <string name="karaoke_video_loading">YouTube 動画を読み込み中…</string>
+    <string name="karaoke_video_fullscreen">全画面動画</string>
+    <string name="karaoke_video_split_view">動画と歌詞を分割</string>
+    <string name="karaoke_video_exit">動画モードを終了</string>
+    <string name="karaoke_video_rewind_10s">10 秒戻す</string>
+    <string name="karaoke_video_forward_10s">10 秒進む</string>
+    <string name="cd_play">再生</string>
+    <string name="cd_pause">一時停止</string>
     <string name="karaoke_vocal_preset_standard">標準カット</string>
     <string name="karaoke_vocal_preset_ultra">強力カット</string>
     <string name="karaoke_vocal_preset_guide">ガイド 50%</string>
@@ -245,4 +257,102 @@
     <string name="audio_studio_alarm">アラーム</string>
     <string name="audio_studio_settings">設定</string>
     <string name="audio_studio_done">完了</string>
+
+    <!-- SimpMusic v2.9 Pro Studio Features -->
+    <string name="close_action">閉じる</string>
+    <string name="save_action">保存</string>
+    <string name="delete_action">削除</string>
+    <string name="retry_action">再試行</string>
+    <string name="v29_open_action">開く</string>
+    <string name="v29_hub_title">Pro Studio v2.9 ハブ</string>
+    <string name="v29_hub_subtitle">マルチソース歌詞・セキュア DNS・音質・文字サイズ・ブロック管理</string>
+    <string name="v29_tab_lyrics">歌詞</string>
+    <string name="v29_tab_network">通信・DL</string>
+    <string name="v29_tab_filters">フィルター</string>
+
+    <!-- Lyrics, Your Way & Romanization -->
+    <string name="v29_lyrics_priority_title">歌詞ソースと優先順位</string>
+    <string name="v29_prefer_word_by_word">単語単位の同期歌詞を優先</string>
+    <string name="v29_prefer_word_by_word_desc">利用可能な場合は単語・音節ごとの同期歌詞を優先します</string>
+    <string name="v29_prefer_yt_transcripts">YouTube 字幕を優先</string>
+    <string name="v29_prefer_yt_transcripts_desc">他のプロバイダーより先に YouTube 字幕を確認します</string>
+    <string name="v29_allow_auto_captions">自動生成字幕を許可</string>
+    <string name="v29_allow_auto_captions_desc">公式字幕がない場合に自動生成字幕を使用します</string>
+    <string name="v29_romanization_toggle">拡張ローマ字表記</string>
+    <string name="v29_romanization_toggle_desc">日本語・韓国語・ギリシャ語・ジョージア語・インド系文字などをローマ字化</string>
+    <string name="v29_romanize_short">ローマ字</string>
+    <string name="v29_find_other_lyrics">他の歌詞を探す</string>
+    <string name="v29_searching_lyrics_sources">有効な歌詞ソースをすべて検索中…</string>
+    <string name="v29_no_lyrics_candidates">他の歌詞候補が見つかりませんでした</string>
+    <string name="v29_no_lyrics_candidates_hint">Pro Studio v2.9 ハブでソースを有効にして再試行してください。</string>
+    <string name="v29_lyrics_revert_auto">自動選択に戻す</string>
+    <string name="v29_lyrics_revert_auto_desc">この曲に固定した歌詞を解除します</string>
+    <string name="v29_badge_word_synced">単語同期</string>
+    <string name="v29_badge_synced">同期歌詞</string>
+    <string name="v29_badge_plain">テキスト</string>
+
+    <!-- Studio DSP FX & Per-Output EQ -->
+    <string name="v29_eq_per_output_title">出力デバイス別 自動 EQ</string>
+    <string name="v29_eq_save_preset">プリセット保存</string>
+    <string name="v29_eq_preset_name_hint">カスタムプリセット名</string>
+    <string name="v29_studio_effects_title">スタジオ DSP エフェクト</string>
+    <string name="v29_fx_mono_audio">モノラル音声</string>
+    <string name="v29_fx_crossfeed">ヘッドホン クロスフィード</string>
+    <string name="v29_fx_night_mode">ナイトモード DRC</string>
+    <string name="v29_fx_balance">ステレオバランス (L / R)</string>
+    <string name="v29_fx_chorus">コーラス</string>
+    <string name="v29_fx_flanger">フランジャー</string>
+    <string name="v29_fx_distortion">チューブディストーション</string>
+
+    <!-- Secure DNS, Granular Quality & Downloads -->
+    <string name="v29_secure_dns_title">セキュア DNS (DNS-over-HTTPS)</string>
+    <string name="v29_granular_quality_title">詳細なオーディオ品質</string>
+    <string name="v29_wifi_quality">Wi-Fi ストリーミング</string>
+    <string name="v29_mobile_quality">モバイル通信ストリーミング</string>
+    <string name="v29_download_quality">オフライン保存品質</string>
+    <string name="v29_downloads_section_title">ダウンロード＆データ節約</string>
+    <string name="v29_small_artwork_mobile">モバイル通信で軽量アートワーク</string>
+    <string name="v29_small_artwork_mobile_desc">モバイル回線では 256px の軽量カバー画像を読み込みます</string>
+    <string name="v29_downloaded_only_mode">ダウンロード済みのみ再生</string>
+    <string name="v29_downloaded_only_mode_desc">オフライン保存済みの曲だけを再生して通信量を節約します</string>
+    <string name="v29_auto_download_playlists">プレイリスト追加時に自動保存</string>
+    <string name="v29_auto_download_playlists_desc">プレイリストへ追加した曲を自動でオフライン保存します</string>
+    <string name="v29_pause_all">すべて一時停止</string>
+    <string name="v29_resume_all">すべて再開</string>
+    <string name="v29_retry_failed">失敗を再試行</string>
+
+    <!-- Text Scaling, Blocklist & Dislikes -->
+    <string name="v29_text_size_title">アプリ全体の文字サイズ</string>
+    <string name="v29_skip_disliked_songs">低評価の曲を自動スキップ</string>
+    <string name="v29_skip_disliked_songs_desc">キュー再生時に低評価の曲を自動でスキップします</string>
+    <string name="v29_dislike_song">この曲を低評価</string>
+    <string name="v29_remove_dislike">低評価を解除</string>
+    <string name="v29_block_song">この曲をブロック</string>
+    <string name="v29_block_artist">このアーティストをブロック</string>
+    <string name="v29_blocked_tracks">ブロック中の曲</string>
+    <string name="v29_blocked_artists">ブロック中のアーティスト</string>
+    <string name="v29_blocklist_empty">ブロックされた曲やアーティストはありません。</string>
+    <string name="v29_unblock_action">解除</string>
+
+    <!-- Listening Analytics & History -->
+    <string name="v29_analytics_title">リスニング分析</string>
+    <string name="v29_analytics_subtitle">再生時間・トップアーティスト・ジャンル・再生履歴</string>
+    <string name="v29_analytics_7d">7日間</string>
+    <string name="v29_analytics_30d">30日間</string>
+    <string name="v29_analytics_all">全期間</string>
+    <string name="v29_analytics_total_time">合計再生時間</string>
+    <string name="v29_analytics_sessions">再生セッション</string>
+    <string name="v29_analytics_top_genres">トップジャンル＆ムード</string>
+    <string name="v29_analytics_top_artists">トップアーティスト</string>
+    <string name="v29_analytics_top_song">最も聴いた曲</string>
+    <string name="v29_analytics_recent_sessions">最近の再生履歴</string>
+    <string name="v29_analytics_empty">曲を再生するとリスニング分析とアーティスト統計が表示されます。</string>
+
+    <!-- Share as Image Card -->
+    <string name="v29_share_card_title">画像カードでシェア</string>
+    <string name="v29_share_card_subtitle">1080×1350 の Obsidian Aurora ポスターを作成して共有</string>
+    <string name="v29_share_card_quote_label">歌詞の一節（任意）</string>
+    <string name="v29_share_card_quote_hint">お気に入りの歌詞を入力…</string>
+    <string name="v29_share_as_image_cta">画像カードをシェア</string>
+    <string name="v29_share_text_link">リンクを共有</string>
 </resources>

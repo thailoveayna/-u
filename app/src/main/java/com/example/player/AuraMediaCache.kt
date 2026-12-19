@@ -17,6 +17,7 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
+import com.example.data.SecureDnsBus
 import com.example.model.AudioQuality
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -114,6 +115,7 @@ object AuraMediaCache {
             maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
+            .dns(SecureDnsBus)
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
             .connectTimeout(4000, TimeUnit.MILLISECONDS)
@@ -133,6 +135,7 @@ object AuraMediaCache {
             maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
+            .dns(SecureDnsBus)
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
             .connectTimeout(6, TimeUnit.SECONDS)
@@ -608,11 +611,19 @@ object AuraMediaCache {
             val sinkFactory = CacheDataSink.Factory()
                 .setCache(cache)
                 .setFragmentSize(CACHE_FRAGMENT_BYTES)
-            CacheDataSource.Factory()
+            val cachedFactory = CacheDataSource.Factory()
                 .setCache(cache)
                 .setUpstreamDataSourceFactory(upstreamFactory)
                 .setCacheWriteDataSinkFactory(sinkFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            // Route HLS manifests / video segments straight to upstream HTTP/2 so large videos never
+            // evict the 512 MB audio LRU cache or stall on HLS playlist fragments.
+            DataSource.Factory {
+                VideoAwareRoutingDataSource(
+                    cachedDataSource = cachedFactory.createDataSource(),
+                    directDataSource = upstreamFactory.createDataSource()
+                )
+            }
         } catch (_: Exception) {
             upstreamFactory
         }
@@ -644,6 +655,53 @@ object AuraMediaCache {
  * with transparent in-source retries on transient network hiccups so ExoPlayer never stutters.
  */
 @UnstableApi
+private class VideoAwareRoutingDataSource(
+    private val cachedDataSource: DataSource,
+    private val directDataSource: DataSource
+) : DataSource {
+    private var active: DataSource? = null
+    private val listeners = mutableListOf<androidx.media3.datasource.TransferListener>()
+
+    override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
+        listeners.add(transferListener)
+        cachedDataSource.addTransferListener(transferListener)
+        directDataSource.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        val url = dataSpec.uri.toString()
+        val isVideoOrManifest = dataSpec.key == null && (
+            url.contains("/manifest/", ignoreCase = true) ||
+                url.contains(".m3u8", ignoreCase = true) ||
+                url.contains(".ts", ignoreCase = true) ||
+                url.contains("mime=video", ignoreCase = true) ||
+                url.contains("mime%3Dvideo", ignoreCase = true) ||
+                url.contains("itag=18", ignoreCase = true) ||
+                url.contains("itag=22", ignoreCase = true)
+            )
+        val chosen = if (isVideoOrManifest) directDataSource else cachedDataSource
+        active = chosen
+        return chosen.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri? = active?.uri
+
+    override fun getResponseHeaders(): MutableMap<String, MutableList<String>> =
+        active?.responseHeaders ?: mutableMapOf()
+
+    override fun close() {
+        try {
+            active?.close()
+        } finally {
+            active = null
+        }
+    }
+}
+
+@UnstableApi
 private class AuraChunkedOkHttpDataSource(
     private val client: OkHttpClient
 ) : BaseDataSource(/* isNetwork = */ true) {
@@ -672,7 +730,11 @@ private class AuraChunkedOkHttpDataSource(
         transferInitializing(dataSpec)
 
         val url = dataSpec.uri.toString()
-        isChunkedGoogleVideo = url.contains("googlevideo.com", ignoreCase = true)
+        val isHlsOrManifest = url.contains("/manifest/", ignoreCase = true) ||
+            url.contains(".m3u8", ignoreCase = true) ||
+            url.contains(".mpd", ignoreCase = true) ||
+            url.contains("hls_playlist", ignoreCase = true)
+        isChunkedGoogleVideo = url.contains("googlevideo.com", ignoreCase = true) && !isHlsOrManifest
         nextReadPosition = dataSpec.position
         chunkIndex = 0
         totalKnownContentLength = parseClenParam(dataSpec.uri)

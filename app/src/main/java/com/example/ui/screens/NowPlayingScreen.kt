@@ -58,6 +58,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -66,10 +67,12 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
@@ -80,6 +83,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VerticalAlignTop
@@ -148,6 +152,7 @@ import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.formatDurationMs
 import com.example.model.isKaraokeBeat
+import com.example.model.isYouTubeVideo
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.player.AudioOutputDevice
@@ -167,6 +172,7 @@ import com.example.ui.components.GlassSurface
 import com.example.ui.components.InlineMinimalLyricLine
 import com.example.ui.components.KaraokeBeatBadge
 import com.example.ui.components.KaraokeStageControlDeck
+import com.example.ui.components.KaraokeVideoStageView
 import com.example.ui.components.KtvPriorityAmber
 import com.example.ui.components.KtvStageCyan
 import com.example.ui.components.LocalLiquidBackdropState
@@ -236,12 +242,29 @@ fun NowPlayingScreen(
     onToggleTapSyncMode: () -> Unit = {},
     onSyncLineAt: (Long) -> Unit = {},
     onNudgeLyricOffset: (Long) -> Unit = {},
-    onResetLyricOffset: () -> Unit = {}
+    onResetLyricOffset: () -> Unit = {},
+    isDisliked: Boolean = false,
+    showRomanization: Boolean = false,
+    onToggleRomanization: (Boolean) -> Unit = {},
+    onOpenFindOtherLyrics: () -> Unit = {},
+    onOpenShareCard: () -> Unit = {},
+    onToggleDislike: () -> Unit = {},
+    onBlockTrack: () -> Unit = {},
+    onBlockArtist: () -> Unit = {},
+    onToggleVideoMode: () -> Unit = {}
 ) {
     val defaultTab = if (isKaraokeMode) PlayerTab.LYRICS else PlayerTab.PLAYER
     var activeTab by remember(isKaraokeMode) { mutableStateOf(defaultTab) }
+    var isVideoFullscreen by remember(playerState.currentTrack?.id) { mutableStateOf(false) }
+    LaunchedEffect(playerState.isVideoModeActive) {
+        if (!playerState.isVideoModeActive) {
+            isVideoFullscreen = false
+        }
+    }
     BackHandler {
-        if (activeTab != defaultTab) {
+        if (isVideoFullscreen) {
+            isVideoFullscreen = false
+        } else if (activeTab != defaultTab) {
             activeTab = defaultTab
         } else {
             onCollapse()
@@ -614,6 +637,12 @@ fun NowPlayingScreen(
                                     onOpenSleepTimer = onOpenSleepTimer,
                                     onOpenPlaybackSpeed = onOpenPlaybackSpeed,
                                     onOpenLyrics = { activeTab = PlayerTab.LYRICS },
+                                    isDisliked = isDisliked,
+                                    onOpenFindOtherLyrics = onOpenFindOtherLyrics,
+                                    onOpenShareCard = onOpenShareCard,
+                                    onToggleDislike = onToggleDislike,
+                                    onBlockTrack = onBlockTrack,
+                                    onBlockArtist = onBlockArtist,
                                     onSheetDragStart = onSheetDragStart,
                                     onSheetDragDelta = onSheetDragDelta,
                                     onSheetDragEnd = onSheetDragEnd
@@ -636,19 +665,88 @@ fun NowPlayingScreen(
                                 onRefreshRelated = onRefreshRelatedQueue
                             )
 
-                            PlayerTab.LYRICS -> AppleMusicLyricsStage(
-                                track = track,
-                                lyricsState = lyricsState,
-                                positionMs = (playerState.positionMs + if (isKaraokeMode) karaokeStageState.lyricOffsetMs else 0L).coerceAtLeast(0L),
-                                accent = accent,
-                                onSeekTo = onSeekTo,
-                                onRetry = onRetryLyrics,
-                                isPlaying = playerState.isPlaying,
-                                isBuffering = playerState.isBuffering,
-                                playbackSpeed = playerState.playbackSpeed,
-                                isTapSyncMode = isKaraokeMode && karaokeStageState.isTapSyncMode,
-                                onSyncLineAt = if (isKaraokeMode) onSyncLineAt else null
-                            )
+                            PlayerTab.LYRICS -> {
+                                val showYouTubeVideoStage = isKaraokeMode &&
+                                    playerState.isVideoModeActive &&
+                                    track.isYouTubeVideo
+                                if (showYouTubeVideoStage) {
+                                    if (isVideoFullscreen) {
+                                        KaraokeVideoStageView(
+                                            track = track,
+                                            isPlaying = playerState.isPlaying,
+                                            isBuffering = playerState.isBuffering,
+                                            isLoadingVideoStream = playerState.isLoadingVideoStream,
+                                            positionMs = playerState.positionMs,
+                                            durationMs = playerState.durationMs,
+                                            isFullscreen = true,
+                                            onTogglePlayPause = onTogglePlayPause,
+                                            onSeekTo = onSeekTo,
+                                            onToggleFullscreen = { isVideoFullscreen = false },
+                                            onExitVideoMode = onToggleVideoMode,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Column(
+                                            modifier = Modifier.fillMaxSize(),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            KaraokeVideoStageView(
+                                                track = track,
+                                                isPlaying = playerState.isPlaying,
+                                                isBuffering = playerState.isBuffering,
+                                                isLoadingVideoStream = playerState.isLoadingVideoStream,
+                                                positionMs = playerState.positionMs,
+                                                durationMs = playerState.durationMs,
+                                                isFullscreen = false,
+                                                onTogglePlayPause = onTogglePlayPause,
+                                                onSeekTo = onSeekTo,
+                                                onToggleFullscreen = { isVideoFullscreen = true },
+                                                onExitVideoMode = onToggleVideoMode,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxWidth()
+                                            ) {
+                                                AppleMusicLyricsStage(
+                                                    track = track,
+                                                    lyricsState = lyricsState,
+                                                    positionMs = (playerState.positionMs + karaokeStageState.lyricOffsetMs).coerceAtLeast(0L),
+                                                    accent = accent,
+                                                    onSeekTo = onSeekTo,
+                                                    onRetry = onRetryLyrics,
+                                                    isPlaying = playerState.isPlaying,
+                                                    isBuffering = playerState.isBuffering,
+                                                    playbackSpeed = playerState.playbackSpeed,
+                                                    isTapSyncMode = karaokeStageState.isTapSyncMode,
+                                                    onSyncLineAt = onSyncLineAt,
+                                                    showRomanization = showRomanization,
+                                                    onToggleRomanization = onToggleRomanization,
+                                                    onFindOtherLyrics = onOpenFindOtherLyrics
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    AppleMusicLyricsStage(
+                                        track = track,
+                                        lyricsState = lyricsState,
+                                        positionMs = (playerState.positionMs + if (isKaraokeMode) karaokeStageState.lyricOffsetMs else 0L).coerceAtLeast(0L),
+                                        accent = accent,
+                                        onSeekTo = onSeekTo,
+                                        onRetry = onRetryLyrics,
+                                        isPlaying = playerState.isPlaying,
+                                        isBuffering = playerState.isBuffering,
+                                        playbackSpeed = playerState.playbackSpeed,
+                                        isTapSyncMode = isKaraokeMode && karaokeStageState.isTapSyncMode,
+                                        onSyncLineAt = if (isKaraokeMode) onSyncLineAt else null,
+                                        showRomanization = showRomanization,
+                                        onToggleRomanization = onToggleRomanization,
+                                        onFindOtherLyrics = onOpenFindOtherLyrics
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -667,7 +765,7 @@ fun NowPlayingScreen(
                         upcomingCount = upcomingQueueCount,
                         vocalRemover = vocalRemoverSettings,
                         stageState = karaokeStageState,
-                        showLyricSyncControls = activeTab == PlayerTab.LYRICS,
+                        showLyricSyncControls = activeTab == PlayerTab.LYRICS && !isVideoFullscreen,
                         onToggleVocalRemover = onToggleVocalRemover,
                         onSelectVocalMode = onSelectVocalMode,
                         onVocalStrengthChange = onVocalStrengthChange,
@@ -678,6 +776,13 @@ fun NowPlayingScreen(
                         onToggleTapSyncMode = onToggleTapSyncMode,
                         onNudgeLyricOffset = onNudgeLyricOffset,
                         onResetLyricOffset = onResetLyricOffset,
+                        isVideoModeActive = playerState.isVideoModeActive,
+                        onToggleVideoMode = {
+                            if (!playerState.isVideoModeActive) {
+                                activeTab = PlayerTab.LYRICS
+                            }
+                            onToggleVideoMode()
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 560.dp)
@@ -737,6 +842,12 @@ private fun AppleMinimalPlayerContent(
     onOpenSleepTimer: () -> Unit,
     onOpenPlaybackSpeed: () -> Unit,
     onOpenLyrics: () -> Unit,
+    isDisliked: Boolean,
+    onOpenFindOtherLyrics: () -> Unit,
+    onOpenShareCard: () -> Unit,
+    onToggleDislike: () -> Unit,
+    onBlockTrack: () -> Unit,
+    onBlockArtist: () -> Unit,
     onSheetDragStart: () -> Unit,
     onSheetDragDelta: (Float) -> Unit,
     onSheetDragEnd: (Float) -> Unit
@@ -1092,6 +1203,86 @@ private fun AppleMinimalPlayerContent(
                                 showOverflowMenu = false
                                 onOpenSleepTimer()
                             }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.v29_share_card_title), color = AuraCyan) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = null,
+                                    tint = AuraCyan
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenShareCard()
+                            },
+                            modifier = Modifier.testTag("now_playing_share_card_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.v29_find_other_lyrics), color = Color.White) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Lyrics,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.90f)
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenFindOtherLyrics()
+                            },
+                            modifier = Modifier.testTag("now_playing_find_other_lyrics_menu")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isDisliked) stringResource(R.string.v29_remove_dislike) else stringResource(R.string.v29_dislike_song),
+                                    color = if (isDisliked) Color(0xFFF59E0B) else Color.White
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.ThumbDown,
+                                    contentDescription = null,
+                                    tint = if (isDisliked) Color(0xFFF59E0B) else Color.White.copy(alpha = 0.90f)
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onToggleDislike()
+                            },
+                            modifier = Modifier.testTag("now_playing_dislike_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.v29_block_song), color = AuraRose) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Block,
+                                    contentDescription = null,
+                                    tint = AuraRose
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onBlockTrack()
+                            },
+                            modifier = Modifier.testTag("now_playing_block_track_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.v29_block_artist), color = AuraRose) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.PersonOff,
+                                    contentDescription = null,
+                                    tint = AuraRose
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onBlockArtist()
+                            },
+                            modifier = Modifier.testTag("now_playing_block_artist_button")
                         )
                     }
                 }

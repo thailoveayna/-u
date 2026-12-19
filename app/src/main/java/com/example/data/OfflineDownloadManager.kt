@@ -15,25 +15,29 @@ import com.example.model.TrackSource
 import com.example.player.AuraMediaCache
 import com.example.ui.components.ArtworkUrlResolver
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages permanent app-scoped offline downloads inside `filesDir/offline_tracks`.
  *
  * Each downloaded track stores:
- * - Highest-quality audio file (`<safeId>.audio`)
+ * - Selected-quality audio file (`<safeId>.audio`)
  * - HD cover artwork thumbnail (`<safeId>.jpg`)
  * - Cached LRCLIB synced or plain lyrics (`<safeId>.lyrics.json`)
  * - Indexed metadata (`offline_index.json`)
@@ -54,6 +58,14 @@ class OfflineDownloadManager(
 
     private val _totalStorageBytes = MutableStateFlow(0L)
     val totalStorageBytes: StateFlow<Long> = _totalStorageBytes.asStateFlow()
+
+    private val _isBulkPaused = MutableStateFlow(false)
+    val isBulkPaused: StateFlow<Boolean> = _isBulkPaused.asStateFlow()
+
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeTracks = ConcurrentHashMap<String, Track>()
+    private val pausedTracks = ConcurrentHashMap<String, Track>()
+    private val failedTracks = ConcurrentHashMap<String, Track>()
 
     companion object {
         private const val TAG = "OfflineDownloadManager"
@@ -184,17 +196,88 @@ class OfflineDownloadManager(
         return getOfflineAudioFile(appContext, trackId) != null
     }
 
+    fun registerActiveDownloadJob(track: Track, job: Job) {
+        activeJobs[track.id] = job
+        activeTracks[track.id] = track
+        pausedTracks.remove(track.id)
+        failedTracks.remove(track.id)
+        job.invokeOnCompletion {
+            activeJobs.remove(track.id, job)
+            activeTracks.remove(track.id)
+        }
+    }
+
+    fun pauseAllDownloads(): Int {
+        _isBulkPaused.value = true
+        var pausedCount = 0
+        val snapshot = activeTracks.toMap()
+        snapshot.forEach { (id, track) ->
+            pausedTracks[id] = track
+            activeJobs.remove(id)?.cancel()
+            setStatus(id, DownloadStatus.Idle)
+            pausedCount++
+        }
+        return pausedCount
+    }
+
+    fun resumeAllDownloads(
+        scope: CoroutineScope,
+        youtubeService: YouTubeMusicService,
+        lyricsService: LyricsService,
+        preferredQuality: AudioQuality = AudioQuality.HIGH
+    ): Int {
+        _isBulkPaused.value = false
+        val toResume = pausedTracks.values.toList()
+        pausedTracks.clear()
+        toResume.forEach { track ->
+            val job = scope.launch(Dispatchers.IO) {
+                downloadTrack(track, youtubeService, lyricsService, preferredQuality)
+            }
+            registerActiveDownloadJob(track, job)
+        }
+        return toResume.size
+    }
+
+    fun retryFailedDownloads(
+        scope: CoroutineScope,
+        youtubeService: YouTubeMusicService,
+        lyricsService: LyricsService,
+        preferredQuality: AudioQuality = AudioQuality.HIGH
+    ): Int {
+        _isBulkPaused.value = false
+        val toRetry = failedTracks.values.toList()
+        failedTracks.clear()
+        toRetry.forEach { track ->
+            val job = scope.launch(Dispatchers.IO) {
+                downloadTrack(track, youtubeService, lyricsService, preferredQuality)
+            }
+            registerActiveDownloadJob(track, job)
+        }
+        return toRetry.size
+    }
+
+    fun failedCount(): Int = failedTracks.size
+
+    fun pausedCount(): Int = pausedTracks.size
+
     /**
-     * Downloads the highest-quality audio stream, HD cover art thumbnail, and LRCLIB lyrics
+     * Downloads the audio stream at [preferredQuality], HD cover art thumbnail, and synced lyrics
      * for [track] into `filesDir/offline_tracks`.
      */
     suspend fun downloadTrack(
         track: Track,
         youtubeService: YouTubeMusicService,
-        lyricsService: LyricsService
+        lyricsService: LyricsService,
+        preferredQuality: AudioQuality = AudioQuality.HIGH
     ): Result<OfflineTrackRecord> = withContext(Dispatchers.IO) {
         if (track.sourceType == TrackSource.LOCAL) {
             return@withContext Result.failure(IllegalArgumentException("Local file is already stored on device"))
+        }
+
+        if (_isBulkPaused.value) {
+            pausedTracks[track.id] = track
+            setStatus(track.id, DownloadStatus.Idle)
+            return@withContext Result.failure(IllegalStateException("Downloads are paused"))
         }
 
         val currentStatus = _downloadStates.value[track.id]
@@ -202,6 +285,9 @@ class OfflineDownloadManager(
             return@withContext Result.failure(IllegalStateException("Already downloading"))
         }
 
+        activeTracks[track.id] = track
+        failedTracks.remove(track.id)
+        pausedTracks.remove(track.id)
         setStatus(track.id, DownloadStatus.Downloading(0.04f))
 
         val dir = getOfflineDir(appContext)
@@ -220,6 +306,7 @@ class OfflineDownloadManager(
                 val audioOk = downloadHighestQualityAudio(
                     track = track,
                     youtubeService = youtubeService,
+                    preferredQuality = preferredQuality,
                     partFile = partAudioFile,
                     finalFile = finalAudioFile,
                     onProgress = { progress ->
@@ -235,7 +322,8 @@ class OfflineDownloadManager(
             if (!audioSaved || !finalAudioFile.exists() || finalAudioFile.length() < MIN_VALID_AUDIO_BYTES) {
                 runCatching { if (partAudioFile.exists()) partAudioFile.delete() }
                 runCatching { if (finalAudioFile.exists()) finalAudioFile.delete() }
-                setStatus(track.id, DownloadStatus.Failed("Không tải được luồng âm thanh"))
+                failedTracks[track.id] = track
+                setStatus(track.id, DownloadStatus.Failed("Audio stream unavailable"))
                 return@withContext Result.failure(IllegalStateException("Audio download failed"))
             }
 
@@ -256,6 +344,7 @@ class OfflineDownloadManager(
             )
 
             upsertRecord(record)
+            failedTracks.remove(track.id)
             setStatus(track.id, DownloadStatus.Downloaded(totalBytes))
             recalculateStorageSize()
             Log.d(TAG, "Offline download complete: ${track.title} (${totalBytes / 1024} KB, lyrics=$lyricsCached)")
@@ -267,8 +356,11 @@ class OfflineDownloadManager(
         } catch (e: Exception) {
             Log.w(TAG, "Offline download error for ${track.id}: ${e.message}")
             runCatching { if (partAudioFile.exists()) partAudioFile.delete() }
+            failedTracks[track.id] = track
             setStatus(track.id, DownloadStatus.Failed(e.message ?: "Download failed"))
             Result.failure(e)
+        } finally {
+            activeTracks.remove(track.id)
         }
     }
 
@@ -308,15 +400,16 @@ class OfflineDownloadManager(
     private suspend fun downloadHighestQualityAudio(
         track: Track,
         youtubeService: YouTubeMusicService,
+        preferredQuality: AudioQuality,
         partFile: File,
         finalFile: File,
         onProgress: (Float) -> Unit
     ): Boolean {
-        // 0. If already 100% cached in ephemeral AuraMediaCache at HIGH quality, copy immediately (0 bytes network!)
-        val cachedHigh = AuraMediaCache.getCompletedTrackFile(appContext, track.id, AudioQuality.HIGH)
-        if (cachedHigh != null && cachedHigh.exists() && cachedHigh.length() >= MIN_VALID_AUDIO_BYTES) {
+        // 0. If already 100% cached in ephemeral AuraMediaCache at preferred quality, copy immediately (0 bytes network!)
+        val cachedTrack = AuraMediaCache.getCompletedTrackFile(appContext, track.id, preferredQuality)
+        if (cachedTrack != null && cachedTrack.exists() && cachedTrack.length() >= MIN_VALID_AUDIO_BYTES) {
             onProgress(0.45f)
-            cachedHigh.copyTo(partFile, overwrite = true)
+            cachedTrack.copyTo(partFile, overwrite = true)
             onProgress(0.92f)
             return commitAtomicFile(partFile, finalFile)
         }
@@ -333,18 +426,18 @@ class OfflineDownloadManager(
             return false
         }
 
-        // 1. Extract highest-quality stream URLs (AudioQuality.HIGH)
+        // 1. Extract stream URLs at configured download quality
         onProgress(0.10f)
         val primaryCandidates = when (track.sourceType) {
             TrackSource.SOUNDCLOUD -> {
-                val res = youtubeService.extractSoundCloudStream(track.streamUrl, AudioQuality.HIGH)
+                val res = youtubeService.extractSoundCloudStream(track.streamUrl, preferredQuality)
                 buildList {
                     res.streamUrl?.let(::add)
                     addAll(res.fallbackUrls)
                 }
             }
             TrackSource.PIPED -> {
-                val res = youtubeService.extractAudioStream(track.id, AudioQuality.HIGH)
+                val res = youtubeService.extractAudioStream(track.id, preferredQuality)
                 buildList {
                     res.streamUrl?.let(::add)
                     addAll(res.fallbackUrls)

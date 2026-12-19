@@ -40,6 +40,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.LyricsRomanizer
 import com.example.model.LyricsLine
 import com.example.model.LyricsState
 import com.example.model.Track
@@ -315,114 +318,204 @@ fun AppleMusicLyricsStage(
     isBuffering: Boolean = false,
     playbackSpeed: Float = 1.0f,
     isTapSyncMode: Boolean = false,
-    onSyncLineAt: ((Long) -> Unit)? = null
+    onSyncLineAt: ((Long) -> Unit)? = null,
+    showRomanization: Boolean = false,
+    onToggleRomanization: ((Boolean) -> Unit)? = null,
+    onFindOtherLyrics: (() -> Unit)? = null
 ) {
-    Box(modifier = modifier.fillMaxSize()) {
-        when (lyricsState) {
-            LyricsState.Idle, LyricsState.Loading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.6.dp)
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = stringResource(R.string.lyrics_loading),
-                            color = Color.White.copy(alpha = 0.78f),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-            }
-
-            is LyricsState.Synced -> {
-                AppleMusicSyncedLyricsList(
-                    lines = lyricsState.lines,
-                    sourceLabel = lyricsState.source,
-                    positionMs = positionMs,
-                    isPlaying = isPlaying,
-                    isBuffering = isBuffering,
-                    playbackSpeed = playbackSpeed,
-                    accent = accent,
-                    isTapSyncMode = isTapSyncMode,
-                    onSyncLineAt = onSyncLineAt,
-                    onSeekTo = onSeekTo
-                )
-            }
-
-            is LyricsState.Plain -> {
-                Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = modifier.fillMaxSize()) {
+        if (onFindOtherLyrics != null || onToggleRomanization != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onFindOtherLyrics != null) {
                     Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .border(0.75.dp, AuraCyan.copy(alpha = 0.48f), RoundedCornerShape(50))
+                            .clickable(onClick = onFindOtherLyrics)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("lyrics_find_other_button"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(bottom = 8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Lyrics,
+                            imageVector = Icons.Default.Search,
                             contentDescription = null,
-                            tint = AuraCyan.copy(alpha = 0.85f),
-                            modifier = Modifier.size(14.dp)
+                            tint = AuraCyan,
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "${track.title} • ${lyricsState.source}",
+                            text = stringResource(R.string.v29_find_other_lyrics),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.62f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
-                    Box(
+                }
+                if (onToggleRomanization != null) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalEdgeFadeMask()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (showRomanization) AuraCyan.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
+                            .border(
+                                0.75.dp,
+                                if (showRomanization) AuraCyan.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.20f),
+                                RoundedCornerShape(50)
+                            )
+                            .clickable { onToggleRomanization(!showRomanization) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("lyrics_romanize_toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Default.Translate,
+                            contentDescription = null,
+                            tint = if (showRomanization) AuraCyan else Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(15.dp)
+                        )
                         Text(
-                            text = lyricsState.text,
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontSize = 23.sp,
-                                lineHeight = 36.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(top = 18.dp, bottom = 64.dp)
+                            text = stringResource(R.string.v29_romanize_short),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (showRomanization) AuraCyan else Color.White.copy(alpha = 0.86f),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                 }
             }
+        }
 
-            LyricsState.Unavailable -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 24.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Lyrics,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.45f),
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = stringResource(R.string.empty_lyrics),
-                            color = Color.White.copy(alpha = 0.74f),
-                            style = MaterialTheme.typography.bodyLarge,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        TextButton(
-                            onClick = onRetry,
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("retry_lyrics_button")
-                        ) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (lyricsState) {
+                LyricsState.Idle, LyricsState.Loading -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.6.dp)
+                            Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = stringResource(R.string.lyrics_retry),
-                                color = AuraCyan,
-                                fontWeight = FontWeight.SemiBold
+                                text = stringResource(R.string.lyrics_loading),
+                                color = Color.White.copy(alpha = 0.78f),
+                                style = MaterialTheme.typography.bodyMedium
                             )
+                        }
+                    }
+                }
+
+                is LyricsState.Synced -> {
+                    AppleMusicSyncedLyricsList(
+                        lines = lyricsState.lines,
+                        sourceLabel = lyricsState.source,
+                        positionMs = positionMs,
+                        isPlaying = isPlaying,
+                        isBuffering = isBuffering,
+                        playbackSpeed = playbackSpeed,
+                        accent = accent,
+                        isTapSyncMode = isTapSyncMode,
+                        showRomanization = showRomanization,
+                        onSyncLineAt = onSyncLineAt,
+                        onSeekTo = onSeekTo
+                    )
+                }
+
+                is LyricsState.Plain -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lyrics,
+                                contentDescription = null,
+                                tint = AuraCyan.copy(alpha = 0.85f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "${track.title} • ${lyricsState.source}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.62f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalEdgeFadeMask()
+                        ) {
+                            val renderedPlain = remember(lyricsState.text, showRomanization) {
+                                if (!showRomanization) {
+                                    lyricsState.text
+                                } else {
+                                    lyricsState.text.lineSequence().joinToString("\n") { line ->
+                                        if (LyricsRomanizer.needsRomanization(line)) {
+                                            "$line\n${LyricsRomanizer.romanize(line)}"
+                                        } else {
+                                            line
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = renderedPlain,
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontSize = 23.sp,
+                                    lineHeight = 36.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = Color.White.copy(alpha = 0.92f),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(top = 18.dp, bottom = 64.dp)
+                            )
+                        }
+                    }
+                }
+
+                LyricsState.Unavailable -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lyrics,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.empty_lyrics),
+                                color = Color.White.copy(alpha = 0.74f),
+                                style = MaterialTheme.typography.bodyLarge,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            TextButton(
+                                onClick = onRetry,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("retry_lyrics_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.lyrics_retry),
+                                    color = AuraCyan,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -441,6 +534,7 @@ private fun AppleMusicSyncedLyricsList(
     playbackSpeed: Float,
     accent: Color,
     isTapSyncMode: Boolean,
+    showRomanization: Boolean,
     onSyncLineAt: ((Long) -> Unit)?,
     onSeekTo: (Long) -> Unit
 ) {
@@ -716,6 +810,23 @@ private fun AppleMusicSyncedLyricsList(
                                     isPastLine = false,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+
+                                val romanizedLine = remember(line.text, showRomanization) {
+                                    if (showRomanization && LyricsRomanizer.needsRomanization(line.text)) {
+                                        LyricsRomanizer.romanize(line.text)
+                                    } else null
+                                }
+                                if (!romanizedLine.isNullOrBlank()) {
+                                    Text(
+                                        text = romanizedLine,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 15.sp
+                                        ),
+                                        color = AuraCyan.copy(alpha = 0.90f),
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
 
                                 if (hasInterludeGap && nextLineTime != null) {
                                     val livePos = smoothPositionState.value

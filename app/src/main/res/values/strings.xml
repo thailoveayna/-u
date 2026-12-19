@@ -186,9 +186,21 @@
     <string name="intro_music_subtitle">Studio Hi-Fi Music Mode</string>
     <string name="karaoke_home_picks_title">Karaoke Picks</string>
     <string name="karaoke_home_trending_title">Hot Songs to Sing</string>
-    <string name="karaoke_search_placeholder">Search songs or YouTube Karaoke Beats…</string>
-    <string name="karaoke_source_studio_sync">100% Synced Studio</string>
-    <string name="karaoke_source_youtube_beat">YouTube Karaoke</string>
+    <string name="karaoke_search_placeholder">Search songs, Karaoke Beats, or YouTube Videos…</string>
+    <string name="karaoke_source_studio_sync">Synced Studio</string>
+    <string name="karaoke_source_youtube_beat">Karaoke YT</string>
+    <string name="karaoke_source_youtube_video">YouTube Video</string>
+    <string name="karaoke_yt_video_badge">YT VIDEO</string>
+    <string name="karaoke_video_toggle_on">Video ON</string>
+    <string name="karaoke_video_toggle_off">Watch Video</string>
+    <string name="karaoke_video_loading">Loading YouTube video…</string>
+    <string name="karaoke_video_fullscreen">Fullscreen video</string>
+    <string name="karaoke_video_split_view">Split video &amp; lyrics</string>
+    <string name="karaoke_video_exit">Switch to audio &amp; lyrics</string>
+    <string name="karaoke_video_rewind_10s">Rewind 10 seconds</string>
+    <string name="karaoke_video_forward_10s">Forward 10 seconds</string>
+    <string name="cd_play">Play</string>
+    <string name="cd_pause">Pause</string>
     <string name="karaoke_vocal_preset_standard">Clean Cut</string>
     <string name="karaoke_vocal_preset_ultra">Ultra Cut</string>
     <string name="karaoke_vocal_preset_guide">Guide 50%</string>
@@ -245,4 +257,102 @@
     <string name="audio_studio_alarm">Alarm</string>
     <string name="audio_studio_settings">Settings</string>
     <string name="audio_studio_done">Done</string>
+
+    <!-- SimpMusic v2.9 Pro Studio Features -->
+    <string name="close_action">Close</string>
+    <string name="save_action">Save</string>
+    <string name="delete_action">Delete</string>
+    <string name="retry_action">Retry</string>
+    <string name="v29_open_action">Open</string>
+    <string name="v29_hub_title">Pro Studio v2.9 Hub</string>
+    <string name="v29_hub_subtitle">Multi-source lyrics, Secure DNS, media quality, text scale &amp; blocklist</string>
+    <string name="v29_tab_lyrics">Lyrics</string>
+    <string name="v29_tab_network">Network</string>
+    <string name="v29_tab_filters">Filters</string>
+
+    <!-- Lyrics, Your Way & Romanization -->
+    <string name="v29_lyrics_priority_title">Lyrics Sources &amp; Priority</string>
+    <string name="v29_prefer_word_by_word">Prefer Word-by-Word Lyrics</string>
+    <string name="v29_prefer_word_by_word_desc">Prioritize syllable and word-synced lyrics when available</string>
+    <string name="v29_prefer_yt_transcripts">Prefer YouTube Transcripts</string>
+    <string name="v29_prefer_yt_transcripts_desc">Try YouTube timed captions first before other lyrics providers</string>
+    <string name="v29_allow_auto_captions">Allow Auto-Generated Captions</string>
+    <string name="v29_allow_auto_captions_desc">Include automatic YouTube captions when official transcripts are missing</string>
+    <string name="v29_romanization_toggle">Extended Unicode Romanization</string>
+    <string name="v29_romanization_toggle_desc">Transliterate Bengali, Gujarati, Tamil, Telugu, Kannada, Malayalam, Greek, Georgian, Japanese, Korean &amp; Cyrillic</string>
+    <string name="v29_romanize_short">Romaji</string>
+    <string name="v29_find_other_lyrics">Find Other Lyrics</string>
+    <string name="v29_searching_lyrics_sources">Searching all enabled lyrics sources…</string>
+    <string name="v29_no_lyrics_candidates">No alternate lyrics found</string>
+    <string name="v29_no_lyrics_candidates_hint">Try enabling more providers in Pro Studio v2.9 Hub or retrying.</string>
+    <string name="v29_lyrics_revert_auto">Revert to Automatic</string>
+    <string name="v29_lyrics_revert_auto_desc">Remove pinned lyrics override for this track</string>
+    <string name="v29_badge_word_synced">WORD SYNC</string>
+    <string name="v29_badge_synced">SYNCED</string>
+    <string name="v29_badge_plain">PLAIN</string>
+
+    <!-- Studio DSP FX & Per-Output EQ -->
+    <string name="v29_eq_per_output_title">Per-Output Auto EQ</string>
+    <string name="v29_eq_save_preset">Save Preset</string>
+    <string name="v29_eq_preset_name_hint">Custom preset name</string>
+    <string name="v29_studio_effects_title">Studio DSP Effects</string>
+    <string name="v29_fx_mono_audio">Mono Audio</string>
+    <string name="v29_fx_crossfeed">Headphone Crossfeed</string>
+    <string name="v29_fx_night_mode">Night Mode DRC</string>
+    <string name="v29_fx_balance">Stereo Balance (L / R)</string>
+    <string name="v29_fx_chorus">Chorus</string>
+    <string name="v29_fx_flanger">Flanger</string>
+    <string name="v29_fx_distortion">Tube Distortion</string>
+
+    <!-- Secure DNS, Granular Quality & Downloads -->
+    <string name="v29_secure_dns_title">Secure DNS (DNS-over-HTTPS)</string>
+    <string name="v29_granular_quality_title">Granular Audio Quality</string>
+    <string name="v29_wifi_quality">Wi-Fi Streaming</string>
+    <string name="v29_mobile_quality">Mobile Data Streaming</string>
+    <string name="v29_download_quality">Offline Download Quality</string>
+    <string name="v29_downloads_section_title">Downloads &amp; Data Saver</string>
+    <string name="v29_small_artwork_mobile">Small Artwork on Mobile Data</string>
+    <string name="v29_small_artwork_mobile_desc">Load compact 256px album art on metered cellular connections</string>
+    <string name="v29_downloaded_only_mode">Downloaded Music Only</string>
+    <string name="v29_downloaded_only_mode_desc">Play only offline-cached tracks to save data and avoid buffering</string>
+    <string name="v29_auto_download_playlists">Auto-Download Playlist Additions</string>
+    <string name="v29_auto_download_playlists_desc">Automatically download new tracks whenever you add them to a playlist</string>
+    <string name="v29_pause_all">Pause All</string>
+    <string name="v29_resume_all">Resume All</string>
+    <string name="v29_retry_failed">Retry Failed</string>
+
+    <!-- Text Scaling, Blocklist & Dislikes -->
+    <string name="v29_text_size_title">App-Wide Text Size</string>
+    <string name="v29_skip_disliked_songs">Auto-Skip Disliked Songs</string>
+    <string name="v29_skip_disliked_songs_desc">Automatically jump past disliked songs in queues and radio</string>
+    <string name="v29_dislike_song">Dislike Song</string>
+    <string name="v29_remove_dislike">Remove Dislike</string>
+    <string name="v29_block_song">Block Song</string>
+    <string name="v29_block_artist">Block Artist</string>
+    <string name="v29_blocked_tracks">Blocked Songs</string>
+    <string name="v29_blocked_artists">Blocked Artists</string>
+    <string name="v29_blocklist_empty">No blocked songs or artists yet.</string>
+    <string name="v29_unblock_action">Unblock</string>
+
+    <!-- Listening Analytics & History -->
+    <string name="v29_analytics_title">Listening Analytics</string>
+    <string name="v29_analytics_subtitle">Your playtime, top artists, genres &amp; session history</string>
+    <string name="v29_analytics_7d">7 Days</string>
+    <string name="v29_analytics_30d">30 Days</string>
+    <string name="v29_analytics_all">All Time</string>
+    <string name="v29_analytics_total_time">Total Listening Time</string>
+    <string name="v29_analytics_sessions">Sessions</string>
+    <string name="v29_analytics_top_genres">Top Genres &amp; Moods</string>
+    <string name="v29_analytics_top_artists">Top Artists</string>
+    <string name="v29_analytics_top_song">Top song</string>
+    <string name="v29_analytics_recent_sessions">Recent Listening History</string>
+    <string name="v29_analytics_empty">Play a few songs to unlock your listening analytics and artist stats.</string>
+
+    <!-- Share as Image Card -->
+    <string name="v29_share_card_title">Share as Image Card</string>
+    <string name="v29_share_card_subtitle">Generate a crisp 1080×1350 Obsidian Aurora poster for stories &amp; chat</string>
+    <string name="v29_share_card_quote_label">Featured Lyric Quote (Optional)</string>
+    <string name="v29_share_card_quote_hint">Type a favorite lyric line…</string>
+    <string name="v29_share_as_image_cta">Share Image Card</string>
+    <string name="v29_share_text_link">Share Link</string>
 </resources>

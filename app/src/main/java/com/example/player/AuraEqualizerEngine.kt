@@ -42,9 +42,16 @@ data class EqualizerSettings(
     val enabled: Boolean = false,
     val preset: EqualizerPreset = EqualizerPreset.FLAT,
     val bandGainsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
-    val bassBoost: Float = 0f,      // 0f..1f
-    val virtualizer: Float = 0f,    // 0f..1f (mid-side stereo widening)
-    val preampDb: Float = 0f        // -6f..+6f dB
+    val bassBoost: Float = 0f,          // 0f..1f
+    val virtualizer: Float = 0f,        // 0f..1f (mid-side stereo widening)
+    val preampDb: Float = 0f,           // -6f..+6f dB
+    val monoAudio: Boolean = false,
+    val stereoBalance: Float = 0f,      // -1f (Left) .. 0f (Center) .. +1f (Right)
+    val headphoneCrossfeed: Boolean = false,
+    val nightMode: Boolean = false,     // Dynamic Range Compression for late-night listening
+    val chorusDepth: Float = 0f,        // 0f..1f
+    val flangerDepth: Float = 0f,       // 0f..1f
+    val distortionDrive: Float = 0f     // 0f..1f
 ) {
     companion object {
         val BAND_FREQUENCIES_HZ = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
@@ -74,7 +81,11 @@ object AuraEqualizerBus {
             },
             bassBoost = newSettings.bassBoost.coerceIn(0f, 1f),
             virtualizer = newSettings.virtualizer.coerceIn(0f, 1f),
-            preampDb = newSettings.preampDb.coerceIn(-6f, 6f)
+            preampDb = newSettings.preampDb.coerceIn(-6f, 6f),
+            stereoBalance = newSettings.stereoBalance.coerceIn(-1f, 1f),
+            chorusDepth = newSettings.chorusDepth.coerceIn(0f, 1f),
+            flangerDepth = newSettings.flangerDepth.coerceIn(0f, 1f),
+            distortionDrive = newSettings.distortionDrive.coerceIn(0f, 1f)
         )
         current = normalized
         _settings.value = normalized
@@ -377,6 +388,18 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
     private var smoothDot = 0.0
     private var smoothBandEnergy = 1e-6
 
+    // v2.9 Studio DSP buffers (pre-allocated circular delay lines — zero GC in audio thread)
+    private val delayMask = 4095 // 4096 samples (~85ms at 48kHz)
+    private val chorusBufL = DoubleArray(delayMask + 1)
+    private val chorusBufR = DoubleArray(delayMask + 1)
+    private val flangerBufL = DoubleArray(delayMask + 1)
+    private val flangerBufR = DoubleArray(delayMask + 1)
+    private var delayWritePos = 0
+    private var chorusPhase = 0.0
+    private var flangerPhase = 0.0
+    private val crossfeedLowPass = BiquadFilter()
+    private var nightModeEnvelope = 0.05
+
     private var appliedSettings: EqualizerSettings? = null
     private var sampleRateHz = 44100.0
     private var channelCount = 2
@@ -400,6 +423,7 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             lr4HighPass7800Stage2.ensureChannels(stereoChannels)
             sideFormantDuckerLow.ensureChannels(1)
             sideFormantDuckerHigh.ensureChannels(1)
+            crossfeedLowPass.ensureChannels(stereoChannels)
 
             // Configure exact 4th-order Linkwitz-Riley (2x Butterworth Q=0.70710678) crossovers
             lr4LowPass135Stage1.setLowPass(sampleRateHz, freqHz = 135.0, q = 0.70710678)
@@ -415,6 +439,9 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             // Formant notches for stereo vocal reverb suppression in ULTRA_CUT
             sideFormantDuckerLow.setPeaking(sampleRateHz, freqHz = 950.0, q = 1.15, gainDb = -6.0)
             sideFormantDuckerHigh.setPeaking(sampleRateHz, freqHz = 2750.0, q = 1.25, gainDb = -7.0)
+
+            // Natural Bauer-style headphone crossfeed low-pass (<700 Hz)
+            crossfeedLowPass.setLowPass(sampleRateHz, freqHz = 700.0, q = 0.70710678)
 
             appliedSettings = null
             inputAudioFormat
@@ -472,7 +499,20 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
 
         val channels = channelCount.coerceAtLeast(1)
         val stereoWidth = if (eqSettings.enabled) 1.0 + (eqSettings.virtualizer.toDouble() * 0.75) else 1.0
-        val useStereoPipeline = channels == 2 && (vocalRemoverActive || (eqSettings.enabled && eqSettings.virtualizer > 0.01f))
+        val hasAdvancedFx = eqSettings.enabled && (
+            eqSettings.monoAudio ||
+                kotlin.math.abs(eqSettings.stereoBalance) > 0.01f ||
+                eqSettings.headphoneCrossfeed ||
+                eqSettings.nightMode ||
+                eqSettings.chorusDepth > 0.01f ||
+                eqSettings.flangerDepth > 0.01f ||
+                eqSettings.distortionDrive > 0.01f
+            )
+        val useStereoPipeline = channels == 2 && (
+            vocalRemoverActive ||
+                (eqSettings.enabled && eqSettings.virtualizer > 0.01f) ||
+                hasAdvancedFx
+            )
         val frameSizeBytes = channels * 2
         val totalFrames = remaining / frameSizeBytes
         val basePos = inputBuffer.position()
@@ -484,6 +524,23 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             val eqEnabled = eqSettings.enabled
             val hasBassBoost = eqEnabled && eqSettings.bassBoost > 0.01f
             val hasVirtualizer = eqEnabled && eqSettings.virtualizer > 0.01f
+            val chorusDepth = if (eqEnabled) eqSettings.chorusDepth.toDouble() else 0.0
+            val flangerDepth = if (eqEnabled) eqSettings.flangerDepth.toDouble() else 0.0
+            val distortionDrive = if (eqEnabled) eqSettings.distortionDrive.toDouble() else 0.0
+            val crossfeedOn = eqEnabled && eqSettings.headphoneCrossfeed
+            val nightModeOn = eqEnabled && eqSettings.nightMode
+            val monoOn = eqEnabled && eqSettings.monoAudio
+            val balance = if (eqEnabled) eqSettings.stereoBalance.toDouble() else 0.0
+            val leftBalGain = if (balance > 0.0) (1.0 - balance).coerceIn(0.0, 1.0) else 1.0
+            val rightBalGain = if (balance < 0.0) (1.0 + balance).coerceIn(0.0, 1.0) else 1.0
+            val chorusLfoStep = 2.0 * PI * 0.85 / sampleRateHz
+            val flangerLfoStep = 2.0 * PI * 0.35 / sampleRateHz
+            val chorusBaseSamples = sampleRateHz * 0.018
+            val chorusModSamples = sampleRateHz * 0.0045
+            val flangerBaseSamples = sampleRateHz * 0.0024
+            val flangerModSamples = sampleRateHz * 0.0017
+            val distGain = 1.0 + distortionDrive * 5.2
+            val distNorm = if (distortionDrive > 0.01) 1.0 / tanh(distGain) else 1.0
             var invSqrtRatio = cachedInvSqrtRatio
             var sqrtRatio = cachedSqrtRatio
 
@@ -586,7 +643,7 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
                     smoothedVocalStrength = 0.0
                 }
 
-                // 2) Optional 5-Band Studio Equalizer & Virtualizer
+                // 2) Optional 5-Band Studio Equalizer, Virtualizer & v2.9 Studio Effects
                 if (eqEnabled) {
                     left *= preampLinear
                     right *= preampLinear
@@ -612,6 +669,85 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
                         val side = 0.5 * (left - right) * stereoWidth
                         left = mid + side
                         right = mid - side
+                    }
+
+                    // 2a) Stereo Chorus (modulated ~18ms delay, L/R quadrature LFO)
+                    if (chorusDepth > 0.01) {
+                        chorusBufL[delayWritePos] = left
+                        chorusBufR[delayWritePos] = right
+                        val dL = (chorusBaseSamples + sin(chorusPhase) * chorusModSamples).toInt()
+                        val dR = (chorusBaseSamples + cos(chorusPhase) * chorusModSamples).toInt()
+                        val wetL = chorusBufL[(delayWritePos - dL) and delayMask]
+                        val wetR = chorusBufR[(delayWritePos - dR) and delayMask]
+                        val mix = chorusDepth * 0.45
+                        left = left * (1.0 - mix * 0.35) + wetL * mix
+                        right = right * (1.0 - mix * 0.35) + wetR * mix
+                        chorusPhase += chorusLfoStep
+                        if (chorusPhase >= 2.0 * PI) chorusPhase -= 2.0 * PI
+                    }
+
+                    // 2b) Stereo Flanger (short modulated sweep ~1-4ms with subtle feedback)
+                    if (flangerDepth > 0.01) {
+                        val dF = (flangerBaseSamples + sin(flangerPhase) * flangerModSamples).toInt().coerceAtLeast(1)
+                        val delayedL = flangerBufL[(delayWritePos - dF) and delayMask]
+                        val delayedR = flangerBufR[(delayWritePos - dF) and delayMask]
+                        flangerBufL[delayWritePos] = (left + delayedL * 0.32).coerceIn(-1.5, 1.5)
+                        flangerBufR[delayWritePos] = (right + delayedR * 0.32).coerceIn(-1.5, 1.5)
+                        val mix = flangerDepth * 0.48
+                        left = left * (1.0 - mix * 0.35) + delayedL * mix
+                        right = right * (1.0 - mix * 0.35) + delayedR * mix
+                        flangerPhase += flangerLfoStep
+                        if (flangerPhase >= 2.0 * PI) flangerPhase -= 2.0 * PI
+                    }
+
+                    if (chorusDepth > 0.01 || flangerDepth > 0.01) {
+                        delayWritePos = (delayWritePos + 1) and delayMask
+                    }
+
+                    // 2c) Warm Tube Distortion (soft tanh saturation)
+                    if (distortionDrive > 0.01) {
+                        val satL = tanh(left * distGain) * distNorm
+                        val satR = tanh(right * distGain) * distNorm
+                        left = left * (1.0 - distortionDrive) + satL * distortionDrive
+                        right = right * (1.0 - distortionDrive) + satR * distortionDrive
+                    }
+
+                    // 2d) Headphone Crossfeed (natural Bauer-style low-frequency cross-bleed)
+                    if (crossfeedOn) {
+                        val lowCrossL = crossfeedLowPass.processL(left)
+                        val lowCrossR = crossfeedLowPass.processR(right)
+                        left = left * 0.86 + lowCrossR * 0.22
+                        right = right * 0.86 + lowCrossL * 0.22
+                    }
+
+                    // 2e) Night Mode (smooth dynamic range compression for late-night clarity)
+                    if (nightModeOn) {
+                        val peak = maxOf(kotlin.math.abs(left), kotlin.math.abs(right))
+                        val coeff = if (peak > nightModeEnvelope) 0.018 else 0.0006
+                        nightModeEnvelope += (peak - nightModeEnvelope) * coeff
+                        val env = nightModeEnvelope.coerceAtLeast(0.02)
+                        val threshold = 0.26
+                        val gain = if (env > threshold) {
+                            val compressed = threshold + (env - threshold) * 0.25
+                            (compressed / env) * 1.32
+                        } else {
+                            1.32
+                        }
+                        left *= gain
+                        right *= gain
+                    }
+
+                    // 2f) Mono Audio downmix
+                    if (monoOn) {
+                        val mono = 0.5 * (left + right)
+                        left = mono
+                        right = mono
+                    }
+
+                    // 2g) L/R Stereo Balance
+                    if (balance != 0.0) {
+                        left *= leftBalGain
+                        right *= rightBalGain
                     }
                 }
 
@@ -668,6 +804,15 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
         lr4HighPass7800Stage2.resetState()
         sideFormantDuckerLow.resetState()
         sideFormantDuckerHigh.resetState()
+        crossfeedLowPass.resetState()
+        chorusBufL.fill(0.0)
+        chorusBufR.fill(0.0)
+        flangerBufL.fill(0.0)
+        flangerBufR.fill(0.0)
+        delayWritePos = 0
+        chorusPhase = 0.0
+        flangerPhase = 0.0
+        nightModeEnvelope = 0.05
         envEnergyL = 1e-6
         envEnergyR = 1e-6
         cachedInvSqrtRatio = 1.0
