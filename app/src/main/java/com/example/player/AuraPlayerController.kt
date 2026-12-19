@@ -364,7 +364,7 @@ class AuraPlayerController(
                             maybePreloadNextTrack(currentState)
                         }
 
-                        // 2. Launch true dual-track synchronized crossfade like SimpMusic
+                        // 2. Launch AuraMusic dual-deck synchronized equal-power crossfade
                         val crossfadeWindowMs = fadeDurationMs.toLong().coerceIn(1200L, 6000L)
                         if (fadeTransitionEnabled && !isFadingOutForSwitch && fadeJob?.isActive != true &&
                             dur > crossfadeWindowMs + 2500L && remaining in 1L..crossfadeWindowMs
@@ -520,7 +520,7 @@ class AuraPlayerController(
     }
 
     /**
-     * SimpMusic-style dual-deck synchronized equal-power crossfade:
+     * AuraMusic dual-deck synchronized equal-power crossfade:
      * 1. Plays the pre-buffered incoming deck simultaneously alongside the outgoing MediaSession deck.
      * 2. Applies an equal-power cos/sin gain law so total perceived loudness stays steady through the mix.
      * 3. Flips Now Playing metadata smoothly at the midpoint (45%).
@@ -1587,8 +1587,9 @@ class AuraPlayerController(
                 ctrl.pause()
             }
         } else {
-            if (ctrl.mediaItemCount == 0 && _state.value.currentTrack != null) {
-                loadAndPlayTrack(_state.value.currentTrack!!)
+            val activeTrack = _state.value.currentTrack
+            if (ctrl.mediaItemCount == 0 && activeTrack != null) {
+                loadAndPlayTrack(activeTrack)
             } else {
                 if (fadeTransitionEnabled) {
                     ctrl.volume = 0.05f

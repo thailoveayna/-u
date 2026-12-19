@@ -164,6 +164,46 @@ test("LikedSongs: owner CRUD, list query, and cross-user denial", async () => {
     })
   );
 
+  // Mirror Kotlin SoundCloud liked song write (SOUNDCLOUD sourceType)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("likedSongs")
+      .doc("sc_123456")
+      .set({
+        trackId: "sc_123456",
+        title: "Saigon Rain Remix",
+        artist: "SoundCloud Vietnam",
+        thumbnailUrl: "https://i1.sndcdn.com/artworks-example.jpg",
+        durationSec: 245,
+        sourceType: "SOUNDCLOUD",
+        streamUrl: "https://soundcloud.com/example/track",
+        likedAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Reject invalid sourceType enum
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("likedSongs")
+      .doc("bad_source")
+      .set({
+        trackId: "bad_source",
+        title: "Invalid Source",
+        artist: "Unknown",
+        thumbnailUrl: "",
+        durationSec: 120,
+        sourceType: "SPOTIFY_HACK",
+        streamUrl: "",
+        likedAt: now,
+        updatedAt: now,
+      })
+  );
+
   // List subcollection with orderBy (matches Kotlin repository)
   await assertSucceeds(
     aliceDb

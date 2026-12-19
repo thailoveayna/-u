@@ -205,4 +205,44 @@
     <string name="sc_playlists_empty_tracks">No playable tracks found in this playlist right now.</string>
     <string name="sc_playlists_play_now_cd">Play playlist now</string>
     <string name="sc_playlists_close_cd">Close playlist</string>
+
+    <!-- Obsidian Aurora Editorial & Google Cloud Account -->
+    <string name="auth_winter_badge">WINTER EDITION</string>
+    <string name="auth_feature_streaming">Hi-Fi YouTube, SoundCloud playlists &amp; local lossless audio</string>
+    <string name="auth_feature_karaoke">AuraKaraoke Neon Stage with live vocal cut &amp; synced lyrics</string>
+    <string name="auth_feature_cloud">Instant Google Cloud sync for favorites, playlists &amp; history</string>
+    <string name="account_section_title">Google Account &amp; Cloud Sync</string>
+    <string name="account_synced_badge">Cloud Synced</string>
+    <string name="account_guest_badge">Guest Mode</string>
+    <string name="account_guest_title">Listening as Guest</string>
+    <string name="account_guest_body">Sign in with Google to sync your liked songs, playlists, and search history across devices.</string>
+    <string name="account_signed_in_body">Favorites, playlists &amp; settings sync automatically with Firebase Cloud.</string>
+    <string name="account_sign_in_action">Sign in with Google</string>
+    <string name="account_sign_out_action">Sign Out</string>
+    <string name="account_sign_out_toast">Signed out cleanly</string>
+    <string name="account_signed_in_toast">Signed in as %1$s</string>
+    <string name="home_editorial_eyebrow">AURA STUDIO • WINTER</string>
+    <string name="home_greeting_signed_in">Welcome back, %1$s</string>
+    <string name="home_greeting_guest">Your Winter Soundstage</string>
+    <string name="home_greeting_karaoke">AuraKaraoke Spotlight</string>
+    <string name="home_spotlight_badge">SPOTLIGHT</string>
+    <string name="home_quick_shuffle_play">Play Spotlight</string>
+    <string name="home_festive_on">Festive ON</string>
+    <string name="home_festive_off">Minimal</string>
+    <string name="library_liked_synced_count">%1$d songs synced with Google</string>
+    <string name="library_liked_local_count">%1$d songs saved on this device</string>
+    <string name="audio_studio_title">Sound &amp; Output</string>
+    <string name="audio_studio_media_volume">Media Volume</string>
+    <string name="audio_studio_muted">Muted</string>
+    <string name="audio_studio_play_on">Play AuraMusic on</string>
+    <string name="audio_studio_this_phone">This Phone</string>
+    <string name="audio_studio_active_badge">Active</string>
+    <string name="audio_studio_switch_device">Switch / Pair</string>
+    <string name="audio_studio_bluetooth">Bluetooth</string>
+    <string name="audio_studio_equalizer_shortcut">Studio EQ</string>
+    <string name="audio_studio_system_volumes">System Volumes</string>
+    <string name="audio_studio_notifications">Notifications</string>
+    <string name="audio_studio_alarm">Alarm</string>
+    <string name="audio_studio_settings">Settings</string>
+    <string name="audio_studio_done">Done</string>
 </resources>

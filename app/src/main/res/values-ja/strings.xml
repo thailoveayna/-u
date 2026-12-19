@@ -205,4 +205,44 @@
     <string name="sc_playlists_empty_tracks">現在このプレイリストの曲を読み込めません。</string>
     <string name="sc_playlists_play_now_cd">プレイリストをすぐ再生</string>
     <string name="sc_playlists_close_cd">プレイリストを閉じる</string>
+
+    <!-- Obsidian Aurora Editorial & Google Cloud Account -->
+    <string name="auth_winter_badge">ウィンターエディション</string>
+    <string name="auth_feature_streaming">高音質 YouTube・SoundCloud プレイリスト・ローカル音源</string>
+    <string name="auth_feature_karaoke">AuraKaraoke ネオンステージ・リアルタイムボーカルカット</string>
+    <string name="auth_feature_cloud">Google クラウドでお気に入り・プレイリストを即時同期</string>
+    <string name="account_section_title">Google アカウント＆クラウド同期</string>
+    <string name="account_synced_badge">クラウド同期中</string>
+    <string name="account_guest_badge">ゲストモード</string>
+    <string name="account_guest_title">ゲストとして利用中</string>
+    <string name="account_guest_body">Google でログインすると、お気に入りやプレイリストを複数端末で同期できます。</string>
+    <string name="account_signed_in_body">お気に入り・プレイリスト・設定は Firebase クラウドに自動同期されます。</string>
+    <string name="account_sign_in_action">Google でログイン</string>
+    <string name="account_sign_out_action">ログアウト</string>
+    <string name="account_sign_out_toast">安全にログアウトしました</string>
+    <string name="account_signed_in_toast">おかえりなさい、%1$s さん</string>
+    <string name="home_editorial_eyebrow">AURA STUDIO • ウィンター</string>
+    <string name="home_greeting_signed_in">おかえりなさい、%1$s</string>
+    <string name="home_greeting_guest">冬のサウンドステージ</string>
+    <string name="home_greeting_karaoke">AuraKaraoke スポットライト</string>
+    <string name="home_spotlight_badge">注目</string>
+    <string name="home_quick_shuffle_play">注目曲を再生</string>
+    <string name="home_festive_on">クリスマス ON</string>
+    <string name="home_festive_off">シンプル</string>
+    <string name="library_liked_synced_count">%1$d 曲を Google と同期済み</string>
+    <string name="library_liked_local_count">%1$d 曲を端末に保存済み</string>
+    <string name="audio_studio_title">サウンド＆出力</string>
+    <string name="audio_studio_media_volume">メディア音量</string>
+    <string name="audio_studio_muted">ミュート中</string>
+    <string name="audio_studio_play_on">再生先デバイス</string>
+    <string name="audio_studio_this_phone">このスマートフォン</string>
+    <string name="audio_studio_active_badge">再生中</string>
+    <string name="audio_studio_switch_device">出力切替</string>
+    <string name="audio_studio_bluetooth">Bluetooth</string>
+    <string name="audio_studio_equalizer_shortcut">スタジオ EQ</string>
+    <string name="audio_studio_system_volumes">システム音量</string>
+    <string name="audio_studio_notifications">通知</string>
+    <string name="audio_studio_alarm">アラーム</string>
+    <string name="audio_studio_settings">設定</string>
+    <string name="audio_studio_done">完了</string>
 </resources>

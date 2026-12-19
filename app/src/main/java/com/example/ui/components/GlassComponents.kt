@@ -164,6 +164,7 @@ fun AmbientGlowBackground(
     ) {
         val w = size.width
         val h = size.height
+        if (w <= 1f || h <= 1f) return@Canvas
 
         // Subtle top-left track-tinted ambient halo (deep dark contrast preserved)
         val center1 = Offset(

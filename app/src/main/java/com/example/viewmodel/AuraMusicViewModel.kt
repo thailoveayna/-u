@@ -47,6 +47,7 @@ import com.example.player.AudioOutputDevice
 import com.example.player.AudioOutputMonitor
 import com.example.player.AudioSpectrumBus
 import com.example.player.AudioSpectrumFrame
+import com.example.player.AudioStudioState
 import com.example.player.AuraEqualizerBus
 import com.example.player.AuraPlayerController
 import com.example.player.DiscoveryChorusPreviewPlayer
@@ -61,6 +62,7 @@ import com.example.player.VocalRemoverSettings
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,6 +70,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -218,6 +222,7 @@ class AuraMusicViewModel(
     private var modeSwitchJob: Job? = null
     private var findBeatJob: Job? = null
     val audioOutputDevice: StateFlow<AudioOutputDevice> = audioOutputMonitor.activeDevice
+    val audioStudioState: StateFlow<AudioStudioState> = audioOutputMonitor.studioState
     val visualEffects: StateFlow<VisualEffectsPrefs> = appPreferences.visualEffects
     val activeLanguage: StateFlow<AppLanguage> = appPreferences.selectedLanguage
 
@@ -423,48 +428,95 @@ class AuraMusicViewModel(
         loadHomeFeed(_homeState.value.selectedMood, region)
     }
 
-    fun openAudioOutputSwitcher(uiContext: Context) {
+    fun refreshAudioOutput() {
         audioOutputMonitor.refresh()
-        audioOutputMonitor.openOutputSwitcher(uiContext)
     }
 
-    // --- Cloud-Synced Firestore Flows with Two-Tier Error Unwrapping ---
+    fun setMediaVolume(level: Int) {
+        audioOutputMonitor.setMediaVolume(level)
+    }
 
-    val userSettingsState: StateFlow<UiState<UserSettings>> = libraryRepo.observeUserSettings()
-        .map<UserSettings, UiState<UserSettings>> { settings ->
-            youtubeService.customInstanceUrl = settings.customInstanceUrl
-            playerController.audioQuality = settings.preferredQuality
-            UiState.Success(settings)
-        }
-        .catch { error ->
-            val fsError = unwrapFirestoreErrorOrRethrow(error)
-            emit(UiState.Error(fsError.message ?: "Unable to sync user settings"))
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    fun toggleMediaMute() {
+        audioOutputMonitor.toggleMediaMute()
+    }
 
-    val likedSongsState: StateFlow<UiState<List<Track>>> = libraryRepo.observeLikedSongs()
-        .map<List<Track>, UiState<List<Track>>> { UiState.Success(it) }
-        .catch { error ->
-            val fsError = unwrapFirestoreErrorOrRethrow(error)
-            emit(UiState.Error(fsError.message ?: "Unable to sync liked songs"))
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    fun setNotificationVolume(level: Int) {
+        audioOutputMonitor.setNotificationVolume(level)
+    }
 
-    val playlistsState: StateFlow<UiState<List<UserPlaylist>>> = libraryRepo.observePlaylists()
-        .map<List<UserPlaylist>, UiState<List<UserPlaylist>>> { UiState.Success(it) }
-        .catch { error ->
-            val fsError = unwrapFirestoreErrorOrRethrow(error)
-            emit(UiState.Error(fsError.message ?: "Unable to sync playlists"))
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    fun setAlarmVolume(level: Int) {
+        audioOutputMonitor.setAlarmVolume(level)
+    }
 
-    val searchHistoryState: StateFlow<UiState<List<SearchHistoryEntry>>> = libraryRepo.observeSearchHistory()
-        .map<List<SearchHistoryEntry>, UiState<List<SearchHistoryEntry>>> { UiState.Success(it) }
-        .catch { error ->
-            val fsError = unwrapFirestoreErrorOrRethrow(error)
-            emit(UiState.Error(fsError.message ?: "Unable to sync search history"))
+    fun openAudioOutputSwitcher(uiContext: Context) {
+        audioOutputMonitor.refresh()
+        audioOutputMonitor.openSystemOutputSwitcher(uiContext)
+    }
+
+    fun openBluetoothAudioSettings(uiContext: Context) {
+        audioOutputMonitor.openBluetoothSettings(uiContext)
+    }
+
+    fun openSystemSoundSettings(uiContext: Context) {
+        audioOutputMonitor.openSystemSoundSettings(uiContext)
+    }
+
+    // --- Cloud-Synced Firestore Flows with Synchronous Sign-Out Detach & Two-Tier Error Unwrapping ---
+
+    private val _cloudSyncActive = MutableStateFlow(true)
+    @Volatile private var sessionResourcesReleased = false
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val userSettingsState: StateFlow<UiState<UserSettings>> = _cloudSyncActive
+        .flatMapLatest { active ->
+            if (!active) emptyFlow() else libraryRepo.observeUserSettings()
+                .map<UserSettings, UiState<UserSettings>> { settings ->
+                    youtubeService.customInstanceUrl = settings.customInstanceUrl
+                    playerController.audioQuality = settings.preferredQuality
+                    UiState.Success(settings)
+                }
+                .catch { error ->
+                    val fsError = unwrapFirestoreErrorOrRethrow(error)
+                    emit(UiState.Error(fsError.message ?: "Unable to sync user settings"))
+                }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), UiState.Loading)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val likedSongsState: StateFlow<UiState<List<Track>>> = _cloudSyncActive
+        .flatMapLatest { active ->
+            if (!active) emptyFlow() else libraryRepo.observeLikedSongs()
+                .map<List<Track>, UiState<List<Track>>> { UiState.Success(it) }
+                .catch { error ->
+                    val fsError = unwrapFirestoreErrorOrRethrow(error)
+                    emit(UiState.Error(fsError.message ?: "Unable to sync liked songs"))
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), UiState.Loading)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val playlistsState: StateFlow<UiState<List<UserPlaylist>>> = _cloudSyncActive
+        .flatMapLatest { active ->
+            if (!active) emptyFlow() else libraryRepo.observePlaylists()
+                .map<List<UserPlaylist>, UiState<List<UserPlaylist>>> { UiState.Success(it) }
+                .catch { error ->
+                    val fsError = unwrapFirestoreErrorOrRethrow(error)
+                    emit(UiState.Error(fsError.message ?: "Unable to sync playlists"))
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), UiState.Loading)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val searchHistoryState: StateFlow<UiState<List<SearchHistoryEntry>>> = _cloudSyncActive
+        .flatMapLatest { active ->
+            if (!active) emptyFlow() else libraryRepo.observeSearchHistory()
+                .map<List<SearchHistoryEntry>, UiState<List<SearchHistoryEntry>>> { UiState.Success(it) }
+                .catch { error ->
+                    val fsError = unwrapFirestoreErrorOrRethrow(error)
+                    emit(UiState.Error(fsError.message ?: "Unable to sync search history"))
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), UiState.Loading)
 
     // --- Home & Search Discovery State ---
 
@@ -2296,14 +2348,23 @@ class AuraMusicViewModel(
     }
 
     fun prepareForSignOut() {
-        discoveryPreviewPlayer.stopPreview()
-        playerController.stopPlayback()
+        _cloudSyncActive.value = false
+        releaseSessionResourcesIfNeeded()
+    }
+
+    private fun releaseSessionResourcesIfNeeded() {
+        if (sessionResourcesReleased) return
+        sessionResourcesReleased = true
+        runCatching { discoveryPreviewPlayer.stopPreview() }
+        runCatching { discoveryPreviewPlayer.release() }
+        runCatching { audioOutputMonitor.release() }
+        runCatching { playerController.stopPlayback() }
+        runCatching { playerController.release() }
     }
 
     override fun onCleared() {
-        discoveryPreviewPlayer.release()
-        audioOutputMonitor.release()
-        playerController.release()
+        _cloudSyncActive.value = false
+        releaseSessionResourcesIfNeeded()
         super.onCleared()
     }
 

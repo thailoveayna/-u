@@ -129,521 +129,7 @@ import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 
-enum class MainNavTab(
-    val label: String,
-    val labelRes: Int,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
-) {
-    HOME("Home", R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
-    DISCOVER("Discover", R.string.nav_discover, Icons.Filled.Explore, Icons.Outlined.Explore),
-    LIBRARY("Library", R.string.nav_library, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic),
-    SEARCH("Search", R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search)
-}
-
-@Composable
-fun FloatingMiniPlayer(
-    playerState: PlayerState,
-    isLiked: Boolean,
-    isVocalRemoverEnabled: Boolean = false,
-    onExpand: () -> Unit,
-    onDragExpandStart: () -> Unit = {},
-    onDragExpandDelta: (Float) -> Unit = {},
-    onDragExpandEnd: (Float) -> Unit = {},
-    onTogglePlayPause: () -> Unit,
-    onToggleLike: () -> Unit,
-    onSkipNext: () -> Unit,
-    onSkipPrevious: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val track = playerState.currentTrack ?: return
-    val accent = playerState.ambientPalette.primary
-    val rawProgress = if (playerState.durationMs > 0L) {
-        (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val animatedProgress by animateFloatAsState(
-        targetValue = rawProgress,
-        animationSpec = tween(durationMillis = 220),
-        label = "mini_progress"
-    )
-    val animatedAccent by animateColorAsState(
-        targetValue = accent,
-        animationSpec = tween(500),
-        label = "mini_accent"
-    )
-
-    val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
-    val dragOffsetX = remember { Animatable(0f) }
-    val miniShape = RoundedCornerShape(24.dp)
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .widthIn(max = 560.dp)
-            .graphicsLayer {
-                translationX = dragOffsetX.value
-                val horizontalFraction = (abs(dragOffsetX.value) / 220f).coerceIn(0f, 0.35f)
-                alpha = 1f - horizontalFraction
-            }
-            .liquidBackdropGlass(
-                shape = miniShape,
-                cornerRadius = 24.dp,
-                blurRadius = 4.5.dp,
-                refractionHeight = 18.dp,
-                refractionAmount = 32.dp,
-                chromaticAberration = true,
-                surfaceTint = Color(0x2C0A0D15),
-                fallbackColor = Color(0xE012141E),
-                borderHighlightAlpha = 0.56f,
-                accentBorderTint = animatedAccent,
-                overscanMargin = 18.dp
-            )
-            .clip(miniShape)
-            .pointerInput(track.id) {
-                val velocityTracker = VelocityTracker()
-                var dragAxis = 0 // 0 = undecided, 1 = horizontal skip, 2 = vertical sheet expand
-                detectDragGestures(
-                    onDragStart = {
-                        velocityTracker.resetTracking()
-                        dragAxis = 0
-                    },
-                    onDragEnd = {
-                        if (dragAxis == 2) {
-                            val vy = velocityTracker.calculateVelocity().y
-                            onDragExpandEnd(vy)
-                        } else if (dragAxis == 1) {
-                            val dx = dragOffsetX.value
-                            scope.launch {
-                                when {
-                                    dx < -80f -> {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSkipNext()
-                                        dragOffsetX.animateTo(0f, AuraMotion.AppleSnappySpring)
-                                    }
-                                    dx > 80f -> {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSkipPrevious()
-                                        dragOffsetX.animateTo(0f, AuraMotion.AppleSnappySpring)
-                                    }
-                                    else -> {
-                                        dragOffsetX.animateTo(0f, AuraMotion.AppleSnappySpring)
-                                    }
-                                }
-                            }
-                        }
-                        dragAxis = 0
-                    },
-                    onDragCancel = {
-                        if (dragAxis == 2) {
-                            onDragExpandEnd(0f)
-                        } else {
-                            scope.launch { dragOffsetX.animateTo(0f, AuraMotion.AppleSnappySpring) }
-                        }
-                        dragAxis = 0
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        if (dragAxis == 0) {
-                            if (abs(dragAmount.y) > abs(dragAmount.x) && dragAmount.y < -2f) {
-                                dragAxis = 2
-                                onDragExpandStart()
-                            } else if (abs(dragAmount.x) > 4f) {
-                                dragAxis = 1
-                            }
-                        }
-                        when (dragAxis) {
-                            1 -> scope.launch {
-                                dragOffsetX.snapTo((dragOffsetX.value + dragAmount.x).coerceIn(-180f, 180f))
-                            }
-                            2 -> onDragExpandDelta(dragAmount.y)
-                        }
-                    }
-                )
-            }
-            .tactilePressScale(pressedScale = 0.975f, onClick = onExpand)
-            .testTag("floating_mini_player")
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
-            ) {
-                AnimatedContent(
-                    targetState = track,
-                    transitionSpec = {
-                        (fadeIn(tween(220)) + slideInHorizontally(
-                            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
-                        ) { it / 5 }) togetherWith
-                            (fadeOut(tween(160)) + slideOutHorizontally(tween(180)) { -it / 5 })
-                    },
-                    contentKey = { it.id },
-                    modifier = Modifier.weight(1f),
-                    label = "mini_player_track_switch"
-                ) { animatedTrack ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        TrackArtwork(track = animatedTrack, size = 46.dp, cornerRadius = 12.dp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            val crispShadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.55f),
-                                offset = Offset(0f, 1.5f),
-                                blurRadius = 5f
-                            )
-                            Text(
-                                text = animatedTrack.title,
-                                style = MaterialTheme.typography.titleMedium.copy(shadow = crispShadow),
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val upcomingKtvCount = (playerState.queue.size - playerState.currentIndex - 1).coerceAtLeast(0)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                KaraokeBeatBadge(isBeat = animatedTrack.isKaraokeBeat, compact = true)
-                                if (isVocalRemoverEnabled) {
-                                    Icon(
-                                        imageVector = Icons.Default.MicOff,
-                                        contentDescription = stringResource(R.string.karaoke_vocal_remove_on),
-                                        tint = KtvNeonMagenta,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                                Text(
-                                    text = animatedTrack.artist,
-                                    style = MaterialTheme.typography.bodySmall.copy(shadow = crispShadow),
-                                    color = Color.White.copy(alpha = 0.84f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (upcomingKtvCount > 0) {
-                                    Text(
-                                        text = "+$upcomingKtvCount",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = KtvStageCyan,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                val likeScale by animateFloatAsState(
-                    targetValue = if (isLiked) 1.15f else 1.0f,
-                    animationSpec = spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium),
-                    label = "mini_like_scale"
-                )
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleLike()
-                    },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("mini_player_like_button")
-                ) {
-                    Icon(
-                        imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = if (isLiked) "Unlike track" else "Like track",
-                        tint = if (isLiked) AuraRose else Color.White.copy(alpha = 0.88f),
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = likeScale
-                            scaleY = likeScale
-                        }
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onTogglePlayPause()
-                    },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("mini_player_play_pause")
-                ) {
-                    if (playerState.isBuffering) {
-                        CircularProgressIndicator(
-                            color = animatedAccent,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-            }
-            // Hairline glowing progress bar flush along bottom rim
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(Color.White.copy(alpha = 0.10f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(animatedProgress)
-                        .fillMaxHeight()
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(animatedAccent, playerState.ambientPalette.secondary)
-                            )
-                        )
-                )
-            }
-        }
-    }
-}
-
-/**
- * SimpMusic / iOS 26 Liquid Glass Bottom Navigation Dock:
- * - Left/Center: 2-tab curved Liquid Glass capsule (Home | Library)
- * - Right: Detached circular Liquid Glass Search button
- */
-@Composable
-fun FloatingBottomNavBar(
-    selectedTab: MainNavTab,
-    accentColor: Color,
-    onSelectTab: (MainNavTab) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val dockTabs = remember { listOf(MainNavTab.HOME, MainNavTab.DISCOVER, MainNavTab.LIBRARY) }
-    val dockShape = RoundedCornerShape(34.dp)
-    val isSearchSelected = selectedTab == MainNavTab.SEARCH
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // 3-Tab Liquid Glass Capsule Dock (Home | Discover | Library) with fluid spring-sliding active pill
-        BoxWithConstraints(
-            modifier = Modifier
-                .widthIn(min = 252.dp, max = 316.dp)
-                .weight(1f, fill = false)
-                .height(62.dp)
-                .liquidBackdropGlass(
-                    shape = dockShape,
-                    cornerRadius = 31.dp,
-                    blurRadius = 4.5.dp,
-                    refractionHeight = 20.dp,
-                    refractionAmount = 36.dp,
-                    chromaticAberration = true,
-                    surfaceTint = Color(0x280A0D15),
-                    fallbackColor = Color(0xE211131C),
-                    borderHighlightAlpha = 0.58f,
-                    overscanMargin = 20.dp
-                )
-                .clip(dockShape)
-                .padding(horizontal = 6.dp, vertical = 5.dp)
-        ) {
-            val slotWidth = maxWidth / dockTabs.size.toFloat()
-            val activeDockIdx = dockTabs.indexOf(selectedTab)
-            val indicatorOffsetX by animateDpAsState(
-                targetValue = if (activeDockIdx >= 0) slotWidth * activeDockIdx else 0.dp,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
-                label = "dock_sliding_pill_x"
-            )
-            val indicatorAlpha by animateFloatAsState(
-                targetValue = if (activeDockIdx >= 0) 1f else 0f,
-                animationSpec = tween(200),
-                label = "dock_sliding_pill_alpha"
-            )
-
-            // Smooth spring-gliding luminous glass pill indicator behind Home | Library
-            if (indicatorAlpha > 0.01f) {
-                Box(
-                    modifier = Modifier
-                        .offset(x = indicatorOffsetX)
-                        .width(slotWidth)
-                        .fillMaxHeight()
-                        .graphicsLayer { alpha = indicatorAlpha }
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Color.White.copy(alpha = 0.20f))
-                        .border(1.dp, Color.White.copy(alpha = 0.40f), RoundedCornerShape(28.dp))
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                dockTabs.forEach { tab ->
-                    val selected = tab == selectedTab
-                    val contentTint by animateColorAsState(
-                        targetValue = if (selected) AuraCyan else Color.White.copy(alpha = 0.84f),
-                        animationSpec = tween(220),
-                        label = "dock_content_tint"
-                    )
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.12f else 0.96f,
-                        animationSpec = AuraMotion.AppleBouncyIconSpring,
-                        label = "dock_icon_scale"
-                    )
-
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(28.dp))
-                            .tactilePressScale(
-                                pressedScale = 0.92f,
-                                enableHaptic = true,
-                                onClick = { onSelectTab(tab) }
-                            )
-                            .testTag("nav_tab_${tab.name.lowercase()}")
-                    ) {
-                        val tabTitle = stringResource(tab.labelRes)
-                        Icon(
-                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tabTitle,
-                            tint = contentTint,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
-                                }
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = tabTitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = contentTint,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-
-        // Detached Circular Liquid Glass Search Button (SimpMusic signature)
-        val searchIconTint by animateColorAsState(
-            targetValue = if (isSearchSelected) AuraCyan else Color.White,
-            animationSpec = tween(220),
-            label = "search_fab_tint"
-        )
-        val searchScale by animateFloatAsState(
-            targetValue = if (isSearchSelected) 1.08f else 1.0f,
-            animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-            label = "search_fab_scale"
-        )
-
-        Box(
-            modifier = Modifier
-                .size(62.dp)
-                .liquidBackdropGlass(
-                    shape = CircleShape,
-                    cornerRadius = 31.dp,
-                    blurRadius = 4.5.dp,
-                    refractionHeight = 22.dp,
-                    refractionAmount = 38.dp,
-                    chromaticAberration = true,
-                    surfaceTint = if (isSearchSelected) accentColor.copy(alpha = 0.24f) else Color(0x280A0D15),
-                    fallbackColor = if (isSearchSelected) accentColor.copy(alpha = 0.36f) else Color(0xE211131C),
-                    borderHighlightAlpha = if (isSearchSelected) 0.64f else 0.58f,
-                    accentBorderTint = if (isSearchSelected) AuraCyan else null,
-                    overscanMargin = 20.dp
-                )
-                .clip(CircleShape)
-                .tactilePressScale(
-                    pressedScale = 0.90f,
-                    enableHaptic = true,
-                    onClick = {
-                        onSelectTab(if (isSearchSelected) MainNavTab.HOME else MainNavTab.SEARCH)
-                    }
-                )
-                .testTag("nav_tab_search"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = if (isSearchSelected) Icons.Filled.Search else Icons.Outlined.Search,
-                contentDescription = "Search music",
-                tint = searchIconTint,
-                modifier = Modifier
-                    .size(26.dp)
-                    .graphicsLayer {
-                        scaleX = searchScale
-                        scaleY = searchScale
-                    }
-            )
-        }
-    }
-}
-
-@Composable
-fun GlassNavigationRail(
-    selectedTab: MainNavTab,
-    accentColor: Color,
-    onSelectTab: (MainNavTab) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    GlassSurface(
-        modifier = modifier
-            .fillMaxHeight()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(12.dp)
-            .width(88.dp),
-        shape = RoundedCornerShape(28.dp),
-        containerColor = GlassFillDark,
-        borderColor = GlassBorderBright,
-        contentPadding = PaddingValues(vertical = 20.dp, horizontal = 8.dp)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxHeight(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            MainNavTab.entries.forEach { tab ->
-                val selected = tab == selectedTab
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(if (selected) accentColor.copy(alpha = 0.30f) else Color.Transparent)
-                        .clickable { onSelectTab(tab) }
-                        .padding(vertical = 12.dp)
-                        .testTag("rail_tab_${tab.name.lowercase()}")
-                ) {
-                    val tabTitle = stringResource(tab.labelRes)
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tabTitle,
-                        tint = if (selected) Color.White else InkSecondary
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = tabTitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) Color.White else InkSecondary
-                    )
-                }
-            }
-        }
-    }
-}
+// Navigation dock & Vinyl Mini-Player live in AuraNavigationDock.kt
 
 @Composable
 fun SleepTimerModal(
@@ -875,6 +361,8 @@ fun AddToPlaylistModal(
 @Composable
 fun ServerSettingsModal(
     settings: UserSettings,
+    account: AuraAccountInfo,
+    isAuthBusy: Boolean = false,
     visualEffects: VisualEffectsPrefs,
     activeLanguage: AppLanguage,
     activeRegion: MusicRegion,
@@ -883,6 +371,8 @@ fun ServerSettingsModal(
     offlineTrackCount: Int,
     offlineStorageBytes: Long,
     accentColor: Color,
+    onSignInWithGoogle: () -> Unit,
+    onSignOut: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     onToggleSnowfall: (Boolean) -> Unit,
     onToggleLiquidGlass: (Boolean) -> Unit,
@@ -918,6 +408,24 @@ fun ServerSettingsModal(
                     .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState())
             ) {
+                // Google Account & Firebase Cloud Sync Section
+                Text(
+                    text = stringResource(R.string.account_section_title),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkSecondary
+                )
+                AccountSyncStatusCard(
+                    account = account,
+                    isAuthBusy = isAuthBusy,
+                    onSignInWithGoogle = {
+                        onSignInWithGoogle()
+                    },
+                    onSignOut = {
+                        animatedDismiss()
+                        onSignOut()
+                    }
+                )
+
                 // Instant 4-Language Selector (VI / EN / ZH / JA)
                 LanguageSettingsSection(
                     activeLanguage = activeLanguage,
@@ -925,7 +433,7 @@ fun ServerSettingsModal(
                     onSelectLanguage = onSelectLanguage
                 )
 
-                // Local Storage Status
+                // Active Streaming Catalog Badge
                 GlassSurface(
                     shape = RoundedCornerShape(16.dp),
                     containerColor = GlassFillLight,
@@ -934,12 +442,20 @@ fun ServerSettingsModal(
                 ) {
                     Column {
                         Text(
-                            text = stringResource(R.string.settings_local_device_title),
+                            text = if (account.isSignedIn) {
+                                stringResource(R.string.account_synced_badge)
+                            } else {
+                                stringResource(R.string.settings_local_device_title)
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             color = InkPrimary
                         )
                         Text(
-                            text = stringResource(R.string.settings_local_device_body),
+                            text = if (account.isSignedIn) {
+                                stringResource(R.string.account_signed_in_body)
+                            } else {
+                                stringResource(R.string.settings_local_device_body)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = InkSecondary
                         )
@@ -1342,17 +858,28 @@ fun RegionPickerModal(
 ) {
     AuraSpringDialog(onDismiss = onDismiss, accentColor = accentColor) { animatedDismiss ->
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column {
-                Text(
-                    text = stringResource(R.string.region_section_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = InkPrimary
-                )
-                Text(
-                    text = "Tailors YouTube & SoundCloud trending picks to your country",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = InkSecondary
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.region_section_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = InkPrimary
+                    )
+                    Text(
+                        text = "Tailors YouTube & SoundCloud trending picks to your country",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkSecondary
+                    )
+                }
+                HandDrawnSnowflakeEmblem(
+                    size = 34.dp,
+                    tint = AuraCyan,
+                    animate = true
                 )
             }
             Column(

@@ -308,6 +308,7 @@ fun NeonStageModeIntroOverlay(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
+                if (w <= 1f || h <= 1f) return@Canvas
                 val center = Offset(w * 0.5f, h * 0.45f)
 
                 // 1) Ambient central neon bloom

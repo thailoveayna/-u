@@ -92,7 +92,7 @@ import kotlin.math.roundToInt
 
 /**
  * Full-bleed edge-to-edge album artwork that dissolves seamlessly at its bottom edge into the
- * Now Playing ambient gradient backdrop, matching the SimpMusic reference video.
+ * AuraMusic Obsidian Aurora ambient gradient backdrop.
  */
 @Composable
 fun FullBleedDissolvedArtwork(

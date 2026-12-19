@@ -1192,15 +1192,15 @@ class YouTubeMusicService(
 
         // 1. Primary (Ultra-Fast ~0-250ms): Coalesced 3-way parallel InnerTube race (joins active prefetch!)
         val fastInnerTube = extractCoalescedFastInnerTube(videoId, quality)
-        if (!fastInnerTube?.streamUrl.isNullOrBlank()) {
-            return@withContext fastInnerTube!!
+        if (fastInnerTube != null && !fastInnerTube.streamUrl.isNullOrBlank()) {
+            return@withContext fastInnerTube
         }
 
         // 2. Secondary (Parallel Race): NewPipeExtractor + Top Piped/Invidious Proxies simultaneously
         //    so whichever resolves first starts music immediately with zero sequential waterfall stalls!
         val parallelBackup = raceBackupEngines(videoId, quality)
-        if (!parallelBackup?.streamUrl.isNullOrBlank()) {
-            putStreamCache(cacheKey, parallelBackup!!)
+        if (parallelBackup != null && !parallelBackup.streamUrl.isNullOrBlank()) {
+            putStreamCache(cacheKey, parallelBackup)
             lastHealthyInstance = parallelBackup.instanceUsed
             return@withContext parallelBackup
         }

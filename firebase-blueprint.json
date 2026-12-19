@@ -62,7 +62,7 @@
         },
         "sourceType": {
           "type": "string",
-          "enum": ["PIPED", "DEMO", "LOCAL"],
+          "enum": ["PIPED", "SOUNDCLOUD", "DEMO", "LOCAL"],
           "description": "Origin source type of the track."
         },
         "streamUrl": {

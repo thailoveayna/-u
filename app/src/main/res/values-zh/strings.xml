@@ -205,4 +205,44 @@
     <string name="sc_playlists_empty_tracks">当前无法从此歌单加载可播放曲目。</string>
     <string name="sc_playlists_play_now_cd">立即播放歌单</string>
     <string name="sc_playlists_close_cd">关闭歌单</string>
+
+    <!-- Obsidian Aurora Editorial & Google Cloud Account -->
+    <string name="auth_winter_badge">圣诞限定版</string>
+    <string name="auth_feature_streaming">高保真 YouTube、SoundCloud 热门歌单与本地无损音频</string>
+    <string name="auth_feature_karaoke">AuraKaraoke 霓虹舞台、实时消原唱与精准歌词同步</string>
+    <string name="auth_feature_cloud">通过 Google 云端实时同步收藏、歌单与搜索记录</string>
+    <string name="account_section_title">Google 账号与云同步</string>
+    <string name="account_synced_badge">已云同步</string>
+    <string name="account_guest_badge">访客模式</string>
+    <string name="account_guest_title">当前为访客模式</string>
+    <string name="account_guest_body">登录 Google 账号即可跨设备同步收藏歌曲、歌单与历史记录。</string>
+    <string name="account_signed_in_body">你的收藏、歌单与偏好设置已自动同步至 Firebase 云端。</string>
+    <string name="account_sign_in_action">使用 Google 登录</string>
+    <string name="account_sign_out_action">退出登录</string>
+    <string name="account_sign_out_toast">已安全退出登录</string>
+    <string name="account_signed_in_toast">欢迎回来，%1$s</string>
+    <string name="home_editorial_eyebrow">AURA STUDIO • 冬日特辑</string>
+    <string name="home_greeting_signed_in">欢迎回来，%1$s</string>
+    <string name="home_greeting_guest">你的冬日音乐舞台</string>
+    <string name="home_greeting_karaoke">AuraKaraoke 精选舞台</string>
+    <string name="home_spotlight_badge">焦点推荐</string>
+    <string name="home_quick_shuffle_play">播放焦点</string>
+    <string name="home_festive_on">节日特效 开</string>
+    <string name="home_festive_off">简约</string>
+    <string name="library_liked_synced_count">已同步 %1$d 首到 Google</string>
+    <string name="library_liked_local_count">本地已保存 %1$d 首歌曲</string>
+    <string name="audio_studio_title">声音与音频输出</string>
+    <string name="audio_studio_media_volume">媒体音量</string>
+    <string name="audio_studio_muted">已静音</string>
+    <string name="audio_studio_play_on">播放设备</string>
+    <string name="audio_studio_this_phone">本机扬声器</string>
+    <string name="audio_studio_active_badge">正在播放</string>
+    <string name="audio_studio_switch_device">切换设备</string>
+    <string name="audio_studio_bluetooth">蓝牙设备</string>
+    <string name="audio_studio_equalizer_shortcut">均衡器 EQ</string>
+    <string name="audio_studio_system_volumes">系统音量</string>
+    <string name="audio_studio_notifications">通知</string>
+    <string name="audio_studio_alarm">闹钟</string>
+    <string name="audio_studio_settings">设置</string>
+    <string name="audio_studio_done">完成</string>
 </resources>

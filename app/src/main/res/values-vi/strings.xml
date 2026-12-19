@@ -205,4 +205,44 @@
     <string name="sc_playlists_empty_tracks">Hiện chưa tải được bài hát từ playlist này.</string>
     <string name="sc_playlists_play_now_cd">Phát ngay playlist</string>
     <string name="sc_playlists_close_cd">Đóng playlist</string>
+
+    <!-- Obsidian Aurora Editorial & Google Cloud Account -->
+    <string name="auth_winter_badge">PHIÊN BẢN GIÁNG SINH</string>
+    <string name="auth_feature_streaming">Nhạc YouTube, playlist SoundCloud &amp; nhạc ngoại tuyến chất lượng cao</string>
+    <string name="auth_feature_karaoke">Sân khấu AuraKaraoke Neon, tách giọng ca sĩ &amp; khớp lời chuẩn</string>
+    <string name="auth_feature_cloud">Đồng bộ bài yêu thích, playlist &amp; lịch sử qua Google Cloud</string>
+    <string name="account_section_title">Tài khoản Google &amp; Đồng bộ Đám mây</string>
+    <string name="account_synced_badge">Đã đồng bộ</string>
+    <string name="account_guest_badge">Chế độ Khách</string>
+    <string name="account_guest_title">Đang nghe ở chế độ Khách</string>
+    <string name="account_guest_body">Đăng nhập Google để đồng bộ bài yêu thích, playlist và lịch sử tìm kiếm trên mọi thiết bị.</string>
+    <string name="account_signed_in_body">Bài hát yêu thích, playlist và cài đặt được tự động sao lưu lên Firebase Cloud.</string>
+    <string name="account_sign_in_action">Đăng nhập Google</string>
+    <string name="account_sign_out_action">Đăng xuất</string>
+    <string name="account_sign_out_toast">Đã đăng xuất an toàn</string>
+    <string name="account_signed_in_toast">Chào mừng %1$s đã quay lại</string>
+    <string name="home_editorial_eyebrow">AURA STUDIO • MÙA ĐÔNG</string>
+    <string name="home_greeting_signed_in">Chào mừng trở lại, %1$s</string>
+    <string name="home_greeting_guest">Không gian âm nhạc mùa đông</string>
+    <string name="home_greeting_karaoke">Sân khấu AuraKaraoke</string>
+    <string name="home_spotlight_badge">TIÊU ĐIỂM</string>
+    <string name="home_quick_shuffle_play">Phát tiêu điểm</string>
+    <string name="home_festive_on">Giáng Sinh BẬT</string>
+    <string name="home_festive_off">Tối giản</string>
+    <string name="library_liked_synced_count">%1$d bài đã đồng bộ Google</string>
+    <string name="library_liked_local_count">%1$d bài lưu trên thiết bị</string>
+    <string name="audio_studio_title">Âm thanh &amp; Đầu ra</string>
+    <string name="audio_studio_media_volume">Âm lượng nhạc</string>
+    <string name="audio_studio_muted">Đã tắt tiếng</string>
+    <string name="audio_studio_play_on">Phát AuraMusic trên</string>
+    <string name="audio_studio_this_phone">Điện thoại này</string>
+    <string name="audio_studio_active_badge">Đang phát</string>
+    <string name="audio_studio_switch_device">Đổi thiết bị</string>
+    <string name="audio_studio_bluetooth">Bluetooth</string>
+    <string name="audio_studio_equalizer_shortcut">Bộ chỉnh EQ</string>
+    <string name="audio_studio_system_volumes">Âm lượng hệ thống</string>
+    <string name="audio_studio_notifications">Thông báo</string>
+    <string name="audio_studio_alarm">Chuông báo</string>
+    <string name="audio_studio_settings">Cài đặt</string>
+    <string name="audio_studio_done">Hoàn tất</string>
 </resources>

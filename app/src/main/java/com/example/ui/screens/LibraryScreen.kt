@@ -73,6 +73,8 @@ import com.example.model.OfflineTrackRecord
 import com.example.model.Track
 import com.example.model.UserPlaylist
 import com.example.model.formatFileSize
+import com.example.ui.components.AccountSyncStatusCard
+import com.example.ui.components.AuraAccountInfo
 import com.example.ui.components.AuraSpringDialog
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
@@ -90,6 +92,8 @@ import com.example.ui.theme.InkSecondary
 
 @Composable
 fun LibraryScreen(
+    account: AuraAccountInfo,
+    isAuthBusy: Boolean = false,
     likedSongs: List<Track>,
     playlists: List<UserPlaylist>,
     localTracks: List<Track>,
@@ -101,6 +105,8 @@ fun LibraryScreen(
     isEqualizerEnabled: Boolean,
     accentColor: Color,
     bottomContentPadding: Dp,
+    onSignInWithGoogle: () -> Unit = {},
+    onSignOut: () -> Unit = {},
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
     onDownloadTrack: (Track) -> Unit,
@@ -295,6 +301,16 @@ fun LibraryScreen(
                 }
             }
 
+            // Google Account & Firebase Cloud Sync Card
+            item(key = "library_account_card") {
+                AccountSyncStatusCard(
+                    account = account,
+                    isAuthBusy = isAuthBusy,
+                    onSignInWithGoogle = onSignInWithGoogle,
+                    onSignOut = onSignOut
+                )
+            }
+
             // Liked Songs Hero Card
             item {
                 GlassSurface(
@@ -332,8 +348,13 @@ fun LibraryScreen(
                                 color = InkPrimary
                             )
                             Text(
-                                text = if (likedSongs.isEmpty()) stringResource(R.string.empty_liked)
-                                else "${likedSongs.size} songs synced to your Google account",
+                                text = if (likedSongs.isEmpty()) {
+                                    stringResource(R.string.empty_liked)
+                                } else if (account.isSignedIn) {
+                                    stringResource(R.string.library_liked_synced_count, likedSongs.size)
+                                } else {
+                                    stringResource(R.string.library_liked_local_count, likedSongs.size)
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = InkSecondary,
                                 maxLines = 2

@@ -58,7 +58,7 @@ import kotlin.random.Random
 val LocalLiquidGlassEnabled = compositionLocalOf { true }
 
 /**
- * Shared sibling backdrop state (modeled after Kyant0/AndroidLiquidGlass & SimpMusic).
+ * Shared sibling backdrop state for AuraMusic optical Liquid Glass chrome.
  * Floating glass chrome reads the recorded background layer without ever distorting its own text/icons
  * and without creating render-feedback loops.
  */
@@ -83,7 +83,7 @@ fun rememberLiquidBackdropState(): LiquidBackdropState {
 /**
  * Marks the underlying scrollable content layer as the backdrop source for sibling glass elements.
  * Must be placed on a sibling node (never an ancestor) of [liquidBackdropGlass] elements to avoid
- * render-feedback loops, matching SimpMusic's Liquid Glass architecture.
+ * render-feedback loops in AuraMusic's optical glass pipeline.
  */
 fun Modifier.liquidBackdropSource(
     state: LiquidBackdropState
@@ -119,7 +119,7 @@ fun Modifier.liquidBackdropSource(
 /**
  * Rounded-rectangle Signed Distance Field (SDF) spherical-meniscus Liquid Glass shader (AGSL, API 33+).
  * Runs over an overscanned backdrop slice so rim refraction pulls real neighboring pixels with zero
- * clamping artifacts, creating iOS 26 / SimpMusic water-lens curvature, subtle body magnification,
+ * clamping artifacts, creating AuraMusic's optical water-lens curvature, subtle body magnification,
  * chromatic prism dispersion along the bevel, and dual-specular Fresnel caustics.
  */
 private const val SIMP_LIQUID_GLASS_LENS_AGSL = """
@@ -202,7 +202,7 @@ private const val SIMP_LIQUID_GLASS_LENS_AGSL = """
 """
 
 /**
- * Renders crystal-clear SimpMusic / iOS 26-style optical Liquid Glass behind this composable by
+ * Renders crystal-clear AuraMusic optical Liquid Glass behind this composable by
  * sampling an overscanned slice of the sibling [LiquidBackdropState] through a 3-stage GPU chain:
  *   1. Color Vibrancy + micro-contrast lift (vivid pass-through)
  *   2. Crisp Light Backdrop Blur (API 31+, keeps scrolling art sharp enough to visibly refract)

@@ -42,9 +42,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +66,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.credentials.CredentialManager
+import com.example.auth.onGoogleSignInClicked
+import com.example.auth.signOutUser
+import com.example.data.AppPreferences
+import com.example.data.CloudLibraryRepository
 import com.example.data.LocalGuestLibraryRepository
 import com.example.data.LocalLibraryBackupManager
 import com.example.data.RegionDetector
@@ -78,6 +85,8 @@ import com.example.player.VocalRemoverMode
 import com.example.ui.components.AddToPlaylistModal
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppUpdateModal
+import com.example.ui.components.AudioOutputStudioModal
+import com.example.ui.components.AuraAccountInfo
 import com.example.ui.components.AuraMotion
 import com.example.ui.components.BackupImportConfirmModal
 import com.example.ui.components.ChristmasFairyLightsBar
@@ -100,14 +109,20 @@ import com.example.ui.components.ServerSettingsModal
 import com.example.ui.components.SleepTimerModal
 import com.example.ui.components.liquidBackdropSource
 import com.example.ui.components.rememberLiquidBackdropState
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DiscoveryScreen
 import com.example.ui.screens.FloatingHomeTopBar
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.SearchScreen
+import com.example.ui.theme.AuraChampagne
 import com.example.ui.theme.AuraMusicTheme
 import com.example.viewmodel.AuraMusicViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -124,20 +139,115 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AuraMusicRoot() {
-    // Firebase Auth & Firestore are temporarily bypassed for local-first testing.
-    val sessionKey = "local_device_session"
-    key(sessionKey) {
-        AuraMusicAppShell(sessionKey = sessionKey)
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val auth = remember { runCatching { Firebase.auth }.getOrNull() }
+    var currentUser by remember { mutableStateOf<FirebaseUser?>(auth?.currentUser) }
+    var guestModeActive by rememberSaveable { mutableStateOf(false) }
+    var sessionNonce by rememberSaveable { mutableIntStateOf(0) }
+
+    // Observe Firebase Auth state reactively across sign-in, auto sign-in, and sign-out
+    DisposableEffect(auth) {
+        if (auth == null) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                val nextUser = firebaseAuth.currentUser
+                if (nextUser?.uid != currentUser?.uid) {
+                    sessionNonce += 1
+                }
+                currentUser = nextUser
+                if (nextUser != null) {
+                    guestModeActive = false
+                }
+            }
+            auth.addAuthStateListener(listener)
+            onDispose {
+                auth.removeAuthStateListener(listener)
+            }
+        }
+    }
+
+    val prefs = remember(appContext) { AppPreferences(appContext) }
+    val savedLanguage by prefs.selectedLanguage.collectAsStateWithLifecycle()
+    LaunchedEffect(currentUser?.uid, guestModeActive) {
+        prefs.refreshSelectedLanguage()
+    }
+    val baseConfig = LocalConfiguration.current
+    val authLocalizedConfig = remember(baseConfig, savedLanguage) {
+        Configuration(baseConfig).apply { setLocale(savedLanguage.locale) }
+    }
+    val authLocalizedContext = remember(context, authLocalizedConfig) {
+        context.createConfigurationContext(authLocalizedConfig)
+    }
+
+    if (currentUser == null && !guestModeActive) {
+        CompositionLocalProvider(
+            LocalContext provides authLocalizedContext,
+            LocalConfiguration provides authLocalizedConfig,
+            LocalAppLanguage provides savedLanguage
+        ) {
+            AuraMusicTheme(accentColor = AuraChampagne) {
+                AuthScreen(
+                    hostContext = context,
+                    onAuthSuccess = {
+                        sessionNonce += 1
+                        currentUser = auth?.currentUser
+                        guestModeActive = false
+                    },
+                    onContinueAsGuest = {
+                        sessionNonce += 1
+                        guestModeActive = true
+                    }
+                )
+            }
+        }
+    } else {
+        val signedInUser = currentUser
+        val baseSessionKey = signedInUser?.uid?.let { "google_$it" } ?: "guest_local_session"
+        val sessionKey = "${baseSessionKey}_$sessionNonce"
+        val account = remember(signedInUser) {
+            AuraAccountInfo(
+                uid = signedInUser?.uid,
+                displayName = signedInUser?.displayName,
+                email = signedInUser?.email,
+                photoUrl = signedInUser?.photoUrl?.toString()
+            )
+        }
+
+        key(sessionKey) {
+            AuraMusicAppShell(
+                sessionKey = sessionKey,
+                account = account,
+                useCloudSync = signedInUser != null,
+                onSignedInFromShell = {
+                    sessionNonce += 1
+                    currentUser = auth?.currentUser
+                    guestModeActive = false
+                },
+                onSignedOutToAuth = {
+                    sessionNonce += 1
+                    guestModeActive = false
+                    currentUser = null
+                }
+            )
+        }
     }
 }
 
 @Composable
 private fun AuraMusicAppShell(
-    sessionKey: String
+    sessionKey: String,
+    account: AuraAccountInfo,
+    useCloudSync: Boolean,
+    onSignedInFromShell: () -> Unit,
+    onSignedOutToAuth: () -> Unit
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var isAuthBusy by remember { mutableStateOf(false) }
 
     val viewModel: AuraMusicViewModel = viewModel(
         key = sessionKey,
@@ -145,7 +255,11 @@ private fun AuraMusicAppShell(
             initializer {
                 AuraMusicViewModel(
                     appContext = appContext,
-                    libraryRepo = LocalGuestLibraryRepository(appContext)
+                    libraryRepo = if (useCloudSync) {
+                        CloudLibraryRepository(appContext)
+                    } else {
+                        LocalGuestLibraryRepository(appContext)
+                    }
                 )
             }
         }
@@ -159,6 +273,7 @@ private fun AuraMusicAppShell(
     val vocalRemoverSettings by viewModel.vocalRemoverSettings.collectAsStateWithLifecycle()
     val karaokeStageState by viewModel.karaokeStageState.collectAsStateWithLifecycle()
     val audioOutputDevice by viewModel.audioOutputDevice.collectAsStateWithLifecycle()
+    val audioStudioState by viewModel.audioStudioState.collectAsStateWithLifecycle()
     val visualEffects by viewModel.visualEffects.collectAsStateWithLifecycle()
     val activeLanguage by viewModel.activeLanguage.collectAsStateWithLifecycle()
     val showLanguageOnboarding by viewModel.showLanguageOnboarding.collectAsStateWithLifecycle()
@@ -206,6 +321,7 @@ private fun AuraMusicAppShell(
     var showSleepTimerModal by remember { mutableStateOf(false) }
     var showSpeedModal by remember { mutableStateOf(false) }
     var showEqualizerModal by remember { mutableStateOf(false) }
+    var showAudioOutputModal by remember { mutableStateOf(false) }
     var showSettingsModal by remember { mutableStateOf(false) }
     var showRegionModal by remember { mutableStateOf(false) }
     var trackForPlaylistModal by remember { mutableStateOf<Track?>(null) }
@@ -260,6 +376,46 @@ private fun AuraMusicAppShell(
     ) { uri ->
         if (uri != null) {
             viewModel.inspectBackupJsonUri(uri)
+        }
+    }
+
+    val signInWithGoogleFromShell: () -> Unit = {
+        if (!isAuthBusy) {
+            isAuthBusy = true
+            onGoogleSignInClicked(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = {
+                    viewModel.prepareForSignOut()
+                    isAuthBusy = false
+                    onSignedInFromShell()
+                },
+                onAuthError = { msg ->
+                    isAuthBusy = false
+                    viewModel.showToast(msg)
+                },
+                scope = scope,
+                onAuthCancelled = {
+                    isAuthBusy = false
+                }
+            )
+        }
+    }
+
+    val signOutFromShell: () -> Unit = {
+        if (!isAuthBusy) {
+            isAuthBusy = true
+            signOutUser(
+                credentialManager = credentialManager,
+                scope = scope,
+                onBeforeFirebaseSignOut = {
+                    viewModel.prepareForSignOut()
+                },
+                onSignOutComplete = {
+                    isAuthBusy = false
+                    onSignedOutToAuth()
+                }
+            )
         }
     }
 
@@ -488,6 +644,7 @@ private fun AuraMusicAppShell(
                                     when (MainNavTab.entries[page]) {
                                         MainNavTab.HOME -> HomeScreen(
                                             homeState = homeState,
+                                            account = account,
                                             activeRegion = activeRegion,
                                             listeningHistory = listeningHistory,
                                             currentTrackId = playerState.currentTrack?.id,
@@ -541,6 +698,8 @@ private fun AuraMusicAppShell(
                                         )
 
                                         MainNavTab.LIBRARY -> LibraryScreen(
+                                            account = account,
+                                            isAuthBusy = isAuthBusy,
                                             likedSongs = likedSongs,
                                             playlists = playlists,
                                             localTracks = localTracks,
@@ -552,6 +711,8 @@ private fun AuraMusicAppShell(
                                             isEqualizerEnabled = equalizerSettings.enabled,
                                             accentColor = accentColor,
                                             bottomContentPadding = bottomContentPadding,
+                                            onSignInWithGoogle = signInWithGoogleFromShell,
+                                            onSignOut = signOutFromShell,
                                             onPlayTrack = { track, list ->
                                                 playTrackForActiveMode(track, list, QueueContext.LIBRARY_PLAYLIST)
                                             },
@@ -639,7 +800,7 @@ private fun AuraMusicAppShell(
                     )
                 }
 
-                // LAYER B: Sibling Floating Liquid Glass Bottom Stack (Mini-Player + SimpMusic 2-Tab Dock & Search FAB)
+                // LAYER B: Sibling Floating Obsidian Aurora Bottom Stack (Vinyl Mini-Player + Unified 4-Tab Aura Arc Dock)
                 if (p < 0.55f || isDraggingSheet) {
                     Column(
                         modifier = Modifier
@@ -772,7 +933,10 @@ private fun AuraMusicAppShell(
                             onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
                             onDownloadTrack = viewModel::downloadTrackForOffline,
                             onRemoveOfflineTrack = viewModel::removeOfflineDownload,
-                            onOpenAudioOutput = { viewModel.openAudioOutputSwitcher(context) },
+                            onOpenAudioOutput = {
+                                viewModel.refreshAudioOutput()
+                                showAudioOutputModal = true
+                            },
                             onOpenAddToPlaylist = { trackForPlaylistModal = playerState.currentTrack },
                             onOpenSleepTimer = { showSleepTimerModal = true },
                             onOpenPlaybackSpeed = { showSpeedModal = true },
@@ -855,6 +1019,29 @@ private fun AuraMusicAppShell(
                 )
             }
 
+            if (showAudioOutputModal) {
+                AudioOutputStudioModal(
+                    audioState = audioStudioState,
+                    currentTrack = playerState.currentTrack,
+                    isPlaying = playerState.isPlaying,
+                    equalizerSettings = equalizerSettings,
+                    isChristmasDecorEnabled = visualEffects.snowfallEnabled,
+                    accentColor = accentColor,
+                    onSetMediaVolume = viewModel::setMediaVolume,
+                    onToggleMediaMute = viewModel::toggleMediaMute,
+                    onSetNotificationVolume = viewModel::setNotificationVolume,
+                    onSetAlarmVolume = viewModel::setAlarmVolume,
+                    onSwitchSystemOutput = { viewModel.openAudioOutputSwitcher(context) },
+                    onOpenBluetoothSettings = { viewModel.openBluetoothAudioSettings(context) },
+                    onOpenEqualizer = {
+                        showAudioOutputModal = false
+                        showEqualizerModal = true
+                    },
+                    onOpenSystemSoundSettings = { viewModel.openSystemSoundSettings(context) },
+                    onDismiss = { showAudioOutputModal = false }
+                )
+            }
+
             trackForPlaylistModal?.let { track ->
                 AddToPlaylistModal(
                     track = track,
@@ -906,6 +1093,8 @@ private fun AuraMusicAppShell(
             if (showSettingsModal) {
                 ServerSettingsModal(
                     settings = userSettings,
+                    account = account,
+                    isAuthBusy = isAuthBusy,
                     visualEffects = visualEffects,
                     activeLanguage = activeLanguage,
                     activeRegion = activeRegion,
@@ -914,6 +1103,8 @@ private fun AuraMusicAppShell(
                     offlineTrackCount = offlineTracks.size,
                     offlineStorageBytes = offlineStorageBytes,
                     accentColor = accentColor,
+                    onSignInWithGoogle = signInWithGoogleFromShell,
+                    onSignOut = signOutFromShell,
                     onSelectLanguage = viewModel::selectLanguage,
                     onToggleSnowfall = viewModel::setSnowfallEnabled,
                     onToggleLiquidGlass = viewModel::setLiquidGlassEnabled,

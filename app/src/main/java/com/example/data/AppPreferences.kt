@@ -71,6 +71,10 @@ class AppPreferences(context: Context) {
         _selectedLanguage.value = language
     }
 
+    fun refreshSelectedLanguage() {
+        _selectedLanguage.value = AppLanguage.fromCode(prefs.getString(KEY_APP_LANGUAGE, null))
+    }
+
     fun setSnowfallEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SNOWFALL, enabled).apply()
         _visualEffects.update { it.copy(snowfallEnabled = enabled) }

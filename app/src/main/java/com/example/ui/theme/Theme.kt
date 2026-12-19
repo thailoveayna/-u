@@ -9,15 +9,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val AuraDarkColorScheme = darkColorScheme(
-    primary = AuraViolet,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF2D1B4E),
-    onPrimaryContainer = Color(0xFFEDE9FE),
-    secondary = AuraCyan,
+    primary = AuraChampagne,
+    onPrimary = ObsidianBase,
+    primaryContainer = Color(0xFF332615),
+    onPrimaryContainer = Color(0xFFFFEFC9),
+    secondary = AuraGlacier,
     onSecondary = ObsidianBase,
-    secondaryContainer = Color(0xFF103442),
-    onSecondaryContainer = Color(0xFFCFFAFE),
-    tertiary = AuraRose,
+    secondaryContainer = Color(0xFF102E31),
+    onSecondaryContainer = Color(0xFFD6FAF7),
+    tertiary = AuraCoral,
     onTertiary = Color.White,
     background = ObsidianBase,
     onBackground = InkPrimary,
@@ -26,21 +26,21 @@ private val AuraDarkColorScheme = darkColorScheme(
     surfaceVariant = ObsidianSurface,
     onSurfaceVariant = InkSecondary,
     outline = GlassBorderSubtle,
-    outlineVariant = Color(0x14FFFFFF),
-    error = AuraRose,
+    outlineVariant = Color(0x18F5D08A),
+    error = AuraCoral,
     onError = Color.White
 )
 
 private val AuraShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(20.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(22.dp),
     large = RoundedCornerShape(28.dp),
     extraLarge = RoundedCornerShape(34.dp)
 )
 
 @Composable
 fun AuraMusicTheme(
-    accentColor: Color = AuraViolet,
+    accentColor: Color = AuraChampagne,
     content: @Composable () -> Unit
 ) {
     val scheme = AuraDarkColorScheme.copy(

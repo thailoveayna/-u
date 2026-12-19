@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,11 +18,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -48,37 +53,44 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.model.AmbientPalette
 import com.example.ui.components.AmbientGlowBackground
+import com.example.ui.components.FestiveSnowflakeClusterCanvas
 import com.example.ui.components.GlassSurface
-import com.example.ui.theme.AuraCyan
-import com.example.ui.theme.AuraRose
-import com.example.ui.theme.AuraViolet
+import com.example.ui.components.HandDrawnChristmasTreeCanvas
+import com.example.ui.components.HandDrawnSnowflakeEmblem
+import com.example.ui.theme.AuraChampagne
+import com.example.ui.theme.AuraChampagneDeep
+import com.example.ui.theme.AuraCoral
+import com.example.ui.theme.AuraGlacier
+import com.example.ui.theme.AuraPineDeep
 import com.example.ui.theme.GlassBorderBright
 import com.example.ui.theme.GlassFillDark
 import com.example.ui.theme.GlassFillLight
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.ObsidianBase
 
 @Composable
 fun AuthScreen(
+    hostContext: android.content.Context = LocalContext.current,
     onAuthSuccess: () -> Unit,
     onContinueAsGuest: () -> Unit
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(hostContext) { CredentialManager.create(hostContext) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
-            context = context,
+            context = hostContext,
             credentialManager = credentialManager,
             onAuthSuccess = onAuthSuccess,
             onUnauthenticated = {},
@@ -89,11 +101,18 @@ fun AuthScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         AmbientGlowBackground(
             palette = AmbientPalette(
-                primary = AuraViolet,
-                secondary = AuraCyan,
-                tertiary = AuraRose
+                primary = AuraChampagneDeep,
+                secondary = AuraPineDeep,
+                tertiary = AuraCoral
             ),
-            intensity = 1.15f
+            intensity = 1.1f
+        )
+
+        // Full-bleed Crystalline Snowflakes decorating the Auth Selection Stage
+        FestiveSnowflakeClusterCanvas(
+            modifier = Modifier.fillMaxSize(),
+            animate = true,
+            intensity = 0.85f
         )
 
         Box(
@@ -101,38 +120,109 @@ fun AuthScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(24.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 20.dp),
             contentAlignment = Alignment.Center
         ) {
             GlassSurface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 460.dp),
+                    .widthIn(max = 460.dp)
+                    .testTag("auth_selection_card"),
                 shape = RoundedCornerShape(32.dp),
                 containerColor = GlassFillDark,
                 borderColor = GlassBorderBright,
-                contentPadding = PaddingValues(28.dp)
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 26.dp)
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_aura_launcher_art_1797306503917),
-                        contentDescription = "AuraMusic emblem",
-                        contentScale = ContentScale.Crop,
+                    // Winter Edition Pill
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
-                            .size(92.dp)
-                            .clip(RoundedCornerShape(26.dp))
-                            .border(1.5.dp, GlassBorderBright, RoundedCornerShape(26.dp))
-                    )
-                    Spacer(modifier = Modifier.height(20.dp))
+                            .clip(RoundedCornerShape(50))
+                            .background(AuraChampagne.copy(alpha = 0.16f))
+                            .border(0.85.dp, AuraChampagne.copy(alpha = 0.52f), RoundedCornerShape(50))
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        HandDrawnSnowflakeEmblem(
+                            size = 14.dp,
+                            tint = AuraChampagne,
+                            animate = true
+                        )
+                        Text(
+                            text = stringResource(R.string.auth_winter_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AuraChampagne,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.1.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // Festive Centerpiece: Hand-Drawn Christmas Tree + Aura Emblem + Rotating Snowflake
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        HandDrawnChristmasTreeCanvas(
+                            modifier = Modifier
+                                .size(width = 74.dp, height = 96.dp)
+                                .testTag("auth_christmas_tree_canvas"),
+                            animate = true,
+                            showAuraHalo = true
+                        )
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(86.dp)
+                                .clip(RoundedCornerShape(26.dp))
+                                .border(1.5.dp, AuraChampagne.copy(alpha = 0.65f), RoundedCornerShape(26.dp))
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_aura_launcher_art_1797306503917),
+                                contentDescription = "AuraMusic emblem",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(66.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            AuraGlacier.copy(alpha = 0.24f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            HandDrawnSnowflakeEmblem(
+                                size = 48.dp,
+                                tint = AuraGlacier,
+                                animate = true,
+                                modifier = Modifier.testTag("auth_snowflake_canvas")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
                     Text(
                         text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.displaySmall,
                         color = InkPrimary
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(5.dp))
                     Text(
                         text = stringResource(R.string.tagline),
                         style = MaterialTheme.typography.bodyMedium,
@@ -140,7 +230,7 @@ fun AuthScreen(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(26.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -148,26 +238,30 @@ fun AuthScreen(
                     ) {
                         AuthFeaturePill(
                             icon = Icons.Default.Headphones,
-                            text = "Ad-free Piped & Invidious YouTube audio + local files"
+                            iconTint = AuraChampagne,
+                            text = stringResource(R.string.auth_feature_streaming)
                         )
                         AuthFeaturePill(
-                            icon = Icons.Default.Lyrics,
-                            text = "Time-synced LRCLIB lyrics & lock-screen controls"
+                            icon = Icons.Default.Mic,
+                            iconTint = AuraCoral,
+                            text = stringResource(R.string.auth_feature_karaoke)
                         )
                         AuthFeaturePill(
                             icon = Icons.Default.CloudSync,
-                            text = "Cloud-synced likes, playlists & custom server URL"
+                            iconTint = AuraGlacier,
+                            text = stringResource(R.string.auth_feature_cloud)
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(28.dp))
+                    Spacer(modifier = Modifier.height(24.dp))
 
+                    // Primary Google Sign-In CTA
                     Button(
                         onClick = {
                             errorMessage = null
                             isLoading = true
                             onGoogleSignInClicked(
-                                context = context,
+                                context = hostContext,
                                 credentialManager = credentialManager,
                                 onAuthSuccess = {
                                     isLoading = false
@@ -186,9 +280,9 @@ fun AuthScreen(
                         enabled = !isLoading,
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color(0xFF0A0B12),
-                            disabledContainerColor = Color.White.copy(alpha = 0.6f)
+                            containerColor = AuraChampagne,
+                            contentColor = ObsidianBase,
+                            disabledContainerColor = AuraChampagne.copy(alpha = 0.55f)
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -198,7 +292,7 @@ fun AuthScreen(
                         if (isLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
-                                color = Color(0xFF0A0B12),
+                                color = ObsidianBase,
                                 strokeWidth = 2.5.dp
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -218,6 +312,7 @@ fun AuthScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    // Secondary Guest Mode CTA (Zero Firestore reads/writes when chosen)
                     Button(
                         onClick = onContinueAsGuest,
                         enabled = !isLoading,
@@ -253,7 +348,7 @@ fun AuthScreen(
                         Text(
                             text = errorMessage.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
-                            color = AuraRose,
+                            color = AuraCoral,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -266,6 +361,7 @@ fun AuthScreen(
 @Composable
 private fun AuthFeaturePill(
     icon: ImageVector,
+    iconTint: Color,
     text: String
 ) {
     GlassSurface(
@@ -278,7 +374,7 @@ private fun AuthFeaturePill(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = AuraCyan,
+                tint = iconTint,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))

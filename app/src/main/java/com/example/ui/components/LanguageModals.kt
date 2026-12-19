@@ -71,32 +71,49 @@ fun FirstLaunchLanguageModal(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Box(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                AuraCyan.copy(alpha = 0.28f),
-                                accentColor.copy(alpha = 0.34f)
+            // Festive Winter Selection Crest: Crystalline Snowflakes flanking Hand-Drawn Christmas Tree
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(top = 2.dp)
+            ) {
+                HandDrawnSnowflakeEmblem(
+                    size = 28.dp,
+                    tint = AuraCyan.copy(alpha = 0.85f),
+                    animate = true
+                )
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0x38F5D08A),
+                                    Color(0x28124737),
+                                    Color(0x1407050B)
+                                )
                             )
                         )
+                        .border(1.dp, Color(0x55F5D08A), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    HandDrawnChristmasTreeCanvas(
+                        modifier = Modifier.size(54.dp),
+                        animate = true,
+                        showAuraHalo = false
                     )
-                    .border(1.dp, Color.White.copy(alpha = 0.32f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Language,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(28.dp)
+                }
+                HandDrawnSnowflakeEmblem(
+                    size = 28.dp,
+                    tint = Color(0xFFF5D08A).copy(alpha = 0.88f),
+                    animate = true
                 )
             }
 
             Text(
                 text = stringResource(R.string.language_onboarding_title),
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = InkPrimary,
                 textAlign = TextAlign.Center
@@ -126,22 +143,22 @@ fun FirstLaunchLanguageModal(
                                 if (isSelected) {
                                     Brush.horizontalGradient(
                                         colors = listOf(
-                                            AuraCyan.copy(alpha = 0.24f),
-                                            accentColor.copy(alpha = 0.20f)
+                                            Color(0x38F5D08A),
+                                            AuraCyan.copy(alpha = 0.16f)
                                         )
                                     )
                                 } else {
                                     Brush.horizontalGradient(
                                         colors = listOf(
-                                            Color.White.copy(alpha = 0.07f),
-                                            Color.White.copy(alpha = 0.04f)
+                                            Color.White.copy(alpha = 0.06f),
+                                            Color.White.copy(alpha = 0.03f)
                                         )
                                     )
                                 }
                             )
                             .border(
                                 width = if (isSelected) 1.25.dp else 0.75.dp,
-                                color = if (isSelected) AuraCyan.copy(alpha = 0.85f) else GlassBorderSubtle,
+                                color = if (isSelected) Color(0xCCF5D08A) else GlassBorderSubtle,
                                 shape = tileShape
                             )
                             .clickable {
@@ -176,7 +193,7 @@ fun FirstLaunchLanguageModal(
                             Icon(
                                 imageVector = Icons.Default.CheckCircle,
                                 contentDescription = null,
-                                tint = AuraCyan,
+                                tint = Color(0xFFF5D08A),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -194,8 +211,8 @@ fun FirstLaunchLanguageModal(
                 },
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF8CD3F2),
-                    contentColor = Color(0xFF06131C)
+                    containerColor = Color(0xFFF5D08A),
+                    contentColor = Color(0xFF07050B)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
