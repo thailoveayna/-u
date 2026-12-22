@@ -7,12 +7,16 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.ai.AiDjVoiceHost
+import com.example.ai.AuraAiDjEngine
 import com.example.data.AppPreferences
 import com.example.data.AppUpdateCheckResult
 import com.example.data.AppUpdateInfo
 import com.example.data.AppUpdateService
 import com.example.data.AuraV29Preferences
 import com.example.data.BackupImportMode
+import com.example.data.DaylistCurator
+import com.example.data.DaylistUiState
 import com.example.data.DemoCatalog
 import com.example.data.LibraryRepository
 import com.example.data.LocalGuestLibraryRepository
@@ -80,6 +84,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -166,6 +173,19 @@ data class AppUpdateUiState(
     val autoCheckEnabled: Boolean = true,
     val status: AppUpdateStatus = AppUpdateStatus.Idle,
     val showPromptDialog: Boolean = false
+)
+
+data class AiDjUiState(
+    val isActive: Boolean = false,
+    val isGenerating: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val isVoiceMuted: Boolean = false,
+    val vibeTitle: String = "",
+    val vibeTag: String = "",
+    val commentaryText: String = "",
+    val curatedTracks: List<Track> = emptyList(),
+    val previousVibes: List<String> = emptyList(),
+    val errorMessage: String? = null
 )
 
 class AuraMusicViewModel(
@@ -297,6 +317,28 @@ class AuraMusicViewModel(
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
     private var updateCheckJob: Job? = null
 
+    // --- Spotify Exclusives: Gemini AI DJ + Dynamic Daylist ---
+    private val aiDjEngine = AuraAiDjEngine()
+    private val _aiDjState = MutableStateFlow(AiDjUiState())
+    val aiDjState: StateFlow<AiDjUiState> = _aiDjState.asStateFlow()
+    private var aiDjJob: Job? = null
+
+    private val aiDjVoiceHost = AiDjVoiceHost(
+        appContext = appContext,
+        onSpeechStart = {
+            _aiDjState.update { it.copy(isSpeaking = true) }
+            playerController.setDjVoiceDucking(true)
+        },
+        onSpeechDone = {
+            _aiDjState.update { it.copy(isSpeaking = false) }
+            playerController.setDjVoiceDucking(false)
+        }
+    )
+
+    private val _daylistState = MutableStateFlow(DaylistUiState())
+    val daylistState: StateFlow<DaylistUiState> = _daylistState.asStateFlow()
+    private var daylistJob: Job? = null
+
     fun previewLanguage(language: AppLanguage) {
         appPreferences.setSelectedLanguage(language, markOnboardingComplete = false)
     }
@@ -316,6 +358,7 @@ class AuraMusicViewModel(
             AppLanguage.JAPANESE -> "言語を ${language.nativeName} に変更しました"
         }
         showToast(msg)
+        refreshDaylistIfNeeded(force = true)
     }
 
     fun setSnowfallEnabled(enabled: Boolean) {
@@ -338,6 +381,9 @@ class AuraMusicViewModel(
 
     fun setUiInForeground(inForeground: Boolean) {
         playerController.setUiInForeground(inForeground)
+        if (inForeground) {
+            refreshDaylistIfNeeded(force = false)
+        }
     }
 
     // --- Studio Equalizer & v2.9 Per-Output / Studio DSP Controls ---
@@ -517,6 +563,7 @@ class AuraMusicViewModel(
                 syncSeasonalEventsForRegion(result.region, forceRefresh = false)
                 loadSoundCloudPlaylists(result.region, forceRefresh = false)
                 loadHomeFeed(_homeState.value.selectedMood, result.region)
+                refreshDaylistIfNeeded(force = true)
             } finally {
                 _isDetectingRegion.value = false
             }
@@ -533,6 +580,7 @@ class AuraMusicViewModel(
         syncSeasonalEventsForRegion(region, forceRefresh = false)
         loadSoundCloudPlaylists(region, forceRefresh = false)
         loadHomeFeed(_homeState.value.selectedMood, region)
+        refreshDaylistIfNeeded(force = true)
     }
 
     fun refreshAudioOutput() {
@@ -741,6 +789,9 @@ class AuraMusicViewModel(
         } else {
             loadHomeFeed(MoodCategory.ALL, _activeRegion.value, forceRefresh = false)
         }
+
+        // Initialize Dynamic Daylist for the current time window
+        refreshDaylistIfNeeded(force = false)
 
         // Automatically check GitHub Releases for a newer build on launch without delaying startup
         if (appPreferences.autoCheckUpdates && initialGithubRepo.isNotBlank()) {
@@ -2434,6 +2485,28 @@ class AuraMusicViewModel(
     fun skipPrevious() = playerController.skipPrevious()
     fun seekTo(ms: Long) = playerController.seekTo(ms)
     fun toggleShuffle() = playerController.toggleShuffle()
+    fun keepSmartShuffleTrack(trackId: String) {
+        playerController.keepSmartShuffleTrack(trackId)
+        showToast(
+            when (activeLanguage.value) {
+                AppLanguage.VIETNAMESE -> "Đã giữ bài hát này trong hàng đợi"
+                AppLanguage.CHINESE -> "已将该推荐保留在播放队列中"
+                AppLanguage.JAPANESE -> "このおすすめ曲をキューにキープしました"
+                AppLanguage.ENGLISH -> "Kept Smart Shuffle pick in your queue"
+            }
+        )
+    }
+    fun swapSmartShuffleTrack(trackId: String) {
+        playerController.swapSmartShuffleTrack(trackId)
+        showToast(
+            when (activeLanguage.value) {
+                AppLanguage.VIETNAMESE -> "Đang đổi bài gợi ý mới…"
+                AppLanguage.CHINESE -> "正在更换新的推荐曲目…"
+                AppLanguage.JAPANESE -> "新しいおすすめ曲に入れ替えています…"
+                AppLanguage.ENGLISH -> "Swapping in a fresh Smart Shuffle pick…"
+            }
+        )
+    }
     fun cycleRepeatMode() = playerController.cycleRepeatMode()
     fun setPlaybackSpeed(speed: Float) = playerController.setPlaybackSpeed(speed)
     fun setSleepTimer(mode: SleepTimerMode) = playerController.setSleepTimer(mode)
@@ -2442,6 +2515,296 @@ class AuraMusicViewModel(
     fun removeFromQueue(index: Int) = playerController.removeFromQueue(index)
     fun clearUpcomingQueue() = playerController.clearUpcomingQueue()
     fun refreshRelatedQueue() = playerController.refreshRelatedQueue()
+
+    // --- Spotify Exclusives: Real Gemini AI DJ + Voice Ducking ---
+
+    fun startOrSwitchAiDj(moodPivot: String? = null) {
+        aiDjJob?.cancel()
+        aiDjVoiceHost.stop()
+        val lang = activeLanguage.value
+        val region = _activeRegion.value
+        val slot = DaylistCurator.currentTimeSlot()
+        val recentHistory = _listeningHistory.value
+        val liked = (likedSongsState.value as? UiState.Success)?.data.orEmpty()
+
+        val recentArtists = (recentHistory.map { it.track.artist } + liked.map { it.artist })
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("AuraMusic Studio", ignoreCase = true) }
+            .distinct()
+            .take(8)
+        val recentTitles = (recentHistory.map { it.track.title } + liked.map { it.title })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(6)
+        val prevVibes = _aiDjState.value.previousVibes
+
+        _aiDjState.update {
+            it.copy(
+                isActive = true,
+                isGenerating = true,
+                errorMessage = null
+            )
+        }
+
+        aiDjJob = viewModelScope.launch {
+            try {
+                val plan = aiDjEngine.curateNextSet(
+                    language = lang,
+                    regionName = region.name,
+                    timeOfDayLabel = DaylistCurator.timeOfDayPromptLabel(slot),
+                    recentArtists = recentArtists,
+                    recentTitles = recentTitles,
+                    previousVibes = prevVibes,
+                    requestedMoodPivot = moodPivot
+                )
+
+                val bl = v29Preferences.blocklist.value
+                val resolvedTracks = coroutineScope {
+                    plan.trackQueries.map { query ->
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                youtubeService.searchMusic(
+                                    query = query,
+                                    region = region,
+                                    prioritizeKaraokeBeat = false,
+                                    youtubeVideoMode = false
+                                ).tracks.firstOrNull { track ->
+                                    track.sourceType != TrackSource.DEMO && !bl.isTrackBlocked(track)
+                                }
+                            }.getOrNull()
+                        }
+                    }.awaitAll().filterNotNull().distinctBy { it.id }
+                }
+
+                if (resolvedTracks.isEmpty()) {
+                    throw IllegalStateException(
+                        when (lang) {
+                            AppLanguage.VIETNAMESE -> "Không tìm thấy bài hát phù hợp cho set nhạc này. Hãy thử đổi gu lại."
+                            AppLanguage.CHINESE -> "未找到可播放的匹配歌曲，请点击切换风格重试。"
+                            AppLanguage.JAPANESE -> "再生できる曲が見つかりませんでした。もう一度お試しください。"
+                            AppLanguage.ENGLISH -> "Could not resolve playable tracks for this DJ set. Please try switching vibes."
+                        }
+                    )
+                }
+
+                val taggedTracks = resolvedTracks.map {
+                    it.copy(vibeBadge = "AI DJ • ${plan.vibeTag}")
+                }
+                val updatedHistoryVibes = (prevVibes + plan.vibeTitle).distinct().takeLast(6)
+
+                _aiDjState.update {
+                    it.copy(
+                        isActive = true,
+                        isGenerating = false,
+                        vibeTitle = plan.vibeTitle,
+                        vibeTag = plan.vibeTag,
+                        commentaryText = plan.djCommentary,
+                        curatedTracks = taggedTracks,
+                        previousVibes = updatedHistoryVibes,
+                        errorMessage = null
+                    )
+                }
+
+                playerController.playTrack(
+                    track = taggedTracks.first(),
+                    newQueue = taggedTracks,
+                    context = QueueContext.DISCOVERY,
+                    preferVideo = false
+                )
+
+                if (!_aiDjState.value.isVoiceMuted && plan.djCommentary.isNotBlank()) {
+                    delay(450L)
+                    aiDjVoiceHost.speak(plan.djCommentary, lang)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val friendlyError = e.localizedMessage?.take(180)?.ifBlank { null }
+                    ?: when (lang) {
+                        AppLanguage.VIETNAMESE -> "AI DJ tạm thời không phản hồi. Hãy kiểm tra kết nối và thử lại."
+                        AppLanguage.CHINESE -> "AI DJ 暂时无响应，请检查网络后重试。"
+                        AppLanguage.JAPANESE -> "AI DJ が一時的に応答できませんでした。接続を確認して再試行してください。"
+                        AppLanguage.ENGLISH -> "AI DJ could not reach Gemini right now. Please check your connection and try again."
+                    }
+                _aiDjState.update {
+                    it.copy(
+                        isGenerating = false,
+                        isSpeaking = false,
+                        errorMessage = friendlyError
+                    )
+                }
+                playerController.setDjVoiceDucking(false)
+            }
+        }
+    }
+
+    fun toggleAiDjVoiceMute() {
+        val nextMuted = !_aiDjState.value.isVoiceMuted
+        _aiDjState.update { it.copy(isVoiceMuted = nextMuted) }
+        if (nextMuted) {
+            aiDjVoiceHost.stop()
+        } else {
+            val commentary = _aiDjState.value.commentaryText
+            if (_aiDjState.value.isActive && commentary.isNotBlank()) {
+                aiDjVoiceHost.speak(commentary, activeLanguage.value)
+            }
+        }
+    }
+
+    fun replayAiDjCommentary() {
+        val commentary = _aiDjState.value.commentaryText
+        if (commentary.isBlank()) return
+        _aiDjState.update { it.copy(isVoiceMuted = false) }
+        aiDjVoiceHost.speak(commentary, activeLanguage.value)
+    }
+
+    fun stopAiDjSession() {
+        aiDjJob?.cancel()
+        aiDjVoiceHost.stop()
+        playerController.setDjVoiceDucking(false)
+        _aiDjState.update {
+            it.copy(
+                isActive = false,
+                isGenerating = false,
+                isSpeaking = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    // --- Spotify Exclusives: Dynamic Time-of-Day Daylist ---
+
+    fun refreshDaylistIfNeeded(force: Boolean = false) {
+        val slot = DaylistCurator.currentTimeSlot()
+        val region = _activeRegion.value
+        val lang = activeLanguage.value
+        val key = DaylistCurator.slotKey(slot, region.code, lang)
+
+        val current = _daylistState.value
+        if (!force && current.generatedKey == key && current.tracks.size >= 6) {
+            return
+        }
+
+        val (title, subtitle, descriptors) = DaylistCurator.buildMetadata(
+            slot = slot,
+            language = lang,
+            region = region,
+            history = _listeningHistory.value
+        )
+        val bl = v29Preferences.blocklist.value
+        val liked = (likedSongsState.value as? UiState.Success)?.data.orEmpty()
+        val homePool = _homeState.value.trendingTracks + _homeState.value.quickPicks
+        val immediatePool = DaylistCurator.buildCuratedTrackPool(
+            slot = slot,
+            remoteMatches = emptyList(),
+            history = _listeningHistory.value,
+            likedSongs = liked,
+            homePool = homePool,
+            blockedFilter = { bl.isTrackBlocked(it) }
+        )
+
+        _daylistState.update {
+            it.copy(
+                slot = slot,
+                title = title,
+                subtitle = subtitle,
+                nextUpdateLabel = DaylistCurator.nextUpdateHourLabel(slot),
+                moodDescriptors = descriptors,
+                tracks = if (immediatePool.isNotEmpty()) immediatePool else it.tracks,
+                isLoading = true,
+                isSavedToLibrary = if (current.generatedKey != key) false else it.isSavedToLibrary,
+                generatedKey = key
+            )
+        }
+
+        daylistJob?.cancel()
+        daylistJob = viewModelScope.launch(Dispatchers.IO) {
+            val query = DaylistCurator.buildSearchQuery(slot, region, _listeningHistory.value)
+            val remote = runCatching {
+                youtubeService.searchMusic(
+                    query = query,
+                    region = region,
+                    prioritizeKaraokeBeat = false,
+                    youtubeVideoMode = false
+                ).tracks
+            }.getOrDefault(emptyList())
+
+            val latestLiked = (likedSongsState.value as? UiState.Success)?.data.orEmpty()
+            val latestHome = _homeState.value.trendingTracks + _homeState.value.quickPicks
+            val latestBlocklist = v29Preferences.blocklist.value
+            val curated = DaylistCurator.buildCuratedTrackPool(
+                slot = slot,
+                remoteMatches = remote,
+                history = _listeningHistory.value,
+                likedSongs = latestLiked,
+                homePool = latestHome,
+                blockedFilter = { latestBlocklist.isTrackBlocked(it) }
+            )
+
+            _daylistState.update { state ->
+                state.copy(
+                    tracks = curated.ifEmpty { state.tracks },
+                    isLoading = false,
+                    generatedKey = key
+                )
+            }
+        }
+    }
+
+    fun playDaylist(startIndex: Int = 0) {
+        val tracks = _daylistState.value.tracks
+        if (tracks.isEmpty()) {
+            refreshDaylistIfNeeded(force = true)
+            return
+        }
+        val target = tracks.getOrElse(startIndex.coerceIn(0, tracks.lastIndex)) { tracks.first() }
+        playerController.playTrack(
+            track = target,
+            newQueue = tracks,
+            context = QueueContext.LIBRARY_PLAYLIST,
+            preferVideo = false
+        )
+    }
+
+    fun saveDaylistToLibrary() {
+        val state = _daylistState.value
+        if (state.tracks.isEmpty()) return
+        val playlistName = "Daylist • ${state.title}"
+        viewModelScope.launch {
+            libraryRepo.createPlaylist(
+                name = playlistName,
+                description = state.subtitle,
+                initialTrack = state.tracks.first()
+            ).onSuccess { newPlaylistId ->
+                val targetPlaylist = UserPlaylist(
+                    id = newPlaylistId,
+                    name = playlistName,
+                    description = state.subtitle,
+                    tracks = listOf(state.tracks.first())
+                )
+                libraryRepo.updatePlaylistTracks(targetPlaylist, state.tracks)
+                _daylistState.update { it.copy(isSavedToLibrary = true) }
+                showToast(
+                    when (activeLanguage.value) {
+                        AppLanguage.VIETNAMESE -> "Đã lưu \"$playlistName\" vào Thư viện"
+                        AppLanguage.CHINESE -> "已将 \"$playlistName\" 保存至音乐库"
+                        AppLanguage.JAPANESE -> "「$playlistName」をライブラリに保存しました"
+                        AppLanguage.ENGLISH -> "Saved \"$playlistName\" to your Library"
+                    }
+                )
+            }.onFailure {
+                showToast(
+                    when (activeLanguage.value) {
+                        AppLanguage.VIETNAMESE -> "Không thể lưu Daylist lúc này"
+                        AppLanguage.CHINESE -> "暂时无法保存 Daylist"
+                        AppLanguage.JAPANESE -> "Daylist を保存できませんでした"
+                        AppLanguage.ENGLISH -> "Could not save Daylist right now"
+                    }
+                )
+            }
+        }
+    }
 
     // --- Cloud Library Mutations ---
 
@@ -2801,6 +3164,10 @@ class AuraMusicViewModel(
     private fun releaseSessionResourcesIfNeeded(stopBackgroundPlayback: Boolean) {
         if (sessionResourcesReleased) return
         sessionResourcesReleased = true
+        aiDjJob?.cancel()
+        daylistJob?.cancel()
+        runCatching { aiDjVoiceHost.release() }
+        runCatching { playerController.setDjVoiceDucking(false) }
         runCatching { discoveryPreviewPlayer.stopPreview() }
         runCatching { discoveryPreviewPlayer.release() }
         runCatching { audioOutputMonitor.release() }

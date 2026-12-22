@@ -81,6 +81,20 @@ object AuraMediaCache {
     private val lruEvictLock = Any()
 
     /**
+     * Returns true when connected to Wi-Fi / unmetered network so the Balanced Smart Buffer
+     * can aggressively finish downloading the active track in the background for 0ms seeking.
+     */
+    fun isUnmeteredNetwork(context: Context): Boolean {
+        return runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager ?: return false
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        }.getOrDefault(false)
+    }
+
+    /**
      * Timestamp (elapsedRealtime ms) until which active ExoPlayer streaming has strict priority
      * over background preloads and head-precaches so newly tapped tracks start fast and never stutter.
      */
@@ -633,16 +647,16 @@ object AuraMediaCache {
     fun buildFastLoadControl(): LoadControl {
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30_000,
+                /* minBufferMs = */ 45_000,
                 /* maxBufferMs = */ 120_000,
-                /* bufferForPlaybackMs = */ 550,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_200
+                /* bufferForPlaybackMs = */ 350,
+                /* bufferForPlaybackAfterRebufferMs = */ 650
             )
             .setBackBuffer(
-                /* backBufferDurationMs = */ 15_000,
+                /* backBufferDurationMs = */ 30_000,
                 /* retainBackBufferFromKeyframe = */ true
             )
-            .setTargetBufferBytes(16 * 1024 * 1024)
+            .setTargetBufferBytes(24 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -714,6 +728,7 @@ private class AuraChunkedOkHttpDataSource(
     }
 
     private var dataSpec: DataSpec? = null
+    @Volatile private var activeCall: okhttp3.Call? = null
     private var currentResponse: Response? = null
     private var currentStream: InputStream? = null
     private var opened = false
@@ -810,7 +825,9 @@ private class AuraChunkedOkHttpDataSource(
             }
 
             try {
-                val resp = client.newCall(reqBuilder.build()).execute()
+                val call = client.newCall(reqBuilder.build())
+                activeCall = call
+                val resp = call.execute()
                 if (resp.isSuccessful || resp.code == 206) {
                     response = resp
                     break
@@ -961,6 +978,11 @@ private class AuraChunkedOkHttpDataSource(
     }
 
     private fun closeCurrentResponse() {
+        try {
+            activeCall?.cancel()
+        } catch (_: Exception) {
+        }
+        activeCall = null
         try {
             currentStream?.close()
         } catch (_: Exception) {

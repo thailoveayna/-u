@@ -364,4 +364,41 @@
     <string name="settings_bg_playback_restricted_hint">電池設定を「制限なし」にすると画面オフ時の自動停止を防げます</string>
     <string name="settings_bg_playback_action">電池設定</string>
     <string name="settings_bg_playback_active_badge">保護済み</string>
+
+    <!-- Zero-Lag Seek & Spotify Exclusives (AI DJ, Smart Shuffle, Daylist) -->
+    <string name="play_all">すべて再生</string>
+    <string name="instant_seek_ready">0ms 即時シーク準備完了</string>
+
+    <string name="ai_dj_title">Aura AI DJ</string>
+    <string name="ai_dj_live_badge">LIVE</string>
+    <string name="ai_dj_home_subtitle">Gemini パーソナルDJ：音声解説付きミックス</string>
+    <string name="ai_dj_curating_status">Gemini が次のセットを選曲中…</string>
+    <string name="ai_dj_ready_headline">あなた専用のAIラジオDJ</string>
+    <string name="ai_dj_start_short">開始</string>
+    <string name="ai_dj_switch_vibe_short">雰囲気変更</string>
+    <string name="ai_dj_start_session">AI DJ を開始</string>
+    <string name="ai_dj_switch_vibe">雰囲気を切り替える</string>
+    <string name="ai_dj_stop_session">AI DJ を終了</string>
+    <string name="ai_dj_toggle_voice">DJ音声のオン/オフ</string>
+    <string name="ai_dj_replay_voice">音声解説をもう一度再生</string>
+    <string name="ai_dj_speaking_now">DJトーク中 • BGM自動ダッキング</string>
+    <string name="ai_dj_commentary_label">DJ ラジオトーク</string>
+    <string name="ai_dj_curated_set_title">このセットの選曲 (%1$d曲)</string>
+    <string name="ai_dj_pivot_chill">レイトナイトチル</string>
+    <string name="ai_dj_pivot_hype">エナジーブースト</string>
+    <string name="ai_dj_pivot_focus">ディープフォーカス</string>
+    <string name="ai_dj_pivot_throwback">懐かしの名曲</string>
+
+    <string name="daylist_badge">DAYLIST</string>
+    <string name="daylist_default_title">時間帯プレイリスト</string>
+    <string name="daylist_next_update">次回更新 %1$s</string>
+    <string name="daylist_save_playlist">保存</string>
+    <string name="daylist_saved_badge">保存済み</string>
+
+    <string name="smart_shuffle_off">シャッフルオフ</string>
+    <string name="smart_shuffle_standard">通常シャッフル</string>
+    <string name="smart_shuffle_active">スマートシャッフル有効</string>
+    <string name="smart_shuffle_badge">✨ スマート選曲</string>
+    <string name="smart_shuffle_keep">キューにキープ</string>
+    <string name="smart_shuffle_swap">別のおすすめに変更</string>
 </resources>

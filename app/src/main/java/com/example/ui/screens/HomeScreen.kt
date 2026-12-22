@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.DaylistUiState
 import com.example.data.MusicRegion
 import com.example.data.SeasonalEventInfo
 import com.example.model.AppExperienceMode
@@ -71,6 +72,8 @@ import com.example.model.formatDuration
 import com.example.model.isKaraokeBeat
 import com.example.model.localizedLabel
 import com.example.ui.components.AuraAccountInfo
+import com.example.ui.components.AuraAiDjHomeCard
+import com.example.ui.components.DaylistHomeHeroCard
 import com.example.ui.components.FestiveSnowflakeClusterCanvas
 import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
@@ -100,6 +103,7 @@ import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.ObsidianBase
 import com.example.ui.theme.ObsidianSurface
+import com.example.viewmodel.AiDjUiState
 import com.example.viewmodel.HomeFeedState
 
 /**
@@ -563,6 +567,13 @@ fun HomeScreen(
     onAddToPlaylist: (Track) -> Unit,
     onOpenSoundCloudPlaylist: (CuratedSoundCloudPlaylist) -> Unit = {},
     onQuickPlaySoundCloudPlaylist: (CuratedSoundCloudPlaylist) -> Unit = {},
+    aiDjState: AiDjUiState = AiDjUiState(),
+    daylistState: DaylistUiState = DaylistUiState(),
+    onOpenAiDj: () -> Unit = {},
+    onStartOrSwitchAiDj: () -> Unit = {},
+    onOpenDaylist: () -> Unit = {},
+    onPlayDaylist: () -> Unit = {},
+    onSaveDaylist: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val quickPickQueue = (homeState.quickPicks + homeState.trendingTracks).distinctBy { it.id }
@@ -586,6 +597,27 @@ fun HomeScreen(
                 },
                 onToggleChristmasDecor = onToggleChristmasDecor
             )
+        }
+
+        // 1b. Spotify-Exclusive Aura AI DJ + Dynamic Daylist Showcase (Music Mode)
+        if (!isKaraokeMode) {
+            item(key = "spotify_exclusive_ai_dj") {
+                AuraAiDjHomeCard(
+                    aiDjState = aiDjState,
+                    onOpenDj = onOpenAiDj,
+                    onStartOrSwitchDj = onStartOrSwitchAiDj
+                )
+            }
+            if (daylistState.title.isNotBlank() || daylistState.tracks.isNotEmpty()) {
+                item(key = "spotify_exclusive_daylist") {
+                    DaylistHomeHeroCard(
+                        daylistState = daylistState,
+                        onOpenDetail = onOpenDaylist,
+                        onPlayDaylist = onPlayDaylist,
+                        onSaveDaylist = onSaveDaylist
+                    )
+                }
+            }
         }
 
         // 2. Editorial Spotlight Bento (Asymmetrical Hero + Stacked Editorial Rows — Zero SimpMusic 2x3 Grid)

@@ -60,6 +60,8 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BluetoothAudio
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
@@ -83,6 +85,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Usb
@@ -177,12 +180,16 @@ import com.example.ui.components.KtvPriorityAmber
 import com.example.ui.components.KtvStageCyan
 import com.example.ui.components.LocalLiquidBackdropState
 import com.example.ui.components.MediaVolumeControlRow
+import com.example.ui.components.NowPlayingAiDjPill
+import com.example.ui.components.SmartShuffleControlButton
+import com.example.ui.components.SpotifyEmerald
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
 import com.example.ui.components.liquidBackdropGlass
 import com.example.ui.components.liquidBackdropSource
 import com.example.ui.components.rememberLiquidBackdropState
 import com.example.ui.components.tactilePressScale
+import com.example.viewmodel.AiDjUiState
 import com.example.viewmodel.KaraokeStageState
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
@@ -251,7 +258,12 @@ fun NowPlayingScreen(
     onToggleDislike: () -> Unit = {},
     onBlockTrack: () -> Unit = {},
     onBlockArtist: () -> Unit = {},
-    onToggleVideoMode: () -> Unit = {}
+    onToggleVideoMode: () -> Unit = {},
+    aiDjState: AiDjUiState = AiDjUiState(),
+    onOpenAiDj: () -> Unit = {},
+    onSwitchAiDjVibe: () -> Unit = {},
+    onKeepSmartShuffleTrack: (String) -> Unit = {},
+    onSwapSmartShuffleTrack: (String) -> Unit = {}
 ) {
     val defaultTab = if (isKaraokeMode) PlayerTab.LYRICS else PlayerTab.PLAYER
     var activeTab by remember(isKaraokeMode) { mutableStateOf(defaultTab) }
@@ -643,6 +655,9 @@ fun NowPlayingScreen(
                                     onToggleDislike = onToggleDislike,
                                     onBlockTrack = onBlockTrack,
                                     onBlockArtist = onBlockArtist,
+                                    aiDjState = aiDjState,
+                                    onOpenAiDj = onOpenAiDj,
+                                    onSwitchAiDjVibe = onSwitchAiDjVibe,
                                     onSheetDragStart = onSheetDragStart,
                                     onSheetDragDelta = onSheetDragDelta,
                                     onSheetDragEnd = onSheetDragEnd
@@ -654,11 +669,14 @@ fun NowPlayingScreen(
                                 currentIndex = playerState.currentIndex,
                                 priorityTrackIds = playerState.priorityTrackIds,
                                 relatedTrackIds = playerState.relatedTrackIds,
+                                smartShuffleTrackIds = playerState.smartShuffleTrackIds,
                                 isLoadingRelated = playerState.isLoadingRelated,
                                 relatedSeedTitle = playerState.relatedSeedTitle,
                                 accent = accent,
                                 onJumpTo = onJumpToQueueIndex,
                                 onPrioritizeItem = onPrioritizeQueueIndex,
+                                onKeepSmartItem = onKeepSmartShuffleTrack,
+                                onSwapSmartItem = onSwapSmartShuffleTrack,
                                 onMoveItem = onMoveQueueItem,
                                 onRemoveItem = onRemoveQueueItem,
                                 onClearUpcoming = onClearUpcomingQueue,
@@ -848,12 +866,16 @@ private fun AppleMinimalPlayerContent(
     onToggleDislike: () -> Unit,
     onBlockTrack: () -> Unit,
     onBlockArtist: () -> Unit,
+    aiDjState: AiDjUiState,
+    onOpenAiDj: () -> Unit,
+    onSwitchAiDjVibe: () -> Unit,
     onSheetDragStart: () -> Unit,
     onSheetDragDelta: (Float) -> Unit,
     onSheetDragEnd: (Float) -> Unit
 ) {
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragMs by remember { mutableFloatStateOf(0f) }
+    var lastLiveSeekCommitMs by remember { mutableStateOf(0L) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -996,6 +1018,15 @@ private fun AppleMinimalPlayerContent(
                 .fillMaxWidth()
                 .padding(horizontal = 2.dp)
         ) {
+            if (aiDjState.isActive) {
+                NowPlayingAiDjPill(
+                    aiDjState = aiDjState,
+                    onOpenDjModal = onOpenAiDj,
+                    onSwitchVibe = onSwitchAiDjVibe,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+
             // 1. Editorial Track Title & Artist + Clean Minimal Actions (Download, Heart, Overflow)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1304,19 +1335,30 @@ private fun AppleMinimalPlayerContent(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            // 3. Preserved Signature Resonant Waveform Seek Bar
+            // 3. Zero-Lag Resonant Waveform Seek Bar with Buffered Progress Rail & Live Timestamp Preview
             ResonantWaveSeekBar(
                 positionMs = displayedPosMs,
+                bufferedPositionMs = playerState.bufferedPositionMs,
                 durationMs = durationMs,
                 isPlaying = playerState.isPlaying,
+                isDragging = isDraggingSlider,
+                isInstantSeekReady = playerState.isLocalInstantSeekReady,
                 audioSpectrum = audioSpectrum,
                 accentColor = Color.White,
                 secondaryColor = accent,
                 onScrub = { targetMs ->
                     isDraggingSlider = true
                     sliderDragMs = targetMs.toFloat()
+                    // Instant live-scrub while dragging across already-buffered or local flash segments
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    val isInsideBuffered = playerState.isLocalInstantSeekReady || targetMs <= playerState.bufferedPositionMs
+                    if (isInsideBuffered && nowMs - lastLiveSeekCommitMs >= 120L) {
+                        lastLiveSeekCommitMs = nowMs
+                        onSeekTo(targetMs)
+                    }
                 },
                 onScrubFinished = { targetMs ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onSeekTo(targetMs)
                     isDraggingSlider = false
                 },
@@ -1333,11 +1375,25 @@ private fun AppleMinimalPlayerContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = formatDurationMs(displayedPosMs),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = Color.White.copy(alpha = 0.72f)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = formatDurationMs(displayedPosMs),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = if (isDraggingSlider) SpotifyEmerald else Color.White.copy(alpha = 0.72f),
+                        fontWeight = if (isDraggingSlider) FontWeight.Bold else FontWeight.Normal
+                    )
+                    if (playerState.isLocalInstantSeekReady) {
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = stringResource(R.string.instant_seek_ready),
+                            tint = SpotifyEmerald,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
 
                 AudioSpecTelemetryBadge(
                     bitrateKbps = playerState.audioBitrateKbps,
@@ -1355,18 +1411,16 @@ private fun AppleMinimalPlayerContent(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 5. Bold Airy Flat Transport Row (Shuffle • Prev • Large Flat Play/Pause • Next • Repeat)
+            // 5. Bold Airy Flat Transport Row (3-State Smart Shuffle • Prev • Large Flat Play/Pause • Next • Repeat)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MinimalToggleIcon(
-                    icon = Icons.Default.Shuffle,
-                    contentDescription = "Toggle shuffle",
-                    active = playerState.shuffleEnabled,
-                    onClick = onToggleShuffle,
-                    modifier = Modifier.testTag("shuffle_button")
+                SmartShuffleControlButton(
+                    shuffleMode = playerState.shuffleMode,
+                    isLoadingSmart = playerState.isLoadingSmartShuffle,
+                    onClick = onToggleShuffle
                 )
 
                 IconButton(
@@ -1715,8 +1769,11 @@ private fun DockMinimalCircleButton(
 @Composable
 private fun ResonantWaveSeekBar(
     positionMs: Long,
+    bufferedPositionMs: Long,
     durationMs: Long,
     isPlaying: Boolean,
+    isDragging: Boolean,
+    isInstantSeekReady: Boolean,
     audioSpectrum: AudioSpectrumFrame,
     accentColor: Color,
     secondaryColor: Color,
@@ -1724,7 +1781,9 @@ private fun ResonantWaveSeekBar(
     onScrubFinished: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val fraction = (positionMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+    val safeDuration = durationMs.coerceAtLeast(1L).toFloat()
+    val fraction = (positionMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+    val bufferedFraction = if (isInstantSeekReady) 1f else (bufferedPositionMs.toFloat() / safeDuration).coerceIn(fraction, 1f)
     var barWidthPx by remember { mutableFloatStateOf(1f) }
     var lastDraggedMs by remember { mutableFloatStateOf(positionMs.toFloat()) }
 
@@ -1757,7 +1816,7 @@ private fun ResonantWaveSeekBar(
 
     Box(
         modifier = modifier
-            .height(44.dp)
+            .height(48.dp)
             .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(durationMs) {
                 detectTapGestures { offset ->
@@ -1789,24 +1848,65 @@ private fun ResonantWaveSeekBar(
             },
         contentAlignment = Alignment.Center
     ) {
+        // Floating live timestamp preview pill while scrubbing
+        AnimatedVisibility(
+            visible = isDragging,
+            enter = fadeIn(tween(110)),
+            exit = fadeOut(tween(130)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 0.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .border(0.75.dp, SpotifyEmerald.copy(alpha = 0.72f), RoundedCornerShape(50))
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = formatDurationMs(positionMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SpotifyEmerald,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val cy = size.height / 2f
+            val cy = size.height / 2f + 4.dp.toPx()
             val pad = 6.dp.toPx()
             val usableWidth = (size.width - pad * 2f).coerceAtLeast(1f)
             val startX = pad
             val endX = size.width - pad
             val thumbX = startX + usableWidth * fraction
+            val bufferedX = startX + usableWidth * bufferedFraction
 
-            // Clean Apple Music translucent inactive track
+            // 1. Base translucent unbuffered rail
             drawLine(
-                color = Color.White.copy(alpha = 0.22f),
+                color = Color.White.copy(alpha = 0.18f),
                 start = Offset(thumbX, cy),
                 end = Offset(endX, cy),
                 strokeWidth = 3.dp.toPx(),
                 cap = StrokeCap.Round
             )
 
-            // Active resonant undulating waveform along played progress
+            // 2. Buffered / 0ms-ready instant-seek rail ahead of thumb
+            if (bufferedX > thumbX + 1f) {
+                drawLine(
+                    color = if (isInstantSeekReady) {
+                        SpotifyEmerald.copy(alpha = 0.44f)
+                    } else {
+                        Color.White.copy(alpha = 0.42f)
+                    },
+                    start = Offset(thumbX, cy),
+                    end = Offset(bufferedX, cy),
+                    strokeWidth = 3.4.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // 3. Active resonant undulating waveform along played progress
             val activeWidth = (thumbX - startX).coerceAtLeast(0f)
             if (activeWidth > 1f) {
                 val path = Path()
@@ -1860,13 +1960,13 @@ private fun ResonantWaveSeekBar(
                 )
             }
 
-            // Minimalist glowing thumb dot
-            val haloRadius = (7.5f + smoothEnergy * 4.5f).dp.toPx()
+            // Minimalist glowing thumb dot (expands crisply while scrubbing)
+            val haloRadius = ((if (isDragging) 11f else 7.5f) + smoothEnergy * 4.5f).dp.toPx()
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.45f),
-                        secondaryColor.copy(alpha = 0.20f),
+                        (if (isDragging) SpotifyEmerald else Color.White).copy(alpha = 0.52f),
+                        secondaryColor.copy(alpha = 0.22f),
                         Color.Transparent
                     ),
                     center = Offset(thumbX, cy),
@@ -1876,8 +1976,8 @@ private fun ResonantWaveSeekBar(
                 center = Offset(thumbX, cy)
             )
             drawCircle(
-                color = Color.White,
-                radius = 5.5.dp.toPx(),
+                color = if (isDragging) SpotifyEmerald else Color.White,
+                radius = (if (isDragging) 7.0f else 5.5f).dp.toPx(),
                 center = Offset(thumbX, cy)
             )
         }
@@ -1890,11 +1990,14 @@ private fun QueueTabContent(
     currentIndex: Int,
     priorityTrackIds: Set<String> = emptySet(),
     relatedTrackIds: Set<String>,
+    smartShuffleTrackIds: Set<String> = emptySet(),
     isLoadingRelated: Boolean,
     relatedSeedTitle: String?,
     accent: Color,
     onJumpTo: (Int) -> Unit,
     onPrioritizeItem: (Int) -> Unit = {},
+    onKeepSmartItem: (String) -> Unit = {},
+    onSwapSmartItem: (String) -> Unit = {},
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
     onClearUpcoming: () -> Unit,
@@ -1990,7 +2093,8 @@ private fun QueueTabContent(
                     val isCurrent = index == currentIndex
                     val ktvSlot = index - currentIndex
                     val isPrioritized = ktvSlot > 0 && track.id in priorityTrackIds
-                    val isRelated = index > currentIndex && track.id in relatedTrackIds
+                    val isSmartPick = index > currentIndex && track.id in smartShuffleTrackIds
+                    val isRelated = index > currentIndex && track.id in relatedTrackIds && !isSmartPick
 
                     Column(
                         modifier = Modifier
@@ -2033,12 +2137,14 @@ private fun QueueTabContent(
                             shape = RoundedCornerShape(16.dp),
                             containerColor = when {
                                 isCurrent -> accent.copy(alpha = 0.24f)
+                                isSmartPick -> SpotifyEmerald.copy(alpha = 0.14f)
                                 isPrioritized -> KtvPriorityAmber.copy(alpha = 0.14f)
                                 isRelated -> AuraCyan.copy(alpha = 0.09f)
                                 else -> GlassFillLight
                             },
                             borderColor = when {
                                 isCurrent -> accent.copy(alpha = 0.72f)
+                                isSmartPick -> SpotifyEmerald.copy(alpha = 0.56f)
                                 isPrioritized -> KtvPriorityAmber.copy(alpha = 0.62f)
                                 isRelated -> AuraCyan.copy(alpha = 0.32f)
                                 else -> GlassBorderSubtle
@@ -2061,7 +2167,11 @@ private fun QueueTabContent(
                                         Text(
                                             text = "#$ktvSlot",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = if (ktvSlot == 1 || isPrioritized) KtvPriorityAmber else KtvStageCyan,
+                                            color = when {
+                                                isSmartPick -> SpotifyEmerald
+                                                ktvSlot == 1 || isPrioritized -> KtvPriorityAmber
+                                                else -> KtvStageCyan
+                                            },
                                             fontWeight = FontWeight.ExtraBold
                                         )
                                     }
@@ -2081,6 +2191,23 @@ private fun QueueTabContent(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
+                                        if (isSmartPick) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(SpotifyEmerald.copy(alpha = 0.20f))
+                                                    .border(0.6.dp, SpotifyEmerald.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.smart_shuffle_badge),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                    color = SpotifyEmerald,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                         KaraokeBeatBadge(isBeat = track.isKaraokeBeat, compact = true)
                                         if (isPrioritized) {
                                             Box(
@@ -2109,31 +2236,56 @@ private fun QueueTabContent(
                                         )
                                     }
                                 }
-                                // 1-tap KTV Promote to #1 (Priority) for any song behind #1
-                                if (ktvSlot > 1) {
+                                if (isSmartPick) {
                                     IconButton(
-                                        onClick = { onPrioritizeItem(index) },
-                                        modifier = Modifier.testTag("queue_prioritize_$index")
+                                        onClick = { onKeepSmartItem(track.id) },
+                                        modifier = Modifier.testTag("queue_smart_keep_${track.id}")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.VerticalAlignTop,
-                                            contentDescription = stringResource(R.string.ktv_prioritize_song),
-                                            tint = KtvPriorityAmber,
+                                            imageVector = Icons.Default.CheckCircleOutline,
+                                            contentDescription = stringResource(R.string.smart_shuffle_keep),
+                                            tint = SpotifyEmerald,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
-                                }
-                                if (index > 0 && ktvSlot <= 1) {
                                     IconButton(
-                                        onClick = { onMoveItem(index, index - 1) },
-                                        modifier = Modifier.testTag("queue_move_up_$index")
+                                        onClick = { onSwapSmartItem(track.id) },
+                                        modifier = Modifier.testTag("queue_smart_swap_${track.id}")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.ArrowUpward,
-                                            contentDescription = "Move up",
-                                            tint = InkSecondary,
-                                            modifier = Modifier.size(18.dp)
+                                            imageVector = Icons.Default.SwapHoriz,
+                                            contentDescription = stringResource(R.string.smart_shuffle_swap),
+                                            tint = AuraCyan,
+                                            modifier = Modifier.size(20.dp)
                                         )
+                                    }
+                                } else {
+                                    // 1-tap KTV Promote to #1 (Priority) for any song behind #1
+                                    if (ktvSlot > 1) {
+                                        IconButton(
+                                            onClick = { onPrioritizeItem(index) },
+                                            modifier = Modifier.testTag("queue_prioritize_$index")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.VerticalAlignTop,
+                                                contentDescription = stringResource(R.string.ktv_prioritize_song),
+                                                tint = KtvPriorityAmber,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    if (index > 0 && ktvSlot <= 1) {
+                                        IconButton(
+                                            onClick = { onMoveItem(index, index - 1) },
+                                            modifier = Modifier.testTag("queue_move_up_$index")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ArrowUpward,
+                                                contentDescription = "Move up",
+                                                tint = InkSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 if (index < queue.lastIndex) {

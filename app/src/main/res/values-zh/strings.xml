@@ -364,4 +364,41 @@
     <string name="settings_bg_playback_restricted_hint">将 AuraMusic 设为不受电池限制，防止锁屏后被系统清理停止</string>
     <string name="settings_bg_playback_action">电池设置</string>
     <string name="settings_bg_playback_active_badge">已保护</string>
+
+    <!-- Zero-Lag Seek & Spotify Exclusives (AI DJ, Smart Shuffle, Daylist) -->
+    <string name="play_all">播放全部</string>
+    <string name="instant_seek_ready">0ms 极速拖动已就绪</string>
+
+    <string name="ai_dj_title">Aura AI DJ</string>
+    <string name="ai_dj_live_badge">直播中</string>
+    <string name="ai_dj_home_subtitle">Gemini 专属电台 DJ：智能编排歌单与语音导播</string>
+    <string name="ai_dj_curating_status">Gemini 正在为你编排下一组氛围…</string>
+    <string name="ai_dj_ready_headline">你的专属 AI 音乐电台</string>
+    <string name="ai_dj_start_short">开启</string>
+    <string name="ai_dj_switch_vibe_short">换风格</string>
+    <string name="ai_dj_start_session">开启 AI DJ</string>
+    <string name="ai_dj_switch_vibe">一键切换氛围</string>
+    <string name="ai_dj_stop_session">停止 AI DJ</string>
+    <string name="ai_dj_toggle_voice">开关 DJ 语音</string>
+    <string name="ai_dj_replay_voice">重听 DJ 导播</string>
+    <string name="ai_dj_speaking_now">DJ 正在播报 • 自动压低背景音</string>
+    <string name="ai_dj_commentary_label">DJ 电台导播词</string>
+    <string name="ai_dj_curated_set_title">本轮精选歌单 (%1$d 首)</string>
+    <string name="ai_dj_pivot_chill">深夜放松</string>
+    <string name="ai_dj_pivot_hype">高燃提神</string>
+    <string name="ai_dj_pivot_focus">深度专注</string>
+    <string name="ai_dj_pivot_throwback">经典怀旧</string>
+
+    <string name="daylist_badge">DAYLIST</string>
+    <string name="daylist_default_title">时段专属歌单</string>
+    <string name="daylist_next_update">%1$s 自动更新</string>
+    <string name="daylist_save_playlist">收藏</string>
+    <string name="daylist_saved_badge">已收藏</string>
+
+    <string name="smart_shuffle_off">随机播放已关闭</string>
+    <string name="smart_shuffle_standard">标准随机播放</string>
+    <string name="smart_shuffle_active">智能随机已开启</string>
+    <string name="smart_shuffle_badge">✨ 智能推荐</string>
+    <string name="smart_shuffle_keep">保留在队列中</string>
+    <string name="smart_shuffle_swap">换一首推荐</string>
 </resources>

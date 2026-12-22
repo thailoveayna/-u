@@ -364,4 +364,41 @@
     <string name="settings_bg_playback_restricted_hint">Set AuraMusic to Unrestricted battery so OEM power savers never stop background music</string>
     <string name="settings_bg_playback_action">Battery</string>
     <string name="settings_bg_playback_active_badge">Protected</string>
+
+    <!-- Zero-Lag Seek & Spotify Exclusives (AI DJ, Smart Shuffle, Daylist) -->
+    <string name="play_all">Play All</string>
+    <string name="instant_seek_ready">Instant 0ms seek ready</string>
+
+    <string name="ai_dj_title">Aura AI DJ</string>
+    <string name="ai_dj_live_badge">LIVE</string>
+    <string name="ai_dj_home_subtitle">Personal Gemini DJ curating sets &amp; spoken radio intros</string>
+    <string name="ai_dj_curating_status">Mixing your next vibe with Gemini…</string>
+    <string name="ai_dj_ready_headline">Your Personal AI Radio DJ</string>
+    <string name="ai_dj_start_short">Start</string>
+    <string name="ai_dj_switch_vibe_short">Switch</string>
+    <string name="ai_dj_start_session">Start AI DJ</string>
+    <string name="ai_dj_switch_vibe">Switch Vibe</string>
+    <string name="ai_dj_stop_session">Stop AI DJ</string>
+    <string name="ai_dj_toggle_voice">Toggle DJ voice</string>
+    <string name="ai_dj_replay_voice">Replay DJ intro</string>
+    <string name="ai_dj_speaking_now">DJ is speaking • Music ducked</string>
+    <string name="ai_dj_commentary_label">DJ Radio Intro</string>
+    <string name="ai_dj_curated_set_title">Up Next in This Set (%1$d)</string>
+    <string name="ai_dj_pivot_chill">Late Night Chill</string>
+    <string name="ai_dj_pivot_hype">Energy Boost</string>
+    <string name="ai_dj_pivot_focus">Deep Focus</string>
+    <string name="ai_dj_pivot_throwback">Throwback Hits</string>
+
+    <string name="daylist_badge">DAYLIST</string>
+    <string name="daylist_default_title">Your Daily Mix</string>
+    <string name="daylist_next_update">Next update %1$s</string>
+    <string name="daylist_save_playlist">Save</string>
+    <string name="daylist_saved_badge">Saved</string>
+
+    <string name="smart_shuffle_off">Shuffle off</string>
+    <string name="smart_shuffle_standard">Shuffle on</string>
+    <string name="smart_shuffle_active">Smart Shuffle active</string>
+    <string name="smart_shuffle_badge">✨ Smart Pick</string>
+    <string name="smart_shuffle_keep">Keep in queue</string>
+    <string name="smart_shuffle_swap">Swap suggestion</string>
 </resources>

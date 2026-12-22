@@ -77,6 +77,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.credentials.CredentialManager
+import com.example.ai.configureAppCheck
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOutUser
 import com.example.data.AppPreferences
@@ -99,10 +100,12 @@ import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppUpdateModal
 import com.example.ui.components.AudioOutputStudioModal
 import com.example.ui.components.AuraAccountInfo
+import com.example.ui.components.AuraAiDjModal
 import com.example.ui.components.AuraMotion
 import com.example.ui.components.BackupImportConfirmModal
 import com.example.ui.components.ChristmasFairyLightsBar
 import com.example.ui.components.ChristmasSnowfallOverlay
+import com.example.ui.components.DaylistDetailModal
 import com.example.ui.components.EqualizerModal
 import com.example.ui.components.FindOtherLyricsModal
 import com.example.ui.components.FirstLaunchLanguageModal
@@ -143,6 +146,7 @@ import com.google.firebase.auth.auth
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -332,6 +336,8 @@ private fun AuraMusicAppShell(
     val isSearchingLyricsCandidates by viewModel.isSearchingLyricsCandidates.collectAsStateWithLifecycle()
     val analyticsSnapshot by viewModel.analyticsSnapshot.collectAsStateWithLifecycle()
     val isRenderingShareCard by viewModel.isRenderingShareCard.collectAsStateWithLifecycle()
+    val aiDjState by viewModel.aiDjState.collectAsStateWithLifecycle()
+    val daylistState by viewModel.daylistState.collectAsStateWithLifecycle()
 
     val settingsUi by viewModel.userSettingsState.collectAsStateWithLifecycle()
     val likedSongsUi by viewModel.likedSongsState.collectAsStateWithLifecycle()
@@ -373,6 +379,8 @@ private fun AuraMusicAppShell(
     var trackForShareCardModal by remember { mutableStateOf<Track?>(null) }
     var showRegionModal by remember { mutableStateOf(false) }
     var trackForPlaylistModal by remember { mutableStateOf<Track?>(null) }
+    var showAiDjModal by remember { mutableStateOf(false) }
+    var showDaylistModal by remember { mutableStateOf(false) }
 
     // Runtime coarse location permission launcher for country-based music recommendations
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -825,6 +833,24 @@ private fun AuraMusicAppShell(
                                             onAddToPlaylist = { trackForPlaylistModal = it },
                                             onOpenSoundCloudPlaylist = viewModel::openSoundCloudPlaylist,
                                             onQuickPlaySoundCloudPlaylist = viewModel::playSoundCloudPlaylistNow,
+                                            aiDjState = aiDjState,
+                                            daylistState = daylistState,
+                                            onOpenAiDj = {
+                                                showAiDjModal = true
+                                                if (!aiDjState.isActive && !aiDjState.isGenerating) {
+                                                    viewModel.startOrSwitchAiDj()
+                                                }
+                                            },
+                                            onStartOrSwitchAiDj = {
+                                                showAiDjModal = true
+                                                viewModel.startOrSwitchAiDj()
+                                            },
+                                            onOpenDaylist = {
+                                                viewModel.refreshDaylistIfNeeded(force = false)
+                                                showDaylistModal = true
+                                            },
+                                            onPlayDaylist = { viewModel.playDaylist(0) },
+                                            onSaveDaylist = viewModel::saveDaylistToLibrary,
                                             isKaraokeMode = isKaraokeMode
                                         )
 
@@ -1146,7 +1172,12 @@ private fun AuraMusicAppShell(
                             onToggleDislike = { playerState.currentTrack?.let(viewModel::toggleDislikeTrack) },
                             onBlockTrack = { playerState.currentTrack?.let(viewModel::blockTrack) },
                             onBlockArtist = { playerState.currentTrack?.artist?.let(viewModel::blockArtist) },
-                            onToggleVideoMode = viewModel::toggleKaraokeVideoMode
+                            onToggleVideoMode = viewModel::toggleKaraokeVideoMode,
+                            aiDjState = aiDjState,
+                            onOpenAiDj = { showAiDjModal = true },
+                            onSwitchAiDjVibe = { viewModel.startOrSwitchAiDj() },
+                            onKeepSmartShuffleTrack = viewModel::keepSmartShuffleTrack,
+                            onSwapSmartShuffleTrack = viewModel::swapSmartShuffleTrack
                         )
                     }
                 }
@@ -1282,6 +1313,35 @@ private fun AuraMusicAppShell(
                     },
                     onSelectRegion = viewModel::selectRegion,
                     onDismiss = { showRegionModal = false }
+                )
+            }
+
+            if (showAiDjModal) {
+                AuraAiDjModal(
+                    aiDjState = aiDjState,
+                    currentTrackId = playerState.currentTrack?.id,
+                    onDismiss = { showAiDjModal = false },
+                    onStartOrSwitchVibe = { pivot -> viewModel.startOrSwitchAiDj(pivot) },
+                    onToggleVoiceMute = viewModel::toggleAiDjVoiceMute,
+                    onReplayCommentary = viewModel::replayAiDjCommentary,
+                    onStopDj = {
+                        viewModel.stopAiDjSession()
+                        showAiDjModal = false
+                    },
+                    onPlayDjTrack = { track, queue ->
+                        playTrackForActiveMode(track, queue, QueueContext.DISCOVERY, false)
+                    }
+                )
+            }
+
+            if (showDaylistModal) {
+                DaylistDetailModal(
+                    daylistState = daylistState,
+                    currentTrackId = playerState.currentTrack?.id,
+                    onDismiss = { showDaylistModal = false },
+                    onPlayTrackAt = { idx -> viewModel.playDaylist(idx) },
+                    onRefreshDaylist = { viewModel.refreshDaylistIfNeeded(force = true) },
+                    onSaveDaylist = viewModel::saveDaylistToLibrary
                 )
             }
 

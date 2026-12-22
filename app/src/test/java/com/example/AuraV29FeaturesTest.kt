@@ -631,4 +631,123 @@ class AuraV29FeaturesTest {
         val notifIcon = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_music_notification)
         assertNotNull(notifIcon)
     }
+
+    @Test
+    fun daylistCuratorCoversAllSixWindowsFourLanguagesAndFiltersBlockedTracks() {
+        assertEquals(com.example.data.DaylistTimeSlot.DAWN, com.example.data.DaylistTimeSlot.forHour(5))
+        assertEquals(com.example.data.DaylistTimeSlot.MORNING, com.example.data.DaylistTimeSlot.forHour(9))
+        assertEquals(com.example.data.DaylistTimeSlot.AFTERNOON, com.example.data.DaylistTimeSlot.forHour(14))
+        assertEquals(com.example.data.DaylistTimeSlot.SUNSET, com.example.data.DaylistTimeSlot.forHour(18))
+        assertEquals(com.example.data.DaylistTimeSlot.EVENING, com.example.data.DaylistTimeSlot.forHour(21))
+        assertEquals(com.example.data.DaylistTimeSlot.LATE_NIGHT, com.example.data.DaylistTimeSlot.forHour(1))
+
+        AppLanguage.entries.forEach { lang ->
+            com.example.data.DaylistTimeSlot.entries.forEach { slot ->
+                val (title, subtitle, descriptors) = com.example.data.DaylistCurator.buildMetadata(
+                    slot = slot,
+                    language = lang,
+                    region = RegionCatalog.GLOBAL,
+                    history = emptyList()
+                )
+                assertTrue("Title blank for $lang/$slot", title.isNotBlank())
+                assertTrue("Subtitle blank for $lang/$slot", subtitle.isNotBlank())
+                assertTrue("Descriptors empty for $lang/$slot", descriptors.isNotEmpty())
+            }
+        }
+
+        val blocked = DemoCatalog.tracks.first()
+        val curated = com.example.data.DaylistCurator.buildCuratedTrackPool(
+            slot = com.example.data.DaylistTimeSlot.SUNSET,
+            remoteMatches = DemoCatalog.tracks,
+            history = emptyList(),
+            likedSongs = emptyList(),
+            homePool = DemoCatalog.tracks,
+            blockedFilter = { it.id == blocked.id }
+        )
+        assertTrue(curated.isNotEmpty())
+        assertFalse(curated.any { it.id == blocked.id })
+    }
+
+    @Test
+    fun spotifyExclusiveStringsAndModalsRenderAndRespondAcrossAllFourLanguages() {
+        val baseContext = ApplicationProvider.getApplicationContext<Context>()
+        AppLanguage.entries.forEach { lang ->
+            val config = Configuration(baseContext.resources.configuration).apply {
+                setLocale(lang.locale)
+            }
+            val localized = baseContext.createConfigurationContext(config)
+            assertTrue(localized.getString(R.string.ai_dj_title).isNotBlank())
+            assertTrue(localized.getString(R.string.ai_dj_switch_vibe).isNotBlank())
+            assertTrue(localized.getString(R.string.daylist_badge).isNotBlank())
+            assertTrue(localized.getString(R.string.smart_shuffle_badge).isNotBlank())
+            assertTrue(localized.getString(R.string.instant_seek_ready).isNotBlank())
+        }
+
+        var switchedVibe = false
+        var toggledMute = false
+        var playedDaylist = false
+        var savedDaylist = false
+        var clickedShuffle = false
+
+        val sampleTrack = DemoCatalog.tracks.first()
+        val aiDjState = com.example.viewmodel.AiDjUiState(
+            isActive = true,
+            isGenerating = false,
+            isSpeaking = true,
+            vibeTitle = "Golden Hour Synth",
+            vibeTag = "Chill",
+            commentaryText = "Welcome back! Here is a smooth set tailored to your evening.",
+            curatedTracks = listOf(sampleTrack)
+        )
+        val daylistState = com.example.data.DaylistUiState(
+            slot = com.example.data.DaylistTimeSlot.SUNSET,
+            title = "Golden Hour Friday",
+            subtitle = "Dreamy R&B • Sunset Pop",
+            nextUpdateLabel = "20:00",
+            moodDescriptors = listOf("Dreamy R&B", "Sunset Pop"),
+            tracks = listOf(sampleTrack)
+        )
+
+        composeRule.setContent {
+            AuraMusicTheme(accentColor = AuraChampagne) {
+                androidx.compose.foundation.layout.Column {
+                    com.example.ui.components.DaylistHomeHeroCard(
+                        daylistState = daylistState,
+                        onOpenDetail = {},
+                        onPlayDaylist = { playedDaylist = true },
+                        onSaveDaylist = { savedDaylist = true }
+                    )
+                    com.example.ui.components.SmartShuffleControlButton(
+                        shuffleMode = com.example.player.ShuffleMode.SMART,
+                        isLoadingSmart = false,
+                        onClick = { clickedShuffle = true }
+                    )
+                    com.example.ui.components.AuraAiDjModal(
+                        aiDjState = aiDjState,
+                        currentTrackId = sampleTrack.id,
+                        onDismiss = {},
+                        onStartOrSwitchVibe = { switchedVibe = true },
+                        onToggleVoiceMute = { toggledMute = true },
+                        onReplayCommentary = {},
+                        onStopDj = {},
+                        onPlayDjTrack = { _, _ -> }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_daylist_play_button").performClick()
+        composeRule.onNodeWithTag("home_daylist_save_button").performClick()
+        composeRule.onNodeWithTag("shuffle_button").performClick()
+        composeRule.onNodeWithTag("ai_dj_switch_vibe_button").performClick()
+        composeRule.onNodeWithTag("ai_dj_voice_mute_button").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(playedDaylist)
+        assertTrue(savedDaylist)
+        assertTrue(clickedShuffle)
+        assertTrue(switchedVibe)
+        assertTrue(toggledMute)
+    }
 }
+

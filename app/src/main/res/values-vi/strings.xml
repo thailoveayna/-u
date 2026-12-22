@@ -364,4 +364,41 @@
     <string name="settings_bg_playback_restricted_hint">Đặt AuraMusic thành Không giới hạn pin để điện thoại không tự tắt nhạc khi khóa màn hình</string>
     <string name="settings_bg_playback_action">Cài đặt pin</string>
     <string name="settings_bg_playback_active_badge">Đã tối ưu</string>
+
+    <!-- Zero-Lag Seek & Spotify Exclusives (AI DJ, Smart Shuffle, Daylist) -->
+    <string name="play_all">Phát tất cả</string>
+    <string name="instant_seek_ready">Tua tức thì 0ms đã sẵn sàng</string>
+
+    <string name="ai_dj_title">Aura AI DJ</string>
+    <string name="ai_dj_live_badge">TRỰC TIẾP</string>
+    <string name="ai_dj_home_subtitle">DJ Gemini phát nhạc theo gu kèm lời dẫn giọng nói</string>
+    <string name="ai_dj_curating_status">Gemini đang chọn set nhạc mới…</string>
+    <string name="ai_dj_ready_headline">DJ Radio Cá Nhân Bằng AI</string>
+    <string name="ai_dj_start_short">Bắt đầu</string>
+    <string name="ai_dj_switch_vibe_short">Đổi gu</string>
+    <string name="ai_dj_start_session">Bật AI DJ</string>
+    <string name="ai_dj_switch_vibe">Đổi gu nhạc ngay</string>
+    <string name="ai_dj_stop_session">Tắt AI DJ</string>
+    <string name="ai_dj_toggle_voice">Bật / tắt giọng DJ</string>
+    <string name="ai_dj_replay_voice">Nghe lại lời dẫn</string>
+    <string name="ai_dj_speaking_now">DJ đang dẫn • Tự giảm nền nhạc</string>
+    <string name="ai_dj_commentary_label">Lời dẫn từ AI DJ</string>
+    <string name="ai_dj_curated_set_title">Danh sách set nhạc (%1$d bài)</string>
+    <string name="ai_dj_pivot_chill">Chill Đêm Muộn</string>
+    <string name="ai_dj_pivot_hype">Bùng Nổ Năng Lượng</string>
+    <string name="ai_dj_pivot_focus">Tập Trung Sâu</string>
+    <string name="ai_dj_pivot_throwback">Ký Ức Vàng</string>
+
+    <string name="daylist_badge">DAYLIST</string>
+    <string name="daylist_default_title">Playlist Theo Giờ</string>
+    <string name="daylist_next_update">Đổi lúc %1$s</string>
+    <string name="daylist_save_playlist">Lưu</string>
+    <string name="daylist_saved_badge">Đã lưu</string>
+
+    <string name="smart_shuffle_off">Đang tắt trộn bài</string>
+    <string name="smart_shuffle_standard">Trộn bài thường</string>
+    <string name="smart_shuffle_active">Smart Shuffle đang bật</string>
+    <string name="smart_shuffle_badge">✨ Gợi ý thông minh</string>
+    <string name="smart_shuffle_keep">Giữ bài này</string>
+    <string name="smart_shuffle_swap">Đổi bài gợi ý khác</string>
 </resources>
