@@ -63,7 +63,7 @@ class AuraPlaybackService : MediaSessionService() {
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId(MEDIA_NOTIFICATION_CHANNEL_ID)
             .build()
-        notificationProvider.setSmallIcon(R.drawable.ic_launcher_foreground)
+        notificationProvider.setSmallIcon(R.drawable.ic_music_notification)
         setMediaNotificationProvider(notificationProvider)
 
         val audioAttributes = AudioAttributes.Builder()
@@ -102,6 +102,7 @@ class AuraPlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        exoPlayer.pauseAtEndOfMediaItems = false
         exoPlayer.volume = 1.0f
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -158,12 +159,21 @@ class AuraPlaybackService : MediaSessionService() {
         return mediaSession
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        return START_STICKY
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = rawExoPlayer ?: mediaSession?.player
-        val isActivelyPlayingOrBuffering = player != null &&
+        val hostState = AuraPlaybackHost.activeControllerOrNull()?.state?.value
+        val isHostActive = hostState != null &&
+            hostState.currentTrack != null &&
+            (hostState.isPlaying || hostState.isBuffering)
+        val isPlayerActive = player != null &&
             player.mediaItemCount > 0 &&
             (player.isPlaying || player.playWhenReady || player.playbackState == Player.STATE_BUFFERING)
-        if (!isActivelyPlayingOrBuffering) {
+        if (!isPlayerActive && !isHostActive) {
             stopSelf()
         }
     }

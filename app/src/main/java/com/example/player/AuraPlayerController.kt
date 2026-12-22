@@ -2,6 +2,7 @@ package com.example.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
@@ -154,6 +155,7 @@ class AuraPlayerController(
     private var pendingTrack: Track? = null
     private var fallbackAttemptedTrackId: String? = null
     private var backupEngineAttemptedTrackId: String? = null
+    private var freshReextractAttemptedTrackId: String? = null
     private var videoAudioFallbackTrackId: String? = null
     private var remainingCandidateUrls: ArrayDeque<String> = ArrayDeque()
 
@@ -303,6 +305,13 @@ class AuraPlayerController(
                     loadAndPlayTrack(active, useBackupExtractor = true, resumePositionMs = resumePosMs)
                     return
                 }
+                // One automatic fresh re-extraction handles Wi-Fi <-> 5G handoffs and expired googlevideo URLs
+                if (freshReextractAttemptedTrackId != active.id) {
+                    freshReextractAttemptedTrackId = active.id
+                    Log.w(TAG, "Performing fresh stream re-extraction recovery at ${resumePosMs}ms for ${active.id}")
+                    loadAndPlayTrack(active, resumePositionMs = resumePosMs)
+                    return
+                }
                 if (activeVideoMode && videoAudioFallbackTrackId != active.id) {
                     videoAudioFallbackTrackId = active.id
                     preferVideoPlayback = false
@@ -402,6 +411,19 @@ class AuraPlayerController(
         }
     }
 
+    /**
+     * Converts [AuraPlaybackService] from a bound-only service into a started + bound service
+     * while the UI is in the foreground so exiting/finishing the Activity never tears down audio.
+     */
+    private fun ensureServiceStarted() {
+        if (!isUiInForeground) return
+        runCatching {
+            appContext.startService(Intent(appContext, AuraPlaybackService::class.java))
+        }.onFailure {
+            Log.d(TAG, "Skipping foreground startService promotion: ${it.message}")
+        }
+    }
+
     private fun connectToService() {
         val existing = mediaController
         if (existing != null && existing.isConnected) return
@@ -409,7 +431,16 @@ class AuraPlayerController(
         if (inFlight != null && !inFlight.isDone) return
         try {
             val sessionToken = SessionToken(appContext, ComponentName(appContext, AuraPlaybackService::class.java))
-            val future = MediaController.Builder(appContext, sessionToken).buildAsync()
+            val future = MediaController.Builder(appContext, sessionToken)
+                .setListener(object : MediaController.Listener {
+                    override fun onDisconnected(controller: MediaController) {
+                        if (mediaController === controller) {
+                            mediaController = null
+                            controllerFuture = null
+                        }
+                    }
+                })
+                .buildAsync()
             controllerFuture = future
             future.addListener(
                 {
@@ -1712,15 +1743,17 @@ class AuraPlayerController(
         overrideUri: Uri? = null,
         resumePositionMs: Long = 0L
     ) {
+        ensureServiceStarted()
         val controller = mediaController?.takeIf { it.isConnected }
         if (controller == null) {
             pendingTrack = track
             connectToService()
             return
         }
-        if (!forceDemoFallback && !useBackupExtractor && overrideUri == null) {
+        if (!forceDemoFallback && !useBackupExtractor && overrideUri == null && resumePositionMs == 0L) {
             fallbackAttemptedTrackId = null
             backupEngineAttemptedTrackId = null
+            freshReextractAttemptedTrackId = null
             videoAudioFallbackTrackId = null
             remainingCandidateUrls.clear()
         }
@@ -1829,8 +1862,33 @@ class AuraPlayerController(
         }
     }
 
+    fun resumeIfPaused() {
+        ensureServiceStarted()
+        val ctrl = mediaController?.takeIf { it.isConnected }
+        val activeTrack = _state.value.currentTrack ?: return
+        if (ctrl == null) {
+            pendingTrack = activeTrack
+            connectToService()
+            return
+        }
+        if (!ctrl.isPlaying) {
+            if (ctrl.mediaItemCount == 0) {
+                loadAndPlayTrack(activeTrack, resumePositionMs = _state.value.positionMs)
+            } else {
+                fadeJob?.cancel()
+                ctrl.volume = 1.0f
+                ctrl.play()
+            }
+        }
+    }
+
     fun togglePlayPause() {
-        val ctrl = mediaController ?: return
+        ensureServiceStarted()
+        val ctrl = mediaController?.takeIf { it.isConnected } ?: run {
+            _state.value.currentTrack?.let { pendingTrack = it }
+            connectToService()
+            return
+        }
         if (isCrossfadingActive) {
             cancelActiveCrossfade()
             ctrl.pause()

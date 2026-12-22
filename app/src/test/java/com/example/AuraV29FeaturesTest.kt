@@ -612,4 +612,23 @@ class AuraV29FeaturesTest {
         composeRule.waitForIdle()
         assertTrue(batterySettingsOpened)
     }
+
+    @Test
+    fun firstLaunchAuthPromptPersistsAcrossRestartsAndNotificationIconExists() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val freshPrefs = com.example.data.AppPreferences(context)
+        freshPrefs.hasSeenAuthPrompt = false
+        assertFalse(freshPrefs.hasSeenAuthPrompt)
+
+        // Simulate user continuing as guest or signing in on first open
+        freshPrefs.hasSeenAuthPrompt = true
+
+        // Cold restart reads persisted preference so AuthScreen is never shown again
+        val reopenedPrefs = com.example.data.AppPreferences(context)
+        assertTrue(reopenedPrefs.hasSeenAuthPrompt)
+
+        // Verify crisp monochrome vector drawable exists for Media3 foreground notification
+        val notifIcon = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_music_notification)
+        assertNotNull(notifIcon)
+    }
 }

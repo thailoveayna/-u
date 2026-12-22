@@ -13,6 +13,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -156,9 +157,13 @@ class MainActivity : ComponentActivity() {
 fun AuraMusicRoot() {
     val context = LocalContext.current
     val appContext = context.applicationContext
+    val prefs = remember(appContext) { AppPreferences(appContext) }
     val auth = remember { runCatching { Firebase.auth }.getOrNull() }
     var currentUser by remember { mutableStateOf<FirebaseUser?>(auth?.currentUser) }
-    var guestModeActive by rememberSaveable { mutableStateOf(false) }
+    // Only prompt login on the very first launch; once dismissed or signed in, never block startup again.
+    var hasSeenAuthPrompt by rememberSaveable {
+        mutableStateOf(prefs.hasSeenAuthPrompt || auth?.currentUser != null)
+    }
     var sessionNonce by rememberSaveable { mutableIntStateOf(0) }
 
     // Observe Firebase Auth state reactively across sign-in, auto sign-in, and sign-out
@@ -173,7 +178,8 @@ fun AuraMusicRoot() {
                 }
                 currentUser = nextUser
                 if (nextUser != null) {
-                    guestModeActive = false
+                    prefs.hasSeenAuthPrompt = true
+                    hasSeenAuthPrompt = true
                 }
             }
             auth.addAuthStateListener(listener)
@@ -183,9 +189,8 @@ fun AuraMusicRoot() {
         }
     }
 
-    val prefs = remember(appContext) { AppPreferences(appContext) }
     val savedLanguage by prefs.selectedLanguage.collectAsStateWithLifecycle()
-    LaunchedEffect(currentUser?.uid, guestModeActive) {
+    LaunchedEffect(currentUser?.uid, hasSeenAuthPrompt) {
         prefs.refreshSelectedLanguage()
     }
     val baseConfig = LocalConfiguration.current
@@ -196,7 +201,7 @@ fun AuraMusicRoot() {
         context.createConfigurationContext(authLocalizedConfig)
     }
 
-    if (currentUser == null && !guestModeActive) {
+    if (currentUser == null && !hasSeenAuthPrompt) {
         CompositionLocalProvider(
             LocalContext provides authLocalizedContext,
             LocalConfiguration provides authLocalizedConfig,
@@ -206,13 +211,15 @@ fun AuraMusicRoot() {
                 AuthScreen(
                     hostContext = context,
                     onAuthSuccess = {
+                        prefs.hasSeenAuthPrompt = true
+                        hasSeenAuthPrompt = true
                         sessionNonce += 1
                         currentUser = auth?.currentUser
-                        guestModeActive = false
                     },
                     onContinueAsGuest = {
+                        prefs.hasSeenAuthPrompt = true
+                        hasSeenAuthPrompt = true
                         sessionNonce += 1
-                        guestModeActive = true
                     }
                 )
             }
@@ -236,13 +243,16 @@ fun AuraMusicRoot() {
                 account = account,
                 useCloudSync = signedInUser != null,
                 onSignedInFromShell = {
+                    prefs.hasSeenAuthPrompt = true
+                    hasSeenAuthPrompt = true
                     sessionNonce += 1
                     currentUser = auth?.currentUser
-                    guestModeActive = false
                 },
                 onSignedOutToAuth = {
+                    // Stay in Guest mode inside the app — never trap the user behind the first-launch login screen again
+                    prefs.hasSeenAuthPrompt = true
+                    hasSeenAuthPrompt = true
                     sessionNonce += 1
-                    guestModeActive = false
                     currentUser = null
                 }
             )
@@ -259,6 +269,7 @@ private fun AuraMusicAppShell(
     onSignedOutToAuth: () -> Unit
 ) {
     val context = LocalContext.current
+    val hostActivity = remember(context) { context as? android.app.Activity }
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -337,10 +348,15 @@ private fun AuraMusicAppShell(
     val selectedTab = MainNavTab.entries[pagerState.currentPage]
     val navigateToTab: (MainNavTab) -> Unit = { tab ->
         scope.launch {
-            pagerState.animateScrollToPage(
-                page = tab.ordinal,
-                animationSpec = AuraMotion.AppleTabSpring
-            )
+            if (abs(tab.ordinal - pagerState.currentPage) > 1) {
+                // Jump cleanly without sweeping across intermediate tabs (e.g., Search -> Home skips Discover!)
+                pagerState.scrollToPage(tab.ordinal)
+            } else {
+                pagerState.animateScrollToPage(
+                    page = tab.ordinal,
+                    animationSpec = AuraMotion.AppleTabSpring
+                )
+            }
         }
     }
     // Single continuous 0f..1f Apple Music sheet progress (0 = collapsed Mini-Player, 1 = expanded Now Playing)
@@ -646,26 +662,51 @@ private fun AuraMusicAppShell(
                     }
                 }
 
-                // Keep Discovery chorus preview strictly active only while the Discover tab is front-and-center
-                val isDiscoverForeground = selectedTab == MainNavTab.DISCOVER &&
+                // SimpMusic-grade Back navigation:
+                // 1) From Search/Discover/Library, Back returns smoothly to Home instead of exiting.
+                // 2) On Home while music is active, Back minimizes to background (moveTaskToBack)
+                //    so MainActivity & playback never get torn down or stutter.
+                BackHandler(enabled = !isNowPlayingVisible && selectedTab != MainNavTab.HOME) {
+                    navigateToTab(MainNavTab.HOME)
+                }
+                BackHandler(
+                    enabled = !isNowPlayingVisible &&
+                        selectedTab == MainNavTab.HOME &&
+                        hasActiveTrack &&
+                        (playerState.isPlaying || playerState.isBuffering)
+                ) {
+                    hostActivity?.moveTaskToBack(true)
+                }
+
+                // Keep Discovery chorus preview strictly active ONLY when settled on the Discover tab
+                // (never transiently during Search -> Home / Home -> Library pager sweeps!).
+                val isDiscoverSettled = pagerState.settledPage == MainNavTab.DISCOVER.ordinal &&
+                    !pagerState.isScrollInProgress &&
                     !isNowPlayingVisible &&
                     !showLanguageOnboarding &&
                     !modeIntroState.isVisible
-                LaunchedEffect(isDiscoverForeground) {
-                    viewModel.setDiscoveryTabActive(isDiscoverForeground)
+                LaunchedEffect(isDiscoverSettled) {
+                    if (isDiscoverSettled) {
+                        kotlinx.coroutines.delay(220L)
+                        viewModel.setDiscoveryTabActive(active = true, allowResumeMain = true)
+                    } else {
+                        viewModel.setDiscoveryTabActive(active = false, allowResumeMain = true)
+                    }
                 }
                 val lifecycleOwner = LocalLifecycleOwner.current
-                DisposableEffect(lifecycleOwner, isDiscoverForeground) {
+                DisposableEffect(lifecycleOwner, isDiscoverSettled) {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_STOP -> {
-                                viewModel.setDiscoveryTabActive(false)
+                                viewModel.setDiscoveryTabActive(active = false, allowResumeMain = false)
                                 viewModel.setUiInForeground(false)
                             }
                             Lifecycle.Event.ON_START -> {
                                 viewModel.setUiInForeground(true)
                                 refreshBatteryOptimizationStatus()
-                                if (isDiscoverForeground) viewModel.setDiscoveryTabActive(true)
+                                if (isDiscoverSettled) {
+                                    viewModel.setDiscoveryTabActive(active = true, allowResumeMain = true)
+                                }
                             }
                             else -> Unit
                         }

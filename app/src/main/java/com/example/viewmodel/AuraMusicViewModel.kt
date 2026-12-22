@@ -246,6 +246,7 @@ class AuraMusicViewModel(
     private var discoveryDeckJob: Job? = null
     private var discoverySeedCounter: Int = 1
     @Volatile private var isDiscoveryTabVisible: Boolean = false
+    @Volatile private var resumeMainAfterDiscover: Boolean = false
     val audioSpectrum: StateFlow<AudioSpectrumFrame> = AudioSpectrumBus.spectrum
     val equalizerSettings: StateFlow<EqualizerSettings> = AuraEqualizerBus.settings
     val vocalRemoverSettings: StateFlow<VocalRemoverSettings> = KaraokeVocalRemoverBus.settings
@@ -1986,6 +1987,7 @@ class AuraMusicViewModel(
             return
         }
         playerController.audioQuality = NetworkQualityHelper.effectiveStreamingQuality(appContext, netPrefs)
+        resumeMainAfterDiscover = false
         discoveryPreviewPlayer.stopPreview()
         val bl = v29Preferences.blocklist.value
         val filteredQueue = queueContext?.filterNot { it.id != track.id && bl.isTrackBlocked(it) }
@@ -2178,11 +2180,15 @@ class AuraMusicViewModel(
 
     // --- Tinder-Style Music Discovery Card Deck ---
 
-    fun setDiscoveryTabActive(active: Boolean) {
+    fun setDiscoveryTabActive(active: Boolean, allowResumeMain: Boolean = true) {
         if (isDiscoveryTabVisible == active) return
         isDiscoveryTabVisible = active
         if (active) {
-            playerController.pauseIfPlaying()
+            val shouldPauseMain = !discoveryPreviewPlayer.state.value.isMuted && playerState.value.isPlaying
+            if (shouldPauseMain) {
+                resumeMainAfterDiscover = true
+                playerController.pauseIfPlaying()
+            }
             val currentCards = _discoveryState.value.cards
             if (currentCards.isEmpty()) {
                 loadDiscoveryDeck(forceRefresh = false)
@@ -2191,6 +2197,12 @@ class AuraMusicViewModel(
             }
         } else {
             discoveryPreviewPlayer.stopPreview()
+            if (allowResumeMain && resumeMainAfterDiscover) {
+                resumeMainAfterDiscover = false
+                playerController.resumeIfPaused()
+            } else if (!allowResumeMain) {
+                resumeMainAfterDiscover = false
+            }
         }
     }
 
@@ -2318,6 +2330,7 @@ class AuraMusicViewModel(
     }
 
     fun swipeDiscoveryUpPlayNow(track: Track) {
+        resumeMainAfterDiscover = false
         discoveryPreviewPlayer.stopPreview()
         val remaining = _discoveryState.value.cards.filterNot { it.id == track.id }
         pushUndoAndMarkSeen(track)
@@ -2780,9 +2793,9 @@ class AuraMusicViewModel(
         }
     }
 
-    fun prepareForSignOut() {
+    fun prepareForSignOut(stopPlayback: Boolean = false) {
         _cloudSyncActive.value = false
-        releaseSessionResourcesIfNeeded(stopBackgroundPlayback = true)
+        releaseSessionResourcesIfNeeded(stopBackgroundPlayback = stopPlayback)
     }
 
     private fun releaseSessionResourcesIfNeeded(stopBackgroundPlayback: Boolean) {

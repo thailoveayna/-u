@@ -60,6 +60,12 @@ class AppPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_LOCATION_PROMPTED, value).apply()
         }
 
+    var hasSeenAuthPrompt: Boolean
+        get() = prefs.getBoolean(KEY_AUTH_PROMPT_SEEN, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTH_PROMPT_SEEN, value).apply()
+        }
+
     fun setSelectedLanguage(language: AppLanguage, markOnboardingComplete: Boolean = true) {
         prefs.edit().apply {
             putString(KEY_APP_LANGUAGE, language.code)
@@ -408,5 +414,6 @@ class AppPreferences(context: Context) {
         private const val KEY_APP_LANGUAGE = "selected_app_language_v1"
         private const val KEY_LANGUAGE_SELECTED = "has_selected_app_language_v1"
         private const val KEY_LYRIC_OFFSETS = "karaoke_lyric_offsets_v1"
+        private const val KEY_AUTH_PROMPT_SEEN = "has_seen_auth_prompt_v1"
     }
 }

@@ -106,7 +106,7 @@ class DiscoveryChorusPreviewPlayer(
         return ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, true)
+            .setAudioAttributes(audioAttributes, false)
             .build()
             .also { player ->
                 player.addListener(object : Player.Listener {
