@@ -31,6 +31,7 @@
     <string name="create_playlist">New Playlist</string>
     <string name="add_to_playlist">Add to Playlist</string>
     <string name="add_to_queue">Add to Queue</string>
+    <string name="play_next">Play Next</string>
     <string name="empty_lyrics">No synced karaoke lyrics found for this song yet.</string>
     <string name="empty_queue">KTV Queue is empty. Select songs to line up your session!</string>
     <string name="empty_liked">Tap the heart on any karaoke song to save your go-to hits.</string>
@@ -299,6 +300,10 @@
     <string name="v29_fx_mono_audio">Mono Audio</string>
     <string name="v29_fx_crossfeed">Headphone Crossfeed</string>
     <string name="v29_fx_night_mode">Night Mode DRC</string>
+    <string name="sound_check_label">Sound Check (Auto Volume)</string>
+    <string name="streaming_cache_title">Streaming Cache</string>
+    <string name="streaming_cache_clear">Clear</string>
+    <string name="streaming_cache_cleared">Cleared %1$s of streaming cache</string>
     <string name="v29_fx_balance">Stereo Balance (L / R)</string>
     <string name="v29_fx_chorus">Chorus</string>
     <string name="v29_fx_flanger">Flanger</string>

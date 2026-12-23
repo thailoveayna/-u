@@ -12,26 +12,29 @@ import com.example.model.LyricsState
 import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.isKaraokeBeat
+import com.example.player.AuraMediaCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class LyricsService(
     private val appContext: Context? = null,
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    private val httpClient: OkHttpClient = AuraMediaCache.sharedOkHttpClient.newBuilder()
         .dns(SecureDnsBus)
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(8, TimeUnit.SECONDS)
         .build()
 ) {
     companion object {
@@ -193,7 +196,30 @@ class LyricsService(
         }
     }
 
-    private val lyricsCache = ConcurrentHashMap<String, LyricsState>()
+    private data class CachedLyricsEntry(val state: LyricsState, val cachedAtMs: Long)
+
+    private val lyricsCache: MutableMap<String, CachedLyricsEntry> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, CachedLyricsEntry>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedLyricsEntry>?): Boolean {
+                return size > 160
+            }
+        }
+    )
+
+    private fun putCachedLyrics(trackId: String, state: LyricsState) {
+        lyricsCache[trackId] = CachedLyricsEntry(state, System.currentTimeMillis())
+    }
+
+    private fun getCachedLyrics(trackId: String): LyricsState? {
+        val entry = lyricsCache[trackId] ?: return null
+        if (entry.state is LyricsState.Unavailable &&
+            System.currentTimeMillis() - entry.cachedAtMs > 5 * 60_000L
+        ) {
+            lyricsCache.remove(trackId)
+            return null
+        }
+        return entry.state
+    }
 
     fun invalidateCache(trackId: String? = null) {
         if (trackId == null) lyricsCache.clear() else lyricsCache.remove(trackId)
@@ -206,18 +232,16 @@ class LyricsService(
         pinnedOverride: LyricsState? = null
     ): LyricsState = withContext(Dispatchers.IO) {
         if (pinnedOverride != null && pinnedOverride !is LyricsState.Unavailable) {
-            lyricsCache[track.id] = pinnedOverride
+            putCachedLyrics(track.id, pinnedOverride)
             return@withContext pinnedOverride
         }
 
         if (!forceRefresh) {
-            lyricsCache[track.id]?.let { cached ->
-                if (cached !is LyricsState.Unavailable) return@withContext cached
-            }
+            getCachedLyrics(track.id)?.let { return@withContext it }
             // Instant 0ms offline lyrics hit for downloaded tracks (works with zero internet!)
             appContext?.let { ctx ->
                 OfflineDownloadManager.getOfflineLyricsState(ctx, track.id)?.let { offlineLyrics ->
-                    lyricsCache[track.id] = offlineLyrics
+                    putCachedLyrics(track.id, offlineLyrics)
                     return@withContext offlineLyrics
                 }
             }
@@ -230,7 +254,7 @@ class LyricsService(
             } else {
                 LyricsState.Unavailable
             }
-            lyricsCache[track.id] = result
+            putCachedLyrics(track.id, result)
             return@withContext result
         }
 
@@ -238,7 +262,7 @@ class LyricsService(
         var bestSyncedFallback: LyricsState.Synced? = null
         var bestPlainFallback: LyricsState.Plain? = null
 
-        for (provider in orderedProviders) {
+        for ((index, provider) in orderedProviders.withIndex()) {
             val candidates = fetchFromProvider(track, provider, preferences)
             if (candidates.isEmpty()) continue
 
@@ -247,17 +271,42 @@ class LyricsService(
             val plain = candidates.firstOrNull { it.state is LyricsState.Plain }?.state as? LyricsState.Plain
 
             if (wordSynced != null) {
-                lyricsCache[track.id] = wordSynced
+                putCachedLyrics(track.id, wordSynced)
                 return@withContext wordSynced
             }
             if (lineSynced != null) {
                 if (!preferences.preferWordByWord) {
-                    lyricsCache[track.id] = lineSynced
+                    putCachedLyrics(track.id, lineSynced)
                     return@withContext lineSynced
                 }
                 if (bestSyncedFallback == null) {
                     bestSyncedFallback = lineSynced
                 }
+                // Race remaining word-timing providers concurrently with a tight budget
+                // instead of paying sequential round-trips across every provider.
+                val remainingWordProviders = orderedProviders
+                    .drop(index + 1)
+                    .filter { it != LyricsProvider.YOUTUBE_TRANSCRIPT }
+                if (remainingWordProviders.isNotEmpty()) {
+                    val upgraded = withTimeoutOrNull(1_200L) {
+                        coroutineScope {
+                            remainingWordProviders.map { wp ->
+                                async {
+                                    runCatching {
+                                        fetchFromProvider(track, wp, preferences)
+                                            .firstOrNull { it.isWordSynced }?.state as? LyricsState.Synced
+                                    }.getOrNull()
+                                }
+                            }.awaitAll().firstOrNull { it != null }
+                        }
+                    }
+                    if (upgraded != null) {
+                        putCachedLyrics(track.id, upgraded)
+                        return@withContext upgraded
+                    }
+                }
+                putCachedLyrics(track.id, bestSyncedFallback)
+                return@withContext bestSyncedFallback
             }
             if (bestPlainFallback == null && plain != null) {
                 bestPlainFallback = plain
@@ -265,7 +314,7 @@ class LyricsService(
         }
 
         val finalState = bestSyncedFallback ?: bestPlainFallback ?: LyricsState.Unavailable
-        lyricsCache[track.id] = finalState
+        putCachedLyrics(track.id, finalState)
         finalState
     }
 
@@ -376,6 +425,9 @@ class LyricsService(
                 val obj = JSONObject(body)
                 val state = parseLrclibObject(obj) ?: continue
                 results.add(stateToCandidate("lrclib_exact_${obj.optInt("id", results.size)}", LyricsProvider.LRCLIB, obj.optString("trackName", titleCandidate), obj.optString("artistName", artistCandidate), state))
+                if (state is LyricsState.Synced) {
+                    return results
+                }
                 break
             } catch (e: Exception) {
                 Log.w(TAG, "LRCLIB /api/get failed: ${e.message}")

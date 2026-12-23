@@ -51,7 +51,8 @@ data class EqualizerSettings(
     val nightMode: Boolean = false,     // Dynamic Range Compression for late-night listening
     val chorusDepth: Float = 0f,        // 0f..1f
     val flangerDepth: Float = 0f,       // 0f..1f
-    val distortionDrive: Float = 0f     // 0f..1f
+    val distortionDrive: Float = 0f,    // 0f..1f
+    val soundCheck: Boolean = false     // Automatic loudness normalization (-14 dBFS RMS target)
 ) {
     companion object {
         val BAND_FREQUENCIES_HZ = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
@@ -399,6 +400,8 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
     private var flangerPhase = 0.0
     private val crossfeedLowPass = BiquadFilter()
     private var nightModeEnvelope = 0.05
+    private var soundCheckRmsSq = 0.04
+    private var soundCheckGain = 1.0
 
     private var appliedSettings: EqualizerSettings? = null
     private var sampleRateHz = 44100.0
@@ -499,7 +502,7 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
 
         val channels = channelCount.coerceAtLeast(1)
         val stereoWidth = if (eqSettings.enabled) 1.0 + (eqSettings.virtualizer.toDouble() * 0.75) else 1.0
-        val hasAdvancedFx = eqSettings.enabled && (
+        val hasAdvancedFx = eqSettings.soundCheck || (eqSettings.enabled && (
             eqSettings.monoAudio ||
                 kotlin.math.abs(eqSettings.stereoBalance) > 0.01f ||
                 eqSettings.headphoneCrossfeed ||
@@ -507,7 +510,7 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
                 eqSettings.chorusDepth > 0.01f ||
                 eqSettings.flangerDepth > 0.01f ||
                 eqSettings.distortionDrive > 0.01f
-            )
+            ))
         val useStereoPipeline = channels == 2 && (
             vocalRemoverActive ||
                 (eqSettings.enabled && eqSettings.virtualizer > 0.01f) ||
@@ -529,6 +532,7 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             val distortionDrive = if (eqEnabled) eqSettings.distortionDrive.toDouble() else 0.0
             val crossfeedOn = eqEnabled && eqSettings.headphoneCrossfeed
             val nightModeOn = eqEnabled && eqSettings.nightMode
+            val soundCheckOn = eqSettings.soundCheck
             val monoOn = eqEnabled && eqSettings.monoAudio
             val balance = if (eqEnabled) eqSettings.stereoBalance.toDouble() else 0.0
             val leftBalGain = if (balance > 0.0) (1.0 - balance).coerceIn(0.0, 1.0) else 1.0
@@ -737,6 +741,23 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
                         right *= gain
                     }
 
+                    // 2e.2) Sound Check (automatic RMS loudness normalization, target ~-14 dBFS)
+                    if (soundCheckOn) {
+                        val energy = 0.5 * (left * left + right * right)
+                        val rmsCoeff = if (energy > soundCheckRmsSq) 0.0012 else 0.00018
+                        soundCheckRmsSq += (energy - soundCheckRmsSq) * rmsCoeff
+                        val rms = kotlin.math.sqrt(soundCheckRmsSq.coerceAtLeast(1e-5))
+                        // Only adapt gain on audible content (avoid boosting silence/noise floor)
+                        val targetGain = if (rms > 0.015) {
+                            (0.20 / rms).coerceIn(0.45, 1.85)
+                        } else {
+                            1.0
+                        }
+                        soundCheckGain += (targetGain - soundCheckGain) * 0.0008
+                        left *= soundCheckGain
+                        right *= soundCheckGain
+                    }
+
                     // 2f) Mono Audio downmix
                     if (monoOn) {
                         val mono = 0.5 * (left + right)
@@ -813,6 +834,8 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
         chorusPhase = 0.0
         flangerPhase = 0.0
         nightModeEnvelope = 0.05
+        soundCheckRmsSq = 0.04
+        soundCheckGain = 1.0
         envEnergyL = 1e-6
         envEnergyR = 1e-6
         cachedInvSqrtRatio = 1.0

@@ -31,6 +31,8 @@ class AuraPlaybackService : MediaSessionService() {
 
     companion object {
         const val MEDIA_NOTIFICATION_CHANNEL_ID = "aura_media_playback_channel"
+        /** RequestMetadata extra carrying the SimpleCache key across the controller→session IPC hop. */
+        const val EXTRA_CACHE_KEY = "aura_cache_key"
     }
 
     private var mediaSession: MediaSession? = null
@@ -45,8 +47,10 @@ class AuraPlaybackService : MediaSessionService() {
             val resolvedItems = mediaItems.map { item ->
                 val requestUri = item.requestMetadata.mediaUri
                 if (item.localConfiguration == null && requestUri != null) {
+                    val cacheKey = item.requestMetadata.extras?.getString(EXTRA_CACHE_KEY)
                     item.buildUpon()
                         .setUri(requestUri)
+                        .apply { if (!cacheKey.isNullOrBlank()) setCustomCacheKey(cacheKey) }
                         .build()
                 } else {
                     item
@@ -204,26 +208,33 @@ private class AuraQueueForwardingPlayer(
 ) : ForwardingPlayer(player) {
 
     override fun getAvailableCommands(): Player.Commands {
-        val hasQueue = (AuraPlaybackHost.activeControllerOrNull()?.state?.value?.queue?.size ?: 0) > 1
+        val queueSize = AuraPlaybackHost.activeControllerOrNull()?.state?.value?.queue?.size ?: 0
         val base = super.getAvailableCommands()
-        return if (hasQueue) {
-            base.buildUpon()
-                .add(Player.COMMAND_SEEK_TO_NEXT)
-                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                .build()
-        } else {
-            base
-        }
+        if (queueSize < 1) return base
+        return base.buildUpon()
+            .apply {
+                if (queueSize > 1) {
+                    add(Player.COMMAND_SEEK_TO_NEXT)
+                    add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                }
+            }
+            // Previous restarts / steps back, so it is meaningful even for a single-track queue.
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            .build()
     }
 
     override fun isCommandAvailable(command: Int): Boolean {
-        val hasQueue = (AuraPlaybackHost.activeControllerOrNull()?.state?.value?.queue?.size ?: 0) > 1
-        if (hasQueue && (
+        val queueSize = AuraPlaybackHost.activeControllerOrNull()?.state?.value?.queue?.size ?: 0
+        if (queueSize > 1 && (
                 command == Player.COMMAND_SEEK_TO_NEXT ||
-                    command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
-                    command == Player.COMMAND_SEEK_TO_PREVIOUS ||
+                    command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+                )
+        ) {
+            return true
+        }
+        if (queueSize >= 1 && (
+                command == Player.COMMAND_SEEK_TO_PREVIOUS ||
                     command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
                 )
         ) {

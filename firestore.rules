@@ -21,6 +21,12 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidHttpUrlOrEmpty(url, maxLen) {
+      return url is string &&
+             url.size() <= maxLen &&
+             (url == '' || url.matches('^https?://.+'));
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -36,14 +42,14 @@ service cloud.firestore {
              data.userId.size() <= 128 &&
              data.displayName is string &&
              data.displayName.size() <= 100 &&
-             data.customInstanceUrl is string &&
-             data.customInstanceUrl.size() <= 300 &&
+             isValidHttpUrlOrEmpty(data.customInstanceUrl, 300) &&
              data.preferredQuality is string &&
              data.preferredQuality in ['HIGH', 'MEDIUM', 'DATA_SAVER'] &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             data.updatedAt <= request.time &&
+             data.updatedAt >= data.createdAt;
     }
 
     function isValidLikedSong(data) {
@@ -63,12 +69,12 @@ service cloud.firestore {
              data.durationSec <= 86400 &&
              data.sourceType is string &&
              data.sourceType in ['PIPED', 'SOUNDCLOUD', 'DEMO', 'LOCAL'] &&
-             data.streamUrl is string &&
-             data.streamUrl.size() <= 2000 &&
+             isValidHttpUrlOrEmpty(data.streamUrl, 2000) &&
              data.likedAt is timestamp &&
              data.likedAt <= request.time &&
              data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             data.updatedAt <= request.time &&
+             data.updatedAt >= data.likedAt;
     }
 
     function isValidPlaylist(data) {
@@ -81,11 +87,12 @@ service cloud.firestore {
              data.coverUrl.size() <= 1000 &&
              data.tracks is list &&
              data.tracks.size() <= 100 &&
-             (data.tracks.size() == 0 || data.tracks[0] is map) &&
+             (data.tracks.size() == 0 || (data.tracks[0] is map && data.tracks[data.tracks.size() - 1] is map)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             data.updatedAt <= request.time &&
+             data.updatedAt >= data.createdAt;
     }
 
     function isValidSearchHistoryEntry(data) {
@@ -116,7 +123,7 @@ service cloud.firestore {
 
       match /likedSongs/{songId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(songId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(songId);
 
         allow create: if isOwner(userId) &&
@@ -137,7 +144,7 @@ service cloud.firestore {
 
       match /playlists/{playlistId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(playlistId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(playlistId);
 
         allow create: if isOwner(userId) &&
@@ -157,7 +164,7 @@ service cloud.firestore {
 
       match /searchHistory/{entryId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
 
         allow create: if isOwner(userId) &&

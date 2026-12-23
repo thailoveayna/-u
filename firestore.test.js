@@ -382,3 +382,108 @@ test("SearchHistory: owner create, bump timestamp, list, delete, and cross-user 
 
   await assertSucceeds(entryRef.delete());
 });
+
+// --- EDGE-CASE SECURITY TESTS ---
+
+test("LikedSongs: update preserves immutable likedAt and rejects non-HTTP streamUrl", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const likedAt = new Date(Date.now() - 5000);
+  const ref = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("likedSongs")
+    .doc("track_update_test");
+
+  await assertSucceeds(
+    ref.set({
+      trackId: "track_update_test",
+      title: "Original",
+      artist: "Aura",
+      thumbnailUrl: "demo_cover_1",
+      durationSec: 180,
+      sourceType: "SOUNDCLOUD",
+      streamUrl: "https://soundcloud.com/aura/original",
+      likedAt,
+      updatedAt: likedAt,
+    })
+  );
+
+  // Valid update keeping trackId and likedAt
+  await assertSucceeds(
+    ref.update({
+      title: "Remastered",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject mutating likedAt
+  await assertFails(
+    ref.update({
+      likedAt: new Date(Date.now() - 2000),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject non-HTTP(S) streamUrl
+  await assertFails(
+    ref.update({
+      streamUrl: "javascript:alert(1)",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Playlists: reject > 100 tracks and non-map trailing track entry", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+  const sampleTrack = { id: "t1", title: "Track", artist: "Artist", thumbnailUrl: "", durationSec: 120 };
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("playlists")
+      .doc("pl_too_big")
+      .set({
+        name: "Huge Playlist",
+        description: "",
+        coverUrl: "",
+        tracks: Array.from({ length: 101 }, () => sampleTrack),
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("playlists")
+      .doc("pl_bad_tail")
+      .set({
+        name: "Bad Tail",
+        description: "",
+        coverUrl: "",
+        tracks: [sampleTrack, "not_a_map"],
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+});
+
+test("UserSettings: reject invalid customInstanceUrl scheme", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      customInstanceUrl: "file:///etc/passwd",
+      preferredQuality: "HIGH",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+

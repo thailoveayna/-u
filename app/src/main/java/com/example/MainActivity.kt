@@ -217,8 +217,13 @@ fun AuraMusicRoot() {
                     onAuthSuccess = {
                         prefs.hasSeenAuthPrompt = true
                         hasSeenAuthPrompt = true
-                        sessionNonce += 1
-                        currentUser = auth?.currentUser
+                        val nextUser = auth?.currentUser
+                        if (nextUser?.uid != currentUser?.uid) {
+                            sessionNonce += 1
+                            currentUser = nextUser
+                        } else if (auth == null) {
+                            sessionNonce += 1
+                        }
                     },
                     onContinueAsGuest = {
                         prefs.hasSeenAuthPrompt = true
@@ -249,15 +254,20 @@ fun AuraMusicRoot() {
                 onSignedInFromShell = {
                     prefs.hasSeenAuthPrompt = true
                     hasSeenAuthPrompt = true
-                    sessionNonce += 1
-                    currentUser = auth?.currentUser
+                    val nextUser = auth?.currentUser
+                    if (nextUser?.uid != currentUser?.uid) {
+                        sessionNonce += 1
+                        currentUser = nextUser
+                    }
                 },
                 onSignedOutToAuth = {
                     // Stay in Guest mode inside the app — never trap the user behind the first-launch login screen again
                     prefs.hasSeenAuthPrompt = true
                     hasSeenAuthPrompt = true
-                    sessionNonce += 1
-                    currentUser = null
+                    if (currentUser != null) {
+                        sessionNonce += 1
+                        currentUser = null
+                    }
                 }
             )
         }
@@ -1239,6 +1249,7 @@ private fun AuraMusicAppShell(
                     onChangeStereoBalance = viewModel::setEqualizerStereoBalance,
                     onToggleCrossfeed = viewModel::setEqualizerCrossfeed,
                     onToggleNightMode = viewModel::setEqualizerNightMode,
+                    onToggleSoundCheck = viewModel::setEqualizerSoundCheck,
                     onChangeChorusDepth = viewModel::setEqualizerChorusDepth,
                     onChangeFlangerDepth = viewModel::setEqualizerFlangerDepth,
                     onChangeDistortionDrive = viewModel::setEqualizerDistortionDrive

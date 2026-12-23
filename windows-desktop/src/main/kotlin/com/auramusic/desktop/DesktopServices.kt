@@ -49,8 +49,9 @@ data class DesktopPersistedState(
 
 class DesktopServices {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -67,6 +68,28 @@ class DesktopServices {
         "https://yt.artemislena.eu"
     )
 
+    @Volatile
+    private var preferredPipedBase: String? = null
+
+    private data class CacheEntry<T>(val value: T, val cachedAtMs: Long)
+
+    private fun <T> newLru(maxSize: Int): MutableMap<String, CacheEntry<T>> =
+        java.util.Collections.synchronizedMap(
+            object : java.util.LinkedHashMap<String, CacheEntry<T>>(32, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry<T>>?): Boolean =
+                    size > maxSize
+            }
+        )
+
+    private val streamCache = newLru<String>(120)
+    private val lyricsCache = newLru<List<DesktopLyricLine>>(160)
+    private val searchCache = newLru<List<DesktopTrack>>(60)
+
+    private fun orderedPipedInstances(): List<String> {
+        val pref = preferredPipedBase ?: return pipedInstances
+        return listOf(pref) + pipedInstances.filter { it != pref }
+    }
+
     private val stateFile: File by lazy {
         val dir = File(System.getProperty("user.home"), ".auramusic")
         if (!dir.exists()) dir.mkdirs()
@@ -74,8 +97,12 @@ class DesktopServices {
     }
 
     suspend fun searchTracks(query: String, limit: Int = 20): List<DesktopTrack> = withContext(Dispatchers.IO) {
+        val cacheKey = "${query.trim().lowercase()}|$limit"
+        searchCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.cachedAtMs < 5 * 60_000L }?.let {
+            return@withContext it.value
+        }
         val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8)
-        for (base in pipedInstances) {
+        for (base in orderedPipedInstances()) {
             try {
                 val req = Request.Builder()
                     .url("$base/search?q=$encoded&filter=music_songs")
@@ -86,7 +113,11 @@ class DesktopServices {
                         val body = resp.body?.string().orEmpty()
                         val items = JSONObject(body).optJSONArray("items") ?: JSONArray()
                         val results = parsePipedItems(items, limit)
-                        if (results.isNotEmpty()) return@withContext results
+                        if (results.isNotEmpty()) {
+                            preferredPipedBase = base
+                            searchCache[cacheKey] = CacheEntry(results, System.currentTimeMillis())
+                            return@withContext results
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -105,7 +136,10 @@ class DesktopServices {
                         val body = resp.body?.string().orEmpty()
                         val arr = JSONArray(body)
                         val results = parseInvidiousItems(arr, limit)
-                        if (results.isNotEmpty()) return@withContext results
+                        if (results.isNotEmpty()) {
+                            searchCache[cacheKey] = CacheEntry(results, System.currentTimeMillis())
+                            return@withContext results
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -120,7 +154,11 @@ class DesktopServices {
         if (track.streamUrl.startsWith("http")) return@withContext track.streamUrl
 
         val videoId = track.id.removePrefix("yt_").removePrefix("piped_")
-        for (base in pipedInstances) {
+        streamCache[videoId]?.takeIf { System.currentTimeMillis() - it.cachedAtMs < 15 * 60_000L }?.let {
+            return@withContext it.value
+        }
+
+        for (base in orderedPipedInstances()) {
             try {
                 val req = Request.Builder()
                     .url("$base/streams/$videoId")
@@ -132,22 +170,24 @@ class DesktopServices {
                         val audioStreams = json.optJSONArray("audioStreams") ?: JSONArray()
                         var bestM4aUrl: String? = null
                         var bestM4aBitrate = -1
-                        var fallbackUrl: String? = null
                         for (i in 0 until audioStreams.length()) {
                             val item = audioStreams.optJSONObject(i) ?: continue
                             val url = item.optString("url")
                             if (url.isBlank()) continue
                             val mime = item.optString("mimeType").lowercase()
+                            // JavaFX MediaPlayer does not support WebM/Opus on Windows; skip them explicitly
+                            if (mime.contains("webm") || mime.contains("opus")) continue
                             val bitrate = item.optInt("bitrate", 0)
-                            if (fallbackUrl == null) fallbackUrl = url
-                            // JavaFX MediaPlayer natively supports MP4/M4A (AAC) and MP3 streams cleanly on Windows
-                            if ((mime.contains("mp4") || mime.contains("m4a") || mime.contains("mpeg")) && bitrate > bestM4aBitrate) {
+                            if ((mime.contains("mp4") || mime.contains("m4a") || mime.contains("mpeg") || mime.contains("aac")) && bitrate > bestM4aBitrate) {
                                 bestM4aBitrate = bitrate
                                 bestM4aUrl = url
                             }
                         }
-                        if (!bestM4aUrl.isNullOrBlank()) return@withContext bestM4aUrl
-                        if (!fallbackUrl.isNullOrBlank()) return@withContext fallbackUrl
+                        if (!bestM4aUrl.isNullOrBlank()) {
+                            preferredPipedBase = base
+                            streamCache[videoId] = CacheEntry(bestM4aUrl, System.currentTimeMillis())
+                            return@withContext bestM4aUrl
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -172,13 +212,17 @@ class DesktopServices {
                             val type = item.optString("type").lowercase()
                             val url = item.optString("url")
                             if (url.isBlank() || !type.startsWith("audio/")) continue
+                            if (type.contains("webm") || type.contains("opus")) continue
                             val bitrate = item.optString("bitrate").toIntOrNull() ?: 0
-                            if (type.contains("mp4") && bitrate > bestBitrate) {
+                            if ((type.contains("mp4") || type.contains("mpeg") || type.contains("aac")) && bitrate > bestBitrate) {
                                 bestBitrate = bitrate
                                 bestUrl = url
                             }
                         }
-                        if (!bestUrl.isNullOrBlank()) return@withContext bestUrl
+                        if (!bestUrl.isNullOrBlank()) {
+                            streamCache[videoId] = CacheEntry(bestUrl, System.currentTimeMillis())
+                            return@withContext bestUrl
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -189,9 +233,41 @@ class DesktopServices {
     }
 
     suspend fun fetchSyncedLyrics(track: DesktopTrack): List<DesktopLyricLine> = withContext(Dispatchers.IO) {
+        lyricsCache[track.id]?.let { entry ->
+            val ttl = if (entry.value.isEmpty()) 5 * 60_000L else 60 * 60_000L
+            if (System.currentTimeMillis() - entry.cachedAtMs < ttl) return@withContext entry.value
+        }
         val cleanTitle = track.title
             .replace(Regex("\\(.*?\\)|\\[.*?]"), "")
             .trim()
+
+        // Fast path: exact LRCLIB /api/get lookup before broader /api/search
+        if (cleanTitle.isNotBlank() && track.artist.isNotBlank()) {
+            try {
+                val encTitle = URLEncoder.encode(cleanTitle, StandardCharsets.UTF_8)
+                val encArtist = URLEncoder.encode(track.artist.trim(), StandardCharsets.UTF_8)
+                val durParam = if (track.durationMs > 0L) "&duration=${track.durationMs / 1000L}" else ""
+                val req = Request.Builder()
+                    .url("https://lrclib.net/api/get?artist_name=$encArtist&track_name=$encTitle$durParam")
+                    .header("User-Agent", "AuraMusicDesktop/1.0")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val obj = JSONObject(resp.body?.string().orEmpty())
+                        val synced = obj.optString("syncedLyrics")
+                        if (synced.isNotBlank()) {
+                            val parsed = parseLrcWithProsodyWords(synced, track.durationMs)
+                            if (parsed.isNotEmpty()) {
+                                lyricsCache[track.id] = CacheEntry(parsed, System.currentTimeMillis())
+                                return@withContext parsed
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
         val encodedQuery = URLEncoder.encode("$cleanTitle ${track.artist}".trim(), StandardCharsets.UTF_8)
         try {
             val req = Request.Builder()
@@ -205,7 +281,9 @@ class DesktopServices {
                     val obj = arr.optJSONObject(i) ?: continue
                     val synced = obj.optString("syncedLyrics")
                     if (synced.isNotBlank()) {
-                        return@withContext parseLrcWithProsodyWords(synced, track.durationMs)
+                        val parsed = parseLrcWithProsodyWords(synced, track.durationMs)
+                        lyricsCache[track.id] = CacheEntry(parsed, System.currentTimeMillis())
+                        return@withContext parsed
                     }
                 }
                 for (i in 0 until arr.length()) {
@@ -214,7 +292,7 @@ class DesktopServices {
                     if (plain.isNotBlank()) {
                         val rawLines = plain.lines().map { it.trim() }.filter { it.isNotEmpty() }
                         val step = if (rawLines.isEmpty()) 4000L else max(2500L, (track.durationMs.takeIf { it > 0 } ?: 180_000L) / rawLines.size)
-                        return@withContext rawLines.mapIndexed { idx, line ->
+                        val parsed = rawLines.mapIndexed { idx, line ->
                             val start = idx * step
                             val end = start + step
                             DesktopLyricLine(
@@ -224,12 +302,15 @@ class DesktopServices {
                                 words = estimateWordTimings(line, start, end)
                             )
                         }
+                        lyricsCache[track.id] = CacheEntry(parsed, System.currentTimeMillis())
+                        return@withContext parsed
                     }
                 }
             }
         } catch (_: Exception) {
             // Ignore lyrics network failures gracefully
         }
+        lyricsCache[track.id] = CacheEntry(emptyList(), System.currentTimeMillis())
         emptyList()
     }
 
@@ -272,7 +353,12 @@ class DesktopServices {
                 put("recentTracks", tracksToJsonArray(state.recentTracks))
                 put("localTracks", tracksToJsonArray(state.localTracks))
             }
-            stateFile.writeText(json.toString(2), StandardCharsets.UTF_8)
+            val tmp = File(stateFile.parentFile, "${stateFile.name}.tmp")
+            tmp.writeText(json.toString(2), StandardCharsets.UTF_8)
+            if (!tmp.renameTo(stateFile)) {
+                stateFile.writeText(json.toString(2), StandardCharsets.UTF_8)
+                tmp.delete()
+            }
         } catch (_: Exception) {
             // Ignore disk write failure
         }
@@ -280,24 +366,88 @@ class DesktopServices {
 
     /** Exports an Android-compatible AuraMusic JSON backup file. */
     fun exportAndroidCompatibleBackup(file: File, state: DesktopPersistedState) {
+        val now = System.currentTimeMillis()
+        val historyArr = JSONArray().apply {
+            state.recentTracks.forEach { t ->
+                put(
+                    JSONObject().apply {
+                        put(
+                            "track",
+                            JSONObject().apply {
+                                put("id", t.id)
+                                put("title", t.title)
+                                put("artist", t.artist)
+                                put("thumbnailUrl", t.thumbnailUrl)
+                                put("durationSec", (t.durationMs / 1000L).coerceAtLeast(0L))
+                                put("sourceType", if (t.isLocal) "LOCAL" else "PIPED")
+                                put("streamUrl", t.streamUrl)
+                            }
+                        )
+                        put("playCount", 1)
+                        put("lastPlayedAtMs", now)
+                    }
+                )
+            }
+        }
+        val likedArr = JSONArray().apply {
+            state.likedTracks.forEach { t ->
+                put(
+                    JSONObject().apply {
+                        put("id", t.id)
+                        put("title", t.title)
+                        put("artist", t.artist)
+                        put("thumbnailUrl", t.thumbnailUrl)
+                        put("durationSec", (t.durationMs / 1000L).coerceAtLeast(0L))
+                        put("sourceType", if (t.isLocal) "LOCAL" else "PIPED")
+                        put("streamUrl", t.streamUrl)
+                    }
+                )
+            }
+        }
         val root = JSONObject().apply {
-            put("format", "auramusic_backup_v1")
-            put("exportedAt", System.currentTimeMillis())
+            put("app", "AuraMusic")
+            put("schemaVersion", 1)
+            put("exportedAt", now)
             put("platform", "windows_desktop")
-            put("language", state.language.code)
-            put("region", state.region.code)
-            put("likedTracks", tracksToJsonArray(state.likedTracks))
-            put("recentTracks", tracksToJsonArray(state.recentTracks))
+            put("preferences", JSONObject().apply {
+                put("language", state.language.code)
+                put("region", state.region.code)
+            })
+            put("likedSongs", likedArr)
+            put("listeningHistory", historyArr)
             put("playlists", JSONArray())
         }
         file.writeText(root.toString(2), StandardCharsets.UTF_8)
     }
 
-    /** Imports tracks from either an Android AuraMusic JSON backup or a Desktop backup. */
+    /** Imports tracks from either an Android AuraMusic JSON backup or a legacy Desktop backup. */
     fun importAndroidCompatibleBackup(file: File, current: DesktopPersistedState): DesktopPersistedState {
         val json = JSONObject(file.readText(StandardCharsets.UTF_8))
-        val importedLiked = jsonArrayToTracks(json.optJSONArray("likedTracks"))
-        val importedRecent = jsonArrayToTracks(json.optJSONArray("recentTracks"))
+        val importedLiked = jsonArrayToTracks(json.optJSONArray("likedSongs"))
+            .ifEmpty { jsonArrayToTracks(json.optJSONArray("likedTracks")) }
+        val importedHistory = json.optJSONArray("listeningHistory")?.let { arr ->
+            val out = mutableListOf<DesktopTrack>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i)?.optJSONObject("track") ?: continue
+                val id = obj.optString("id").ifBlank { continue }
+                val title = obj.optString("title").ifBlank { continue }
+                val durMs = if (obj.has("durationMs")) obj.optLong("durationMs", 0L)
+                else obj.optLong("durationSec", 0L) * 1000L
+                out.add(
+                    DesktopTrack(
+                        id = id,
+                        title = title,
+                        artist = obj.optString("artist", "Unknown"),
+                        durationMs = durMs,
+                        thumbnailUrl = obj.optString("thumbnailUrl", ""),
+                        streamUrl = obj.optString("streamUrl", ""),
+                        isLocal = obj.optString("sourceType") == "LOCAL"
+                    )
+                )
+            }
+            out
+        }.orEmpty()
+        val importedRecent = importedHistory.ifEmpty { jsonArrayToTracks(json.optJSONArray("recentTracks")) }
         val mergedLiked = (importedLiked + current.likedTracks).distinctBy { it.id }
         val mergedRecent = (importedRecent + current.recentTracks).distinctBy { it.id }.take(50)
         return current.copy(
@@ -456,16 +606,21 @@ class DesktopServices {
             val obj = arr.optJSONObject(i) ?: continue
             val id = obj.optString("id").ifBlank { continue }
             val title = obj.optString("title").ifBlank { continue }
+            val durMs = if (obj.has("durationMs")) {
+                obj.optLong("durationMs", 0L)
+            } else {
+                obj.optLong("durationSec", 0L) * 1000L
+            }
             out.add(
                 DesktopTrack(
                     id = id,
                     title = title,
                     artist = obj.optString("artist", "Unknown"),
                     album = obj.optString("album", ""),
-                    durationMs = obj.optLong("durationMs", 0L),
+                    durationMs = durMs,
                     thumbnailUrl = obj.optString("thumbnailUrl", ""),
                     streamUrl = obj.optString("streamUrl", ""),
-                    isLocal = obj.optBoolean("isLocal", false)
+                    isLocal = obj.optBoolean("isLocal", obj.optString("sourceType") == "LOCAL")
                 )
             )
         }

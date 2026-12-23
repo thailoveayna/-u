@@ -971,7 +971,7 @@ private fun PlaylistDetailView(
                     Text("Play All", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
             }
-            itemsIndexed(tracks, key = { _, it -> "pl_track_${it.id}" }) { idx, track ->
+            itemsIndexed(tracks, key = { idx, it -> "pl_track_${idx}_${it.id}" }) { idx, track ->
                 GlassTrackRow(
                     track = track,
                     isPlayingNow = track.id == currentTrackId,

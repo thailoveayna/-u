@@ -191,7 +191,7 @@ data class AiDjUiState(
 class AuraMusicViewModel(
     private val appContext: Context,
     private val libraryRepo: LibraryRepository,
-    private val youtubeService: YouTubeMusicService = YouTubeMusicService(),
+    private val youtubeService: YouTubeMusicService = AuraPlaybackHost.sharedYouTubeService(),
     private val lyricsService: LyricsService = LyricsService(appContext),
     private val appUpdateService: AppUpdateService = AppUpdateService()
 ) : ViewModel() {
@@ -506,6 +506,10 @@ class AuraMusicViewModel(
         applyAndSaveEqualizer(AuraEqualizerBus.current.copy(enabled = true, nightMode = enabled))
     }
 
+    fun setEqualizerSoundCheck(enabled: Boolean) {
+        applyAndSaveEqualizer(AuraEqualizerBus.current.copy(soundCheck = enabled))
+    }
+
     fun setEqualizerChorusDepth(depth: Float) {
         applyAndSaveEqualizer(
             AuraEqualizerBus.current.copy(enabled = true, preset = EqualizerPreset.CUSTOM, chorusDepth = depth.coerceIn(0f, 1f))
@@ -635,7 +639,7 @@ class AuraMusicViewModel(
                     emit(UiState.Error(fsError.message ?: "Unable to sync user settings"))
                 }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), UiState.Loading)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val likedSongsState: StateFlow<UiState<List<Track>>> = _cloudSyncActive
@@ -647,7 +651,7 @@ class AuraMusicViewModel(
                     emit(UiState.Error(fsError.message ?: "Unable to sync liked songs"))
                 }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), UiState.Loading)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val playlistsState: StateFlow<UiState<List<UserPlaylist>>> = _cloudSyncActive
@@ -659,7 +663,7 @@ class AuraMusicViewModel(
                     emit(UiState.Error(fsError.message ?: "Unable to sync playlists"))
                 }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), UiState.Loading)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val searchHistoryState: StateFlow<UiState<List<SearchHistoryEntry>>> = _cloudSyncActive
@@ -671,7 +675,7 @@ class AuraMusicViewModel(
                     emit(UiState.Error(fsError.message ?: "Unable to sync search history"))
                 }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0L), UiState.Loading)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), UiState.Loading)
 
     // --- Home & Search Discovery State ---
 
@@ -726,18 +730,21 @@ class AuraMusicViewModel(
             loadLyricsForTrack(activeTrack)
         }
 
-        // Auto-switch per-output Equalizer profile whenever audio output device changes
+        // Auto-switch per-output Equalizer profile at boot and whenever audio output device changes
         viewModelScope.launch {
-            var lastDeviceKey = currentOutputProfileKey()
+            var lastDeviceKey: String? = null
             audioOutputMonitor.activeDevice.collect { dev ->
                 val nextKey = "${dev.type.name}_${dev.name.trim().lowercase()}"
                 if (nextKey != lastDeviceKey) {
+                    val isInitial = lastDeviceKey == null
                     lastDeviceKey = nextKey
                     if (v29Preferences.perOutputEqEnabled.value) {
                         val savedForDevice = v29Preferences.loadEqProfileForOutput(nextKey)
                         if (savedForDevice != null) {
                             AuraEqualizerBus.update(savedForDevice)
-                            showToast("EQ profile loaded for ${dev.name}")
+                            if (!isInitial) {
+                                showToast("EQ profile loaded for ${dev.name}")
+                            }
                         }
                     }
                 }
@@ -754,23 +761,29 @@ class AuraMusicViewModel(
             runCatching { com.example.data.NewPipeDownloaderImpl.ensureInitialized() }
         }
 
-        // Hydrate Home feed immediately from disk cache (0ms cold start) & pre-cache top audio heads
-        val cachedStartup = appPreferences.loadCachedHomeTracks(_activeRegion.value.code, MoodCategory.ALL.name)
-        if (cachedStartup.isNotEmpty()) {
-            applyHomeTracks(
-                mood = MoodCategory.ALL,
-                allTracks = cachedStartup,
-                activeInstance = "Cached",
-                usedFallback = false,
-                stillLoading = false
-            )
-            viewModelScope.launch(Dispatchers.IO) {
+        // Hydrate Home feed immediately from disk cache off the main thread & stagger top audio head prefetch
+        val startupRegionCode = _activeRegion.value.code
+        viewModelScope.launch(Dispatchers.IO) {
+            val cachedStartup = appPreferences.loadCachedHomeTracks(startupRegionCode, MoodCategory.ALL.name)
+            if (cachedStartup.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    if (_homeState.value.tracks.isEmpty()) {
+                        applyHomeTracks(
+                            mood = MoodCategory.ALL,
+                            allTracks = cachedStartup,
+                            activeInstance = "Cached",
+                            usedFallback = false,
+                            stillLoading = false
+                        )
+                    }
+                }
+                delay(2_200L)
                 youtubeService.prefetchAudioStreams(
-                    tracks = cachedStartup.take(10),
+                    tracks = cachedStartup.take(3),
                     quality = playerController.audioQuality,
                     appContext = appContext,
                     audioBytePreCacheCount = 0,
-                    headPreCacheCount = 4
+                    headPreCacheCount = 2
                 )
             }
         }

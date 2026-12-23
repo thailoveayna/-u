@@ -423,11 +423,32 @@ private fun AuraMusicDesktopApp() {
                 }
             }
 
+            // Surface playback errors instead of swallowing them silently
+            playback.errorMessage?.let { errMsg ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xD945121C))
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = errMsg,
+                        color = Color(0xFFFFB4C0),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            var playbackRate by remember { mutableStateOf(1.0f) }
+
             // Bottom Liquid Glass Media Player Bar
             BottomPlayerBar(
                 strings = strings,
                 track = currentTrack,
                 playback = playback,
+                playbackRate = playbackRate,
                 isLiked = currentTrack != null && persisted.likedTracks.any { it.id == currentTrack.id },
                 showLyricsPane = showLyricsPane,
                 services = services,
@@ -437,6 +458,12 @@ private fun AuraMusicDesktopApp() {
                 onNext = { if (currentIndex + 1 < queue.size) playAtIndex(currentIndex + 1) },
                 onSeek = { audioEngine.seekTo(it) },
                 onVolumeChange = { audioEngine.setVolume(it) },
+                onCycleSpeed = {
+                    val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+                    val next = speeds[(speeds.indexOfFirst { it == playbackRate }.takeIf { it >= 0 } ?: 1).let { (it + 1) % speeds.size }]
+                    playbackRate = next
+                    audioEngine.setPlaybackRate(next)
+                },
                 onToggleLike = { currentTrack?.let(::toggleLike) },
                 onToggleLyrics = { showLyricsPane = !showLyricsPane }
             )
@@ -1058,6 +1085,7 @@ private fun BottomPlayerBar(
     strings: UiStrings,
     track: DesktopTrack?,
     playback: DesktopPlaybackState,
+    playbackRate: Float,
     isLiked: Boolean,
     showLyricsPane: Boolean,
     services: DesktopServices,
@@ -1067,6 +1095,7 @@ private fun BottomPlayerBar(
     onNext: () -> Unit,
     onSeek: (Long) -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onCycleSpeed: () -> Unit,
     onToggleLike: () -> Unit,
     onToggleLyrics: () -> Unit
 ) {
@@ -1163,12 +1192,31 @@ private fun BottomPlayerBar(
             }
         }
 
-        // Right Volume & Lyrics Toggle
+        // Right Speed, Volume & Lyrics Toggle
         Row(
-            modifier = Modifier.width(210.dp),
+            modifier = Modifier.width(260.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (playbackRate != 1.0f) AuraCyan.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                    .border(
+                        1.dp,
+                        if (playbackRate != 1.0f) AuraCyan.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.14f),
+                        RoundedCornerShape(50)
+                    )
+                    .clickable(onClick = onCycleSpeed)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (playbackRate == 1.0f) "1x" else "${playbackRate}x",
+                    color = if (playbackRate != 1.0f) AuraCyan else TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
             IconButton(onClick = onToggleLyrics) {
                 Icon(Icons.Default.Lyrics, contentDescription = null, tint = if (showLyricsPane) AuraCyan else TextSecondary)
             }

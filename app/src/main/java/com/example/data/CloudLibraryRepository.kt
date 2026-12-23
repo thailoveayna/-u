@@ -195,18 +195,33 @@ class CloudLibraryRepository(private val db: FirebaseFirestore) : LibraryReposit
                 docRef.delete().await()
                 Result.success(false)
             } else {
-                val payload = mapOf(
-                    "trackId" to track.id.take(200).ifBlank { docId },
-                    "title" to track.title.take(250).ifBlank { "Untitled" },
-                    "artist" to track.artist.take(200).ifBlank { "Unknown Artist" },
-                    "thumbnailUrl" to track.thumbnailUrl.take(1000),
-                    "durationSec" to track.durationSec.coerceIn(0, 86400),
-                    "sourceType" to track.sourceType.name,
-                    "streamUrl" to (if (track.sourceType == TrackSource.PIPED) "" else track.streamUrl.take(2000)),
-                    "likedAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                docRef.set(payload).await()
+                val existing = docRef.get().await()
+                if (existing.exists()) {
+                    docRef.update(
+                        mapOf(
+                            "title" to track.title.take(250).ifBlank { "Untitled" },
+                            "artist" to track.artist.take(200).ifBlank { "Unknown Artist" },
+                            "thumbnailUrl" to track.thumbnailUrl.take(1000),
+                            "durationSec" to track.durationSec.coerceIn(0, 86400),
+                            "sourceType" to track.sourceType.name,
+                            "streamUrl" to (if (track.sourceType == TrackSource.PIPED) "" else track.streamUrl.take(2000)),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    val payload = mapOf(
+                        "trackId" to track.id.take(200).ifBlank { docId },
+                        "title" to track.title.take(250).ifBlank { "Untitled" },
+                        "artist" to track.artist.take(200).ifBlank { "Unknown Artist" },
+                        "thumbnailUrl" to track.thumbnailUrl.take(1000),
+                        "durationSec" to track.durationSec.coerceIn(0, 86400),
+                        "sourceType" to track.sourceType.name,
+                        "streamUrl" to (if (track.sourceType == TrackSource.PIPED) "" else track.streamUrl.take(2000)),
+                        "likedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    docRef.set(payload).await()
+                }
                 Result.success(true)
             }
         } catch (e: CancellationException) {
@@ -367,7 +382,7 @@ class CloudLibraryRepository(private val db: FirebaseFirestore) : LibraryReposit
     override suspend fun recordSearchQuery(query: String): Result<Unit> {
         val cleanQuery = query.trim().take(150)
         if (cleanQuery.isEmpty()) return Result.success(Unit)
-        val docId = sanitizeFirestoreId("q_${cleanQuery.lowercase()}")
+        val docId = com.example.model.searchHistoryDocId(cleanQuery)
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/searchHistory/$docId"
         return try {
             val uid = requireUserId()

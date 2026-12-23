@@ -99,6 +99,7 @@ import com.example.model.TrackSource
 import com.example.model.formatDuration
 import com.example.model.isKaraokeBeat
 import com.example.model.isYouTubeVideo
+import com.example.ui.theme.AuraChampagne
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
 import com.example.ui.theme.AuraViolet
@@ -347,7 +348,9 @@ fun TrackArtwork(
                 )
             }
             !activeUrl.isNullOrBlank() -> {
-                val imageRequest = remember(activeUrl, isHero) {
+                val targetPx = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
+                    .coerceIn(128, 544)
+                val imageRequest = remember(activeUrl, isHero, targetPx) {
                     val dataModel: Any = when {
                         activeUrl.startsWith("/") -> File(activeUrl)
                         else -> activeUrl
@@ -361,9 +364,9 @@ fun TrackArtwork(
                         .precision(Precision.EXACT)
                         .apply {
                             when {
-                                useCompactOnMobile -> size(256, 256)
-                                isHero -> size(Size.ORIGINAL)
-                                else -> size(544, 544)
+                                useCompactOnMobile -> size(targetPx.coerceAtMost(256), targetPx.coerceAtMost(256))
+                                isHero -> size(1080, 1080)
+                                else -> size(targetPx, targetPx)
                             }
                             if (needsTrim) {
                                 allowHardware(false)
@@ -728,9 +731,16 @@ fun GlassTrackRow(
                             onAddToQueue()
                         }
                     )
-                    if (isKaraokeMode && onPrioritizeKtv != null) {
+                    if (onPrioritizeKtv != null) {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.ktv_prioritize_song), color = KtvPriorityAmber) },
+                            text = {
+                                Text(
+                                    text = stringResource(
+                                        if (isKaraokeMode) R.string.ktv_prioritize_song else R.string.play_next
+                                    ),
+                                    color = if (isKaraokeMode) KtvPriorityAmber else AuraChampagne
+                                )
+                            },
                             onClick = {
                                 menuExpanded = false
                                 onPrioritizeKtv()

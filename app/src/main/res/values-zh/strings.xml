@@ -31,6 +31,7 @@
     <string name="create_playlist">新建歌单</string>
     <string name="add_to_playlist">添加到歌单</string>
     <string name="add_to_queue">添加到播放队列</string>
+    <string name="play_next">下一首播放</string>
     <string name="empty_lyrics">暂未找到此歌曲的同步歌词。</string>
     <string name="empty_queue">已点歌单为空，快去点几首歌吧！</string>
     <string name="empty_liked">点击红心收藏你的拿手好歌。</string>
@@ -299,6 +300,10 @@
     <string name="v29_fx_mono_audio">单声道输出</string>
     <string name="v29_fx_crossfeed">耳机声场交叉</string>
     <string name="v29_fx_night_mode">夜间动态压缩</string>
+    <string name="sound_check_label">音量平衡 (Sound Check)</string>
+    <string name="streaming_cache_title">流媒体缓存</string>
+    <string name="streaming_cache_clear">清理</string>
+    <string name="streaming_cache_cleared">已释放 %1$s 流媒体缓存</string>
     <string name="v29_fx_balance">左右声道平衡</string>
     <string name="v29_fx_chorus">合唱 Chorus</string>
     <string name="v29_fx_flanger">镶边 Flanger</string>

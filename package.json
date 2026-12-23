@@ -1,0 +1,12 @@
+{
+  "name": "auramusic-firebase-rules",
+  "private": true,
+  "description": "Firestore security rules test suite for AuraMusic",
+  "scripts": {
+    "test:rules": "firebase emulators:exec --only firestore \"node --test firestore.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^3.0.4",
+    "firebase-tools": "^13.29.1"
+  }
+}

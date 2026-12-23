@@ -31,6 +31,7 @@
     <string name="create_playlist">新規プレイリスト</string>
     <string name="add_to_playlist">プレイリストに追加</string>
     <string name="add_to_queue">キューに追加</string>
+    <string name="play_next">次に再生</string>
     <string name="empty_lyrics">この曲の同期歌詞が見つかりません。</string>
     <string name="empty_queue">予約リストは空です。曲を選んで予約しましょう！</string>
     <string name="empty_liked">ハートをタップして十八番の曲を保存しましょう。</string>
@@ -299,6 +300,10 @@
     <string name="v29_fx_mono_audio">モノラル音声</string>
     <string name="v29_fx_crossfeed">ヘッドホン クロスフィード</string>
     <string name="v29_fx_night_mode">ナイトモード DRC</string>
+    <string name="sound_check_label">サウンドチェック (自動音量)</string>
+    <string name="streaming_cache_title">ストリーミングキャッシュ</string>
+    <string name="streaming_cache_clear">消去</string>
+    <string name="streaming_cache_cleared">キャッシュを %1$s 解放しました</string>
     <string name="v29_fx_balance">ステレオバランス (L / R)</string>
     <string name="v29_fx_chorus">コーラス</string>
     <string name="v29_fx_flanger">フランジャー</string>

@@ -2089,7 +2089,7 @@ private fun QueueTabContent(
                 contentPadding = PaddingValues(bottom = 12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                itemsIndexed(queue, key = { _, t -> t.id }) { index, track ->
+                itemsIndexed(queue, key = { index, t -> "${index}_${t.id}" }) { index, track ->
                     val isCurrent = index == currentIndex
                     val ktvSlot = index - currentIndex
                     val isPrioritized = ktvSlot > 0 && track.id in priorityTrackIds

@@ -31,6 +31,7 @@
     <string name="create_playlist">Tạo Playlist</string>
     <string name="add_to_playlist">Thêm vào Playlist</string>
     <string name="add_to_queue">Thêm vào hàng đợi</string>
+    <string name="play_next">Phát tiếp theo</string>
     <string name="empty_lyrics">Chưa tìm thấy lời Karaoke đồng bộ cho bài hát này.</string>
     <string name="empty_queue">Hàng đợi KTV đang trống. Hãy bấm Chọn bài để lên danh sách hát nhé!</string>
     <string name="empty_liked">Chạm biểu tượng tim để lưu những bài tủ hay hát nhất.</string>
@@ -299,6 +300,10 @@
     <string name="v29_fx_mono_audio">Âm thanh Mono</string>
     <string name="v29_fx_crossfeed">Crossfeed tai nghe</string>
     <string name="v29_fx_night_mode">Chế độ Ban đêm (DRC)</string>
+    <string name="sound_check_label">Sound Check (Cân bằng âm lượng)</string>
+    <string name="streaming_cache_title">Bộ nhớ đệm phát nhạc</string>
+    <string name="streaming_cache_clear">Xóa</string>
+    <string name="streaming_cache_cleared">Đã giải phóng %1$s bộ nhớ đệm</string>
     <string name="v29_fx_balance">Cân bằng Trái / Phải</string>
     <string name="v29_fx_chorus">Hiệu ứng Chorus</string>
     <string name="v29_fx_flanger">Hiệu ứng Flanger</string>

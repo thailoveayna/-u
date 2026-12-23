@@ -31,12 +31,25 @@ object AuraPlaybackHost {
     @Volatile
     private var onTrackChangedCallback: ((Track) -> Unit)? = null
 
+    @Volatile
+    private var sharedYouTubeService: YouTubeMusicService? = null
+
+    fun sharedYouTubeService(): YouTubeMusicService {
+        sharedYouTubeService?.let { return it }
+        return synchronized(lock) {
+            sharedYouTubeService ?: YouTubeMusicService().also { sharedYouTubeService = it }
+        }
+    }
+
     fun getOrCreate(
         appContext: Context,
         youtubeService: YouTubeMusicService
     ): AuraPlayerController {
         controller?.let { return it }
         return synchronized(lock) {
+            if (sharedYouTubeService == null) {
+                sharedYouTubeService = youtubeService
+            }
             controller ?: AuraPlayerController(
                 appContext = appContext.applicationContext,
                 youtubeService = youtubeService,
@@ -77,6 +90,8 @@ object AuraPlaybackHost {
                 activeCallbackToken = null
                 onToastCallback = null
                 onTrackChangedCallback = null
+                controller?.shouldAutoSkipTrack = null
+                controller?.onListeningSessionRecorded = null
             }
         }
         controller?.setUiInForeground(false)
@@ -88,6 +103,8 @@ object AuraPlaybackHost {
                 activeCallbackToken = null
                 onToastCallback = null
                 onTrackChangedCallback = null
+                controller?.shouldAutoSkipTrack = null
+                controller?.onListeningSessionRecorded = null
             }
         }
         controller?.stopPlayback()
