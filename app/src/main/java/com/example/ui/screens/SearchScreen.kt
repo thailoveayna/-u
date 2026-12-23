@@ -732,14 +732,16 @@ private fun PredictiveSuggestionRow(
     onFillQuery: () -> Unit
 ) {
     val annotated = remember(suggestion, query, highlightColor) {
-        val idx = suggestion.indexOf(query, ignoreCase = true)
+        val range = com.example.data.YouTubeMusicService.findAccentInsensitiveRange(suggestion, query)
         buildAnnotatedString {
-            if (idx >= 0 && query.isNotEmpty()) {
-                append(suggestion.substring(0, idx))
+            if (range != null && range.first >= 0 && range.last < suggestion.length) {
+                val start = range.first
+                val endExclusive = (range.last + 1).coerceAtMost(suggestion.length)
+                append(suggestion.substring(0, start))
                 withStyle(SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold)) {
-                    append(suggestion.substring(idx, idx + query.length))
+                    append(suggestion.substring(start, endExclusive))
                 }
-                append(suggestion.substring(idx + query.length))
+                append(suggestion.substring(endExclusive))
             } else {
                 append(suggestion)
             }

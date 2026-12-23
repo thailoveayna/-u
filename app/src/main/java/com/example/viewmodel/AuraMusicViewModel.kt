@@ -1612,25 +1612,39 @@ class AuraMusicViewModel(
             return
         }
 
-        // Stage 0 (0ms): Local search history + Listening History matches for instant zero-latency hints
+        // Stage 0 (0ms): Local search history + Listening History matches (accent-insensitive, prefix-first)
+        val normTrimmed = YouTubeMusicService.normalizeSearchText(trimmed)
         val searchHistoryMatches = (searchHistoryState.value as? UiState.Success)?.data
             ?.map { it.query }
-            ?.filter { it.contains(trimmed, ignoreCase = true) && !it.equals(trimmed, ignoreCase = true) }
+            ?.filter { candidate ->
+                val normCand = YouTubeMusicService.normalizeSearchText(candidate)
+                normTrimmed.isNotEmpty() && normCand.contains(normTrimmed) && normCand != normTrimmed
+            }
+            ?.sortedBy { candidate ->
+                val normCand = YouTubeMusicService.normalizeSearchText(candidate)
+                if (normCand.startsWith(normTrimmed)) 0 else 1
+            }
             ?.take(2)
             .orEmpty()
         val listeningHistoryMatches = _listeningHistory.value
             .mapNotNull { entry ->
+                val normTitle = YouTubeMusicService.normalizeSearchText(entry.track.title)
+                val normArtist = YouTubeMusicService.normalizeSearchText(entry.track.artist)
                 when {
-                    entry.track.title.contains(trimmed, ignoreCase = true) -> entry.track.title
-                    entry.track.artist.contains(trimmed, ignoreCase = true) -> entry.track.artist
+                    normTrimmed.isNotEmpty() && normTitle.contains(normTrimmed) -> entry.track.title
+                    normTrimmed.isNotEmpty() && normArtist.contains(normTrimmed) -> entry.track.artist
                     else -> null
                 }
             }
-            .distinctBy { it.lowercase() }
-            .filterNot { it.equals(trimmed, ignoreCase = true) }
+            .distinctBy { YouTubeMusicService.normalizeSearchText(it) }
+            .filterNot { YouTubeMusicService.normalizeSearchText(it) == normTrimmed }
+            .sortedBy { candidate ->
+                val normCand = YouTubeMusicService.normalizeSearchText(candidate)
+                if (normCand.startsWith(normTrimmed)) 0 else 1
+            }
             .take(2)
         val localHistoryMatches = (searchHistoryMatches + listeningHistoryMatches)
-            .distinctBy { it.lowercase() }
+            .distinctBy { YouTubeMusicService.normalizeSearchText(it) }
             .take(3)
 
         val activeRegionSnapshot = _activeRegion.value
@@ -1638,7 +1652,11 @@ class AuraMusicViewModel(
         _searchState.update {
             it.copy(
                 query = query,
-                suggestions = localHistoryMatches.ifEmpty { it.suggestions.filter { s -> s.contains(trimmed, ignoreCase = true) } },
+                suggestions = localHistoryMatches.ifEmpty {
+                    it.suggestions.filter { s ->
+                        normTrimmed.isNotEmpty() && YouTubeMusicService.normalizeSearchText(s).contains(normTrimmed)
+                    }
+                },
                 hasSearched = false,
                 isSearching = false,
                 isPredicting = true

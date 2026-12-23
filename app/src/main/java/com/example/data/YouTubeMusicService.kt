@@ -41,6 +41,7 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
 
 data class DiscoveryResult(
@@ -108,6 +109,140 @@ class YouTubeMusicService(
             "trịnh đình quang", "kay trần", "lê bảo bình", "chi dân", "hương tràm", "bảo anh",
             "jack", "j97", "k-icm", "rap việt", "rap viet", "indie việt", "lofi việt", "ballad việt"
         )
+
+        private val COMBINING_DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+        private val NON_ALNUM_SPACE_REGEX = Regex("[^\\p{L}\\p{Nd}]+")
+        private val TITLE_DECORATOR_BRACKET_REGEX = Regex(
+            """[\(\[\{【「][^)\]\}】」]*(?:official|music\s*video|lyric|lyrics|audio|mv|hd|4k|visualizer|color\s*coded|vietsub|engsub|prod\.|feat\.|ft\.)[^)\]\}】」]*[\)\]\}】」]""",
+            RegexOption.IGNORE_CASE
+        )
+        private val TITLE_DECORATOR_PIPE_REGEX = Regex(
+            """\s*[\|｜]\s*(?:official.*|mv.*|lyrics?.*|audio.*)$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val DERIVATIVE_MODIFIERS = listOf(
+            "remix", "sped up", "speed up", "slowed", "reverb", "nightcore", "8d",
+            "mashup", "cover", "parody", "piano version", "lofi", "lo fi", "acoustic", "tiktok"
+        )
+        private val NON_SONG_MODIFIERS = listOf(
+            "reaction", "teaser", "trailer", "shorts", "1 hour", "10 hours",
+            "review", "interview", "behind the scenes", "making of", "live stream", "podcast"
+        )
+        private val KARAOKE_MODIFIERS = listOf(
+            "karaoke", "beat", "instrumental", "off vocal", "ktv", "伴奏", "カラオケ"
+        )
+
+        /**
+         * Normalizes Vietnamese & Unicode text for accent-insensitive search comparison:
+         * e.g. "Đen Vâu - Lạc Trôi (Official MV)" -> "den vau lac troi official mv".
+         */
+        fun normalizeSearchText(raw: String): String {
+            if (raw.isBlank()) return ""
+            val mappedD = raw
+                .replace('đ', 'd')
+                .replace('Đ', 'd')
+            val stripped = COMBINING_DIACRITICS_REGEX
+                .replace(Normalizer.normalize(mappedD, Normalizer.Form.NFD), "")
+                .lowercase()
+            return NON_ALNUM_SPACE_REGEX.replace(stripped, " ").trim()
+        }
+
+        internal fun stripTitleDecorators(rawTitle: String): String {
+            val noBrackets = TITLE_DECORATOR_BRACKET_REGEX.replace(rawTitle, " ")
+            val noPipe = TITLE_DECORATOR_PIPE_REGEX.replace(noBrackets, " ")
+            return normalizeSearchText(noPipe)
+        }
+
+        /**
+         * Finds the [IntRange] (start inclusive, end exclusive) in [text] that matches [query]
+         * accent-insensitively, so typing "lac troi" highlights "Lạc Trôi" in suggestion rows.
+         */
+        fun findAccentInsensitiveRange(text: String, query: String): IntRange? {
+            val trimmedQuery = query.trim()
+            if (text.isEmpty() || trimmedQuery.isEmpty()) return null
+            val directIdx = text.indexOf(trimmedQuery, ignoreCase = true)
+            if (directIdx >= 0) return directIdx until (directIdx + trimmedQuery.length)
+
+            val normQuery = normalizeSearchText(trimmedQuery)
+            if (normQuery.isEmpty()) return null
+
+            val normBuilder = StringBuilder(text.length)
+            val origIndices = IntArray(text.length * 2)
+            var outLen = 0
+            var lastWasSpace = true
+            for (i in text.indices) {
+                val ch = text[i]
+                val mapped = when (ch) {
+                    'đ', 'Đ' -> "d"
+                    else -> COMBINING_DIACRITICS_REGEX.replace(
+                        Normalizer.normalize(ch.toString(), Normalizer.Form.NFD),
+                        ""
+                    ).lowercase()
+                }
+                for (c in mapped) {
+                    if (c.isLetterOrDigit()) {
+                        normBuilder.append(c)
+                        if (outLen < origIndices.size) origIndices[outLen] = i
+                        outLen++
+                        lastWasSpace = false
+                    } else if (!lastWasSpace) {
+                        normBuilder.append(' ')
+                        if (outLen < origIndices.size) origIndices[outLen] = i
+                        outLen++
+                        lastWasSpace = true
+                    }
+                }
+            }
+            val normText = normBuilder.toString().trimEnd()
+            val matchStart = normText.indexOf(normQuery)
+            if (matchStart < 0) return null
+            val matchEndIdx = (matchStart + normQuery.length - 1).coerceAtMost(outLen - 1)
+            val startOrig = origIndices[matchStart]
+            val endOrig = (origIndices[matchEndIdx] + 1).coerceAtMost(text.length)
+            return if (endOrig > startOrig) startOrig until endOrig else null
+        }
+
+        private fun levenshteinWithin1(a: String, b: String): Boolean {
+            if (a == b) return true
+            val lenDiff = kotlin.math.abs(a.length - b.length)
+            if (lenDiff > 1) return false
+            if (a.length == b.length) {
+                var diffs = 0
+                var firstDiff = -1
+                for (i in a.indices) {
+                    if (a[i] != b[i]) {
+                        diffs++
+                        if (diffs == 1) firstDiff = i
+                        else if (diffs == 2) {
+                            // Allow adjacent character transposition (e.g. "lca" vs "lac")
+                            if (i == firstDiff + 1 && a[firstDiff] == b[i] && a[i] == b[firstDiff]) {
+                                continue
+                            }
+                            return false
+                        } else {
+                            return false
+                        }
+                    }
+                }
+                return diffs <= 2
+            }
+            val shorter = if (a.length < b.length) a else b
+            val longer = if (a.length < b.length) b else a
+            var i = 0
+            var j = 0
+            var skipped = false
+            while (i < shorter.length && j < longer.length) {
+                if (shorter[i] == longer[j]) {
+                    i++
+                    j++
+                } else {
+                    if (skipped) return false
+                    skipped = true
+                    j++
+                }
+            }
+            return true
+        }
     }
 
     private data class CachedStream(
@@ -699,7 +834,7 @@ class YouTubeMusicService(
             }
         }.getOrDefault(emptyList())
 
-        val prioritized = prioritizeSuggestionsForRegion(rawSuggestions, region).take(8)
+        val prioritized = rankSearchSuggestions(rawSuggestions, trimmed, region).take(8)
         if (prioritized.isNotEmpty()) {
             suggestionCache[cacheKey] = prioritized to System.currentTimeMillis()
             trimMapIfNeeded(suggestionCache, maxEntries = 100)
@@ -707,33 +842,222 @@ class YouTubeMusicService(
         prioritized
     }
 
-    private fun prioritizeSuggestionsForRegion(
+    /**
+     * Ranks autocomplete suggestions strictly by closeness to [query] (accent-insensitive prefix
+     * and exact phrase match first, preserving Google Suggest's popularity order, with only a
+     * gentle region tie-breaker so non-local songs are never buried).
+     */
+    internal fun rankSearchSuggestions(
         suggestions: List<String>,
+        query: String,
         region: MusicRegion
     ): List<String> {
-        if (suggestions.size <= 1 || region.code == "GLOBAL" || region.code == "US" || region.code == "GB") {
-            return suggestions
-        }
+        if (suggestions.size <= 1) return suggestions
+        val normQuery = normalizeSearchText(query)
+        val rawLowerQuery = query.trim().lowercase()
+        val useRegionTieBreaker = region.code !in setOf("GLOBAL", "US", "GB")
+
         return suggestions.mapIndexed { idx, term ->
-            val score = regionAffinityScore(term, region) * 10 - idx
+            val normTerm = normalizeSearchText(term)
+            var score = (16 - idx.coerceAtMost(16)) * 2.0
+            if (normQuery.isNotEmpty()) {
+                when {
+                    normTerm == normQuery -> score += 120.0
+                    normTerm.startsWith("$normQuery ") || normTerm.startsWith(normQuery) -> score += 65.0
+                    normTerm.contains(normQuery) -> score += 35.0
+                }
+                if (term.lowercase().startsWith(rawLowerQuery)) {
+                    score += 6.0
+                }
+            }
+            if (useRegionTieBreaker) {
+                score += (regionAffinityScore(term, region) * 0.8).coerceAtMost(3.0)
+            }
             term to score
         }.sortedByDescending { it.second }.map { it.first }
     }
 
-    private fun prioritizeTracksForRegion(
-        tracks: List<Track>,
-        region: MusicRegion
-    ): List<Track> {
-        if (tracks.size <= 1 || region.code == "GLOBAL" || region.code == "US" || region.code == "GB") {
-            return tracks
+    /**
+     * Computes how closely [track] matches the user's [query] (accent-insensitive, Vietnamese
+     * `đ`/`d`-aware, token-reordering-aware, and 1-char typo tolerant).
+     * Returns a pair of (totalScore, pureTextMatchScore).
+     */
+    internal fun scoreTrackRelevance(
+        track: Track,
+        query: String,
+        sourceIndex: Int,
+        region: MusicRegion = activeRegion,
+        prioritizeKaraokeBeat: Boolean = false
+    ): Pair<Double, Double> {
+        val normQuery = normalizeSearchText(query)
+        if (normQuery.isEmpty()) {
+            val base = (20 - sourceIndex.coerceAtMost(20)).toDouble()
+            return base to 0.0
         }
-        return tracks.mapIndexed { idx, track ->
-            val text = "${track.title} ${track.artist}"
-            val affinity = regionAffinityScore(text, region)
-            // Keep exact relevance order strong while gently floating local-region tracks to the top
-            val score = (affinity * 5) - idx
-            track to score
-        }.sortedByDescending { it.second }.map { it.first }
+        val rawLowerQuery = query.trim().lowercase()
+        val queryTokens = normQuery.split(' ').filter { it.isNotEmpty() }
+
+        val normTitle = normalizeSearchText(track.title)
+        val cleanTitle = stripTitleDecorators(track.title).ifEmpty { normTitle }
+        val normArtist = normalizeSearchText(track.artist)
+        val normCombined = "$cleanTitle $normArtist".trim()
+        val rawLowerTitle = track.title.trim().lowercase()
+
+        val titleTokens = cleanTitle.split(' ').filter { it.isNotEmpty() }
+        val fullTitleTokens = normTitle.split(' ').filter { it.isNotEmpty() }
+        val artistTokens = normArtist.split(' ').filter { it.isNotEmpty() }
+
+        var textScore = 0.0
+
+        // 1. Exact / prefix / phrase match on title, artist, or title+artist
+        when {
+            cleanTitle == normQuery || normTitle == normQuery -> {
+                textScore += 145.0
+                if (rawLowerTitle == rawLowerQuery || rawLowerTitle.startsWith("$rawLowerQuery ")) {
+                    textScore += 8.0
+                }
+            }
+            cleanTitle.startsWith("$normQuery ") || normTitle.startsWith("$normQuery ") -> {
+                val extraPenalty = ((cleanTitle.length - normQuery.length).coerceAtLeast(0) * 0.35).coerceAtMost(18.0)
+                textScore += 112.0 - extraPenalty
+            }
+            cleanTitle.startsWith(normQuery) || normTitle.startsWith(normQuery) -> {
+                val extraPenalty = ((cleanTitle.length - normQuery.length).coerceAtLeast(0) * 0.35).coerceAtMost(18.0)
+                textScore += 104.0 - extraPenalty
+            }
+            cleanTitle.contains(normQuery) || normTitle.contains(normQuery) -> {
+                textScore += 82.0
+            }
+            normCombined == normQuery -> {
+                textScore += 120.0
+            }
+            normCombined.contains(normQuery) -> {
+                textScore += 74.0
+            }
+        }
+
+        // Artist match (crucial when searching an artist name or "artist + song")
+        when {
+            normArtist == normQuery -> textScore += 92.0
+            normArtist.startsWith("$normQuery ") || normArtist.startsWith(normQuery) -> textScore += 66.0
+            normArtist.contains(normQuery) -> textScore += 44.0
+        }
+
+        // 2. Token-level coverage (handles word reordering like "son tung lac troi" & minor typos)
+        if (queryTokens.isNotEmpty()) {
+            var matchedWeight = 0.0
+            var matchedCount = 0
+            var lastTitleTokenPos = -1
+            var inOrderTitleHits = 0
+
+            for (qt in queryTokens) {
+                val exactTitleIdx = titleTokens.indexOfFirst { it == qt }
+                val weight = when {
+                    exactTitleIdx >= 0 -> {
+                        if (exactTitleIdx > lastTitleTokenPos) {
+                            inOrderTitleHits++
+                            lastTitleTokenPos = exactTitleIdx
+                        }
+                        1.0
+                    }
+                    fullTitleTokens.any { it == qt } -> 0.94
+                    artistTokens.any { it == qt } -> 0.92
+                    titleTokens.any { it.startsWith(qt) || (qt.length >= 3 && qt.startsWith(it) && it.length >= 3) } -> 0.82
+                    artistTokens.any { it.startsWith(qt) } -> 0.74
+                    qt.length >= 4 && titleTokens.any { levenshteinWithin1(qt, it) } -> 0.66
+                    qt.length >= 4 && artistTokens.any { levenshteinWithin1(qt, it) } -> 0.58
+                    else -> 0.0
+                }
+                if (weight > 0.0) {
+                    matchedWeight += weight
+                    matchedCount++
+                }
+            }
+
+            val coverage = matchedWeight / queryTokens.size.toDouble()
+            textScore += coverage * 80.0
+            if (matchedCount == queryTokens.size) {
+                textScore += 28.0
+            }
+            if (queryTokens.size >= 2 && inOrderTitleHits == queryTokens.size) {
+                textScore += 14.0
+            }
+        }
+
+        var totalScore = textScore
+
+        // 3. Penalize derivative / non-song noise unless the user explicitly asked for it
+        val rawTitleLower = track.title.lowercase()
+        val normTitleForModifiers = normTitle
+        for (mod in DERIVATIVE_MODIFIERS) {
+            if (normTitleForModifiers.contains(mod) && !normQuery.contains(mod)) {
+                totalScore -= 20.0
+                break
+            }
+        }
+        for (mod in NON_SONG_MODIFIERS) {
+            if (normTitleForModifiers.contains(mod) && !normQuery.contains(mod)) {
+                totalScore -= 34.0
+                break
+            }
+        }
+        val hasKaraokeMarker = track.isKaraokeBeat || KARAOKE_MODIFIERS.any { rawTitleLower.contains(it) || normTitleForModifiers.contains(it) }
+        val userAskedKaraoke = KARAOKE_MODIFIERS.any { rawLowerQuery.contains(it) || normQuery.contains(it) }
+        if (prioritizeKaraokeBeat) {
+            if (hasKaraokeMarker) totalScore += 28.0
+            if (rawTitleLower.contains("beat chuẩn") || rawTitleLower.contains("tone nam") || rawTitleLower.contains("tone nữ")) {
+                totalScore += 5.0
+            }
+        } else if (hasKaraokeMarker && !userAskedKaraoke) {
+            totalScore -= 24.0
+        }
+
+        // 4. Gentle tie-breakers: original engine rank, official studio release, source & region
+        totalScore += (18 - sourceIndex.coerceAtMost(18)) * 1.2
+        if (track.isOfficialChannel) {
+            totalScore += 10.0
+        }
+        if (track.sourceType == TrackSource.SOUNDCLOUD) {
+            // Compete fairly on query closeness; only gently prefer official YT studio release on ties
+            totalScore -= 4.0
+        }
+        if (region.code !in setOf("GLOBAL", "US", "GB")) {
+            val affinity = regionAffinityScore("${track.title} ${track.artist}", region)
+            totalScore += (affinity * 1.2).coerceAtMost(6.0)
+        }
+
+        return totalScore to textScore
+    }
+
+    /**
+     * Merges and ranks YouTube + SoundCloud search results strictly by closest match to [query].
+     */
+    internal fun rankSearchTracks(
+        primaryTracks: List<Track>,
+        secondaryTracks: List<Track>,
+        query: String,
+        region: MusicRegion = activeRegion,
+        prioritizeKaraokeBeat: Boolean = false
+    ): List<Track> {
+        val candidates = ArrayList<Pair<Track, Double>>(primaryTracks.size + secondaryTracks.size)
+        val seenIds = HashSet<String>(primaryTracks.size + secondaryTracks.size)
+
+        primaryTracks.forEachIndexed { idx, track ->
+            if (seenIds.add(track.id)) {
+                val (score, _) = scoreTrackRelevance(track, query, idx, region, prioritizeKaraokeBeat)
+                candidates.add(track to score)
+            }
+        }
+        secondaryTracks.forEachIndexed { idx, track ->
+            if (seenIds.add(track.id)) {
+                val (score, _) = scoreTrackRelevance(track, query, idx, region, prioritizeKaraokeBeat)
+                candidates.add(track to score)
+            }
+        }
+
+        return candidates
+            .sortedByDescending { it.second }
+            .map { it.first }
     }
 
     private fun regionAffinityScore(text: String, region: MusicRegion): Int {
@@ -1058,14 +1382,42 @@ class YouTubeMusicService(
 
             val ytStandard = ytStandardVideoDeferred.await()
             val (yt, ytSource) = ytDeferred.await()
-            val mergedYt = if (isYoutubeOnlyVideoSearch && ytStandard.isNotEmpty()) {
+            var mergedYt = if (isYoutubeOnlyVideoSearch && ytStandard.isNotEmpty()) {
                 (ytStandard + yt).distinctBy { it.id }
             } else {
                 yt
             }
-            val prioritizedYt = prioritizeTracksForRegion(mergedYt, region).let {
-                if (prioritizeKaraokeBeat) prioritizeKaraokeBeats(it) else it
+
+            // If YouTube Music's strict "Songs" filter didn't return a close text match (common for
+            // Vietnamese indie, underground, covers, or YouTube-only uploads), supplement with standard YouTube.
+            if (!isYoutubeOnlyVideoSearch && !hasCustomInstance) {
+                val bestTextScore = mergedYt.take(6).mapIndexed { idx, track ->
+                    scoreTrackRelevance(track, trimmed, idx, region, prioritizeKaraokeBeat).second
+                }.maxOrNull() ?: 0.0
+                if (bestTextScore < 75.0) {
+                    val supplementalStd = withTimeoutOrNull(2_200L) {
+                        runCatching {
+                            searchInnerTubeStandard(
+                                query = effectiveQuery,
+                                glCode = isoRegion,
+                                hlCode = langCode,
+                                sortByViews = false
+                            )
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    if (supplementalStd.isNotEmpty()) {
+                        mergedYt = (mergedYt + supplementalStd).distinctBy { it.id }
+                    }
+                }
             }
+
+            val prioritizedYt = rankSearchTracks(
+                primaryTracks = mergedYt,
+                secondaryTracks = emptyList(),
+                query = trimmed,
+                region = region,
+                prioritizeKaraokeBeat = prioritizeKaraokeBeat
+            )
             if (prioritizedYt.isNotEmpty() && !scDeferred.isCompleted) {
                 onPartialResult?.invoke(
                     DiscoveryResult(
@@ -1089,12 +1441,16 @@ class YouTubeMusicService(
                 sc.isNotEmpty() -> ENGINE_SOUNDCLOUD
                 else -> null
             }
-            Triple(prioritizedYt, sc, label)
+            Triple(mergedYt, sc, label)
         }
 
-        val combined = prioritizeTracksForRegion(interleaveTracks(ytTracks, scTracks), region).let {
-            if (prioritizeKaraokeBeat) prioritizeKaraokeBeats(it) else it
-        }
+        val combined = rankSearchTracks(
+            primaryTracks = ytTracks,
+            secondaryTracks = scTracks,
+            query = trimmed,
+            region = region,
+            prioritizeKaraokeBeat = prioritizeKaraokeBeat
+        )
         if (combined.isNotEmpty()) {
             lastHealthyInstance = activeLabel
             val result = DiscoveryResult(
@@ -1107,12 +1463,16 @@ class YouTubeMusicService(
             return@withContext result
         }
 
-        // Final fallback: Demo catalog
+        // Final fallback: Demo catalog (ranked closest to query, accent-insensitive)
+        val normFallbackQuery = normalizeSearchText(trimmed)
         val localMatches = DemoCatalog.tracks.filter {
-            it.title.contains(trimmed, ignoreCase = true) ||
-                it.artist.contains(trimmed, ignoreCase = true) ||
-                it.moodTag.label.contains(trimmed, ignoreCase = true)
-        }.ifEmpty { DemoCatalog.tracks }
+            normalizeSearchText(it.title).contains(normFallbackQuery) ||
+                normalizeSearchText(it.artist).contains(normFallbackQuery) ||
+                normalizeSearchText(it.moodTag.label).contains(normFallbackQuery)
+        }.let { matched ->
+            if (matched.isNotEmpty()) rankSearchTracks(matched, emptyList(), trimmed, region, prioritizeKaraokeBeat)
+            else DemoCatalog.tracks
+        }
 
         DiscoveryResult(
             tracks = localMatches,
