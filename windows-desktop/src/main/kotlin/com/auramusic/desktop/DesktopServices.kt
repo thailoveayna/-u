@@ -429,8 +429,10 @@ class DesktopServices {
             val out = mutableListOf<DesktopTrack>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i)?.optJSONObject("track") ?: continue
-                val id = obj.optString("id").ifBlank { continue }
-                val title = obj.optString("title").ifBlank { continue }
+                val id = obj.optString("id")
+                if (id.isBlank()) continue
+                val title = obj.optString("title")
+                if (title.isBlank()) continue
                 val durMs = if (obj.has("durationMs")) obj.optLong("durationMs", 0L)
                 else obj.optLong("durationSec", 0L) * 1000L
                 out.add(
@@ -462,8 +464,10 @@ class DesktopServices {
             if (out.size >= limit) break
             val item = items.optJSONObject(i) ?: continue
             val url = item.optString("url")
-            val videoId = url.substringAfter("v=", "").substringBefore("&").ifBlank { continue }
-            val title = item.optString("title").ifBlank { continue }
+            val videoId = url.substringAfter("v=", "").substringBefore("&")
+            if (videoId.isBlank()) continue
+            val title = item.optString("title")
+            if (title.isBlank()) continue
             val artist = item.optString("uploaderName").ifBlank { "Unknown Artist" }
             val durationSec = item.optLong("duration", 0L)
             val thumb = item.optString("thumbnail")
@@ -485,8 +489,10 @@ class DesktopServices {
         for (i in 0 until items.length()) {
             if (out.size >= limit) break
             val item = items.optJSONObject(i) ?: continue
-            val videoId = item.optString("videoId").ifBlank { continue }
-            val title = item.optString("title").ifBlank { continue }
+            val videoId = item.optString("videoId")
+            if (videoId.isBlank()) continue
+            val title = item.optString("title")
+            if (title.isBlank()) continue
             val artist = item.optString("author").ifBlank { "Unknown Artist" }
             val durationSec = item.optLong("lengthSeconds", 0L)
             val thumbs = item.optJSONArray("videoThumbnails")
@@ -604,8 +610,10 @@ class DesktopServices {
         val out = mutableListOf<DesktopTrack>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optString("id").ifBlank { continue }
-            val title = obj.optString("title").ifBlank { continue }
+            val id = obj.optString("id")
+            if (id.isBlank()) continue
+            val title = obj.optString("title")
+            if (title.isBlank()) continue
             val durMs = if (obj.has("durationMs")) {
                 obj.optLong("durationMs", 0L)
             } else {

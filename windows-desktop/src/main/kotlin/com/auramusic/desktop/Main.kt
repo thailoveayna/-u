@@ -53,7 +53,7 @@ import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DarkColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -126,7 +126,7 @@ fun main() = application {
         state = rememberWindowState(size = DpSize(1240.dp, 800.dp))
     ) {
         MaterialTheme(
-            colorScheme = DarkColorScheme(
+            colorScheme = darkColorScheme(
                 primary = AuraCyan,
                 secondary = AuraBlue,
                 background = BgDeep,
