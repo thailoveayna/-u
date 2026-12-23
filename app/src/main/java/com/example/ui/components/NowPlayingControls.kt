@@ -159,7 +159,7 @@ fun FullBleedDissolvedArtwork(
                         .data(dataModel)
                         .crossfade(280)
                         .precision(Precision.EXACT)
-                        .size(Size.ORIGINAL)
+                        .size(1080, 1080)
                         .apply {
                             if (needsTrim) {
                                 allowHardware(false)

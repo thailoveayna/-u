@@ -38,6 +38,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Search
@@ -45,6 +47,8 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -89,6 +93,7 @@ import com.example.data.LyricsRomanizer
 import com.example.model.LyricsLine
 import com.example.model.LyricsState
 import com.example.model.Track
+import com.example.ui.theme.AuraChampagne
 import com.example.ui.theme.AuraCyan
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -321,10 +326,14 @@ fun AppleMusicLyricsStage(
     onSyncLineAt: ((Long) -> Unit)? = null,
     showRomanization: Boolean = false,
     onToggleRomanization: ((Boolean) -> Unit)? = null,
-    onFindOtherLyrics: (() -> Unit)? = null
+    onFindOtherLyrics: (() -> Unit)? = null,
+    singEnabled: Boolean = false,
+    singVocalLevel: Float = 1.0f,
+    onToggleSing: (() -> Unit)? = null,
+    onSingVocalLevelChange: ((Float) -> Unit)? = null
 ) {
     Column(modifier = modifier.fillMaxSize()) {
-        if (onFindOtherLyrics != null || onToggleRomanization != null) {
+        if (onFindOtherLyrics != null || onToggleRomanization != null || onToggleSing != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -391,6 +400,110 @@ fun AppleMusicLyricsStage(
                             maxLines = 1
                         )
                     }
+                }
+                if (onToggleSing != null) {
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (singEnabled) AuraChampagne.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
+                            .border(
+                                0.75.dp,
+                                if (singEnabled) AuraChampagne.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.20f),
+                                RoundedCornerShape(50)
+                            )
+                            .clickable(onClick = onToggleSing)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("apple_sing_toggle_pill"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = stringResource(R.string.apple_sing_label),
+                            tint = if (singEnabled) AuraChampagne else Color.White.copy(alpha = 0.82f),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (singEnabled) {
+                                "${stringResource(R.string.apple_sing_label)} ${(singVocalLevel.coerceIn(0f, 1f) * 100f).toInt()}%"
+                            } else {
+                                stringResource(R.string.apple_sing_label)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (singEnabled) AuraChampagne else Color.White.copy(alpha = 0.86f),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = singEnabled && onSingVocalLevelChange != null,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(180))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White.copy(alpha = 0.09f))
+                    .border(0.75.dp, AuraChampagne.copy(alpha = 0.40f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("apple_sing_slider_container")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.apple_sing_vocal_volume),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AuraChampagne,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "${(singVocalLevel.coerceIn(0f, 1f) * 100f).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MicOff,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Slider(
+                        value = singVocalLevel.coerceIn(0f, 1f),
+                        onValueChange = { onSingVocalLevelChange?.invoke(it) },
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = AuraChampagne,
+                            activeTrackColor = AuraChampagne,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .testTag("apple_sing_vocal_slider")
+                    )
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = null,
+                        tint = AuraChampagne,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }

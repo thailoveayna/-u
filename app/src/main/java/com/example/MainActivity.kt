@@ -861,6 +861,12 @@ private fun AuraMusicAppShell(
                                             },
                                             onPlayDaylist = { viewModel.playDaylist(0) },
                                             onSaveDaylist = viewModel::saveDaylistToLibrary,
+                                            likedSongs = likedSongs,
+                                            analyticsSnapshot = analyticsSnapshot,
+                                            onOpenReplayStats = {
+                                                viewModel.refreshAnalyticsSnapshot()
+                                                showAnalyticsModal = true
+                                            },
                                             isKaraokeMode = isKaraokeMode
                                         )
 
@@ -927,6 +933,7 @@ private fun AuraMusicAppShell(
                                             onPauseAllDownloads = viewModel::pauseAllDownloads,
                                             onResumeAllDownloads = viewModel::resumeAllDownloads,
                                             onRetryFailedDownloads = viewModel::retryFailedDownloads,
+                                            listeningHistory = listeningHistory,
                                             modifier = Modifier.statusBarsPadding()
                                         )
 
@@ -1118,12 +1125,17 @@ private fun AuraMusicAppShell(
                     ) {
                         val currentTrackDownloadStatus = playerState.currentTrack?.id
                             ?.let { downloadStates[it] } ?: DownloadStatus.Idle
+                        val isCurrentLiked = playerState.currentTrack?.id != null &&
+                            playerState.currentTrack?.id in likedTrackIds
+                        LaunchedEffect(playerState.currentTrack?.id, isCurrentLiked) {
+                            com.example.player.AuraPlaybackHost.updateCurrentTrackLiked(isCurrentLiked)
+                        }
                         NowPlayingScreen(
                             playerState = playerState,
                             lyricsState = lyricsState,
                             audioOutputDevice = audioOutputDevice,
                             snowfallEnabled = visualEffects.snowfallEnabled,
-                            isLiked = playerState.currentTrack?.id in likedTrackIds,
+                            isLiked = isCurrentLiked,
                             downloadStatus = currentTrackDownloadStatus,
                             onCollapse = collapsePlayer,
                             onSheetDragStart = onSheetDragStart,
@@ -1187,7 +1199,19 @@ private fun AuraMusicAppShell(
                             onOpenAiDj = { showAiDjModal = true },
                             onSwitchAiDjVibe = { viewModel.startOrSwitchAiDj() },
                             onKeepSmartShuffleTrack = viewModel::keepSmartShuffleTrack,
-                            onSwapSmartShuffleTrack = viewModel::swapSmartShuffleTrack
+                            onSwapSmartShuffleTrack = viewModel::swapSmartShuffleTrack,
+                            onSingVocalLevelChange = viewModel::setAppleSingVocalLevel,
+                            autoplayEnabled = playerState.autoplayEnabled,
+                            onToggleAutoplay = {
+                                viewModel.toggleAutoplay(
+                                    context.getString(R.string.autoplay_on_toast),
+                                    context.getString(R.string.autoplay_off_toast)
+                                )
+                            },
+                            listeningHistory = listeningHistory,
+                            onPlayHistoryTrack = { t, list ->
+                                playTrackForActiveMode(t, list, QueueContext.DISCOVERY, null)
+                            }
                         )
                     }
                 }

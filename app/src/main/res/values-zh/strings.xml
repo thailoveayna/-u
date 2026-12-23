@@ -406,4 +406,27 @@
     <string name="smart_shuffle_badge">✨ 智能推荐</string>
     <string name="smart_shuffle_keep">保留在队列中</string>
     <string name="smart_shuffle_swap">换一首推荐</string>
+    <string name="apple_sing_label">Sing 伴唱</string>
+    <string name="apple_sing_vocal_volume">人声音量</string>
+    <string name="autoplay_infinite_label">无限连播</string>
+    <string name="autoplay_on_toast">已开启无限连播 ∞</string>
+    <string name="autoplay_off_toast">已关闭无限连播 ∞</string>
+    <string name="queue_playing_next_tab">即将播放</string>
+    <string name="queue_history_tab">播放历史</string>
+    <string name="listen_now_mixes_title">为你推荐</string>
+    <string name="listen_now_mixes_subtitle">基于听歌口味的专属电台与 Replay</string>
+    <string name="mix_favorites_title">最爱精选</string>
+    <string name="mix_favorites_subtitle">你收藏与循环最多的歌曲</string>
+    <string name="mix_replay_title">Aura Replay</string>
+    <string name="mix_replay_subtitle">你的热歌榜单与听歌统计</string>
+    <string name="mix_chill_title">放松精选</string>
+    <string name="mix_chill_subtitle">抒情原声与深夜放松旋律</string>
+    <string name="mix_energy_title">活力精选</string>
+    <string name="mix_energy_subtitle">节奏感拉满的活力热歌</string>
+    <string name="smart_playlists_title">智能歌单</string>
+    <string name="smart_top_played_title">最常播放 Top 25</string>
+    <string name="smart_recently_played_title">最近播放</string>
+    <string name="smart_rediscover_title">遗珠重温</string>
+    <string name="notif_like_song">喜欢</string>
+    <string name="notif_unlike_song">已喜欢</string>
 </resources>

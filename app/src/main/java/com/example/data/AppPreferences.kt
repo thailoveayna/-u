@@ -66,6 +66,12 @@ class AppPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_AUTH_PROMPT_SEEN, value).apply()
         }
 
+    var autoplayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTOPLAY_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTOPLAY_ENABLED, value).apply()
+        }
+
     fun setSelectedLanguage(language: AppLanguage, markOnboardingComplete: Boolean = true) {
         prefs.edit().apply {
             putString(KEY_APP_LANGUAGE, language.code)
@@ -439,5 +445,6 @@ class AppPreferences(context: Context) {
         private const val KEY_LANGUAGE_SELECTED = "has_selected_app_language_v1"
         private const val KEY_LYRIC_OFFSETS = "karaoke_lyric_offsets_v1"
         private const val KEY_AUTH_PROMPT_SEEN = "has_seen_auth_prompt_v1"
+        private const val KEY_AUTOPLAY_ENABLED = "autoplay_infinite_enabled"
     }
 }

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +75,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.DownloadStatus
+import com.example.model.ListeningHistoryEntry
 import com.example.model.OfflineTrackRecord
 import com.example.model.Track
 import com.example.model.UserPlaylist
@@ -85,6 +87,7 @@ import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.appleSlidePopIn
+import com.example.ui.components.buildAppleSmartPlaylists
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
@@ -134,17 +137,24 @@ fun LibraryScreen(
     onPauseAllDownloads: () -> Unit = {},
     onResumeAllDownloads: () -> Unit = {},
     onRetryFailedDownloads: () -> Unit = {},
+    listeningHistory: List<ListeningHistoryEntry> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var selectedSmartPlaylistId by remember { mutableStateOf<String?>(null) }
     var showLikedDetail by remember { mutableStateOf(false) }
     var showOfflineDetail by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<UserPlaylist?>(null) }
 
+    val smartPlaylists = remember(likedSongs, listeningHistory) {
+        buildAppleSmartPlaylists(likedSongs, listeningHistory)
+    }
     val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
+    val selectedSmartPlaylist = smartPlaylists.firstOrNull { it.id == selectedSmartPlaylistId }
     val detailRouteKey: String = when {
         selectedPlaylist != null -> "playlist_${selectedPlaylist.id}"
+        selectedSmartPlaylist != null -> "smart_${selectedSmartPlaylist.id}"
         showLikedDetail -> "liked"
         showOfflineDetail -> "offline"
         else -> "root"
@@ -153,6 +163,7 @@ fun LibraryScreen(
     if (detailRouteKey != "root") {
         BackHandler {
             selectedPlaylistId = null
+            selectedSmartPlaylistId = null
             showLikedDetail = false
             showOfflineDetail = false
         }
@@ -183,6 +194,9 @@ fun LibraryScreen(
         val activePlaylist = if (route.startsWith("playlist_")) {
             playlists.firstOrNull { "playlist_${it.id}" == route }
         } else null
+        val activeSmartPlaylist = if (route.startsWith("smart_")) {
+            smartPlaylists.firstOrNull { "smart_${it.id}" == route }
+        } else null
 
         if (activePlaylist != null) {
             PlaylistDetailView(
@@ -209,6 +223,26 @@ fun LibraryScreen(
                     selectedPlaylistId = null
                 },
                 onRemoveTrack = { track -> onRemoveFromPlaylist(activePlaylist, track) }
+            )
+        } else if (activeSmartPlaylist != null) {
+            PlaylistDetailView(
+                title = stringResource(activeSmartPlaylist.titleRes),
+                subtitle = "${activeSmartPlaylist.tracks.size} tracks",
+                tracks = activeSmartPlaylist.tracks,
+                currentTrackId = currentTrackId,
+                likedTrackIds = likedTrackIds,
+                downloadStates = downloadStates,
+                accentColor = activeSmartPlaylist.accent,
+                bottomContentPadding = bottomContentPadding,
+                onBack = { selectedSmartPlaylistId = null },
+                onPlayTrack = onPlayTrack,
+                onToggleLike = onToggleLike,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveOfflineTrack = onRemoveOfflineTrack,
+                onAddToQueue = onAddToQueue,
+                onPrioritizeKtvSong = onPrioritizeKtvSong,
+                onAddToPlaylist = onAddToPlaylist,
+                isKaraokeMode = isKaraokeMode
             )
         } else if (route == "liked") {
             PlaylistDetailView(
@@ -645,6 +679,75 @@ fun LibraryScreen(
                             .animateItem()
                             .appleSlidePopIn(index = idx, key = "local_${track.id}")
                     )
+                }
+            }
+
+            // Smart Playlists Section (auto-derived from listening history & likes)
+            if (smartPlaylists.isNotEmpty()) {
+                item(key = "smart_playlists_header") {
+                    Text(
+                        text = stringResource(R.string.smart_playlists_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = InkPrimary
+                    )
+                }
+                items(smartPlaylists, key = { "smart_${it.id}" }) { sp ->
+                    GlassSurface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem()
+                            .tactilePressScale(pressedScale = 0.97f, enableHaptic = true) { selectedSmartPlaylistId = sp.id }
+                            .testTag("smart_playlist_card_${sp.id}"),
+                        shape = RoundedCornerShape(20.dp),
+                        containerColor = sp.accent.copy(alpha = 0.14f),
+                        borderColor = sp.accent.copy(alpha = 0.42f),
+                        contentPadding = PaddingValues(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(sp.accent.copy(alpha = 0.24f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = sp.icon,
+                                    contentDescription = stringResource(sp.titleRes),
+                                    tint = sp.accent,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(sp.titleRes),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = InkPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${sp.tracks.size} tracks",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = InkSecondary
+                                )
+                            }
+                            IconButton(
+                                onClick = { onPlayTrack(sp.tracks.first(), sp.tracks) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("play_smart_playlist_${sp.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = stringResource(sp.titleRes),
+                                    tint = sp.accent
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

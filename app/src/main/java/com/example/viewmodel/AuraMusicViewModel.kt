@@ -712,6 +712,7 @@ class AuraMusicViewModel(
         SecureDnsBus.configure(initialNet.secureDnsPreset, initialNet.customDnsUrl)
         NetworkQualityHelper.smallArtworkOnMobileData = initialNet.smallArtworkOnMobileData
         playerController.audioQuality = NetworkQualityHelper.effectiveStreamingQuality(appContext, initialNet)
+        playerController.setAutoplayEnabled(appPreferences.autoplayEnabled)
         AuraPlaybackHost.bindUiCallbacks(
             token = this,
             onToast = ::showToast,
@@ -723,6 +724,9 @@ class AuraMusicViewModel(
             onListeningSessionRecorded = { track, listenedMs ->
                 v29Preferences.recordListeningSession(track, listenedMs)
                 _analyticsSnapshot.value = v29Preferences.computeAnalytics(_analyticsRange.value)
+            },
+            onToggleLikeCurrent = {
+                playerController.state.value.currentTrack?.let(::toggleLike)
             }
         )
         // Re-hydrate lyrics immediately if re-attaching to a track already playing in background
@@ -2174,6 +2178,25 @@ class AuraMusicViewModel(
 
     fun setVocalRemoverStrength(strength: Float) {
         KaraokeVocalRemoverBus.setStrength(strength)
+    }
+
+    fun toggleAutoplay(onLabel: String? = null, offLabel: String? = null) {
+        val next = playerController.toggleAutoplay(onLabel, offLabel)
+        appPreferences.autoplayEnabled = next
+    }
+
+    fun setAppleSingVocalLevel(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        if (clamped >= 0.96f) {
+            if (KaraokeVocalRemoverBus.current.enabled) {
+                KaraokeVocalRemoverBus.setEnabled(false)
+            }
+        } else {
+            if (!KaraokeVocalRemoverBus.current.enabled) {
+                KaraokeVocalRemoverBus.setEnabled(true)
+            }
+            KaraokeVocalRemoverBus.setStrength((1f - clamped).coerceIn(0.15f, 1.0f))
+        }
     }
 
     fun toggleTapSyncMode() {

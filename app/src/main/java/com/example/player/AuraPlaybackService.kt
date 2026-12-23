@@ -6,6 +6,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -19,9 +22,12 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.example.MainActivity
 import com.example.R
 import com.google.common.util.concurrent.Futures
@@ -33,12 +39,62 @@ class AuraPlaybackService : MediaSessionService() {
         const val MEDIA_NOTIFICATION_CHANNEL_ID = "aura_media_playback_channel"
         /** RequestMetadata extra carrying the SimpleCache key across the controller→session IPC hop. */
         const val EXTRA_CACHE_KEY = "aura_cache_key"
+        /** Custom MediaSession command action for toggling Favorite/Heart from lockscreen & notification. */
+        const val ACTION_TOGGLE_LIKE = "aura.media.ACTION_TOGGLE_LIKE"
+
+        @Volatile
+        private var activeInstance: AuraPlaybackService? = null
+
+        fun syncLikeButton(isLiked: Boolean) {
+            Handler(Looper.getMainLooper()).post {
+                activeInstance?.applyLikeCustomLayout(isLiked)
+            }
+        }
     }
 
     private var mediaSession: MediaSession? = null
     private var rawExoPlayer: ExoPlayer? = null
 
+    private fun buildLikeCommandButton(isLiked: Boolean): CommandButton {
+        return CommandButton.Builder()
+            .setSessionCommand(SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY))
+            .setIconResId(if (isLiked) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline)
+            .setDisplayName(getString(if (isLiked) R.string.notif_unlike_song else R.string.notif_like_song))
+            .build()
+    }
+
+    private fun applyLikeCustomLayout(isLiked: Boolean) {
+        mediaSession?.setCustomLayout(listOf(buildLikeCommandButton(isLiked)))
+    }
+
     private val sessionCallback = object : MediaSession.Callback {
+        override fun onConnect(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val base = super.onConnect(mediaSession, controller)
+            val sessionCommands = base.availableSessionCommands.buildUpon()
+                .add(SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(mediaSession)
+                .setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(base.availablePlayerCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_TOGGLE_LIKE) {
+                AuraPlaybackHost.invokeToggleLikeFromSession()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(mediaSession, controller, customCommand, args)
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -142,6 +198,8 @@ class AuraPlaybackService : MediaSessionService() {
             .setCallback(sessionCallback)
             .setSessionActivity(sessionActivityPendingIntent)
             .build()
+        activeInstance = this
+        applyLikeCustomLayout(AuraPlaybackHost.isCurrentTrackLiked())
     }
 
     private fun ensurePlaybackNotificationChannel() {
@@ -185,6 +243,7 @@ class AuraPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         AudioSpectrumBus.reset()
         rawExoPlayer?.let { AuraVideoSurfaceHost.detachPlayer(it) }
         mediaSession?.run {

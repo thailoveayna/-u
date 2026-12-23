@@ -406,4 +406,27 @@
     <string name="smart_shuffle_badge">✨ Gợi ý thông minh</string>
     <string name="smart_shuffle_keep">Giữ bài này</string>
     <string name="smart_shuffle_swap">Đổi bài gợi ý khác</string>
+    <string name="apple_sing_label">Hát cùng</string>
+    <string name="apple_sing_vocal_volume">Âm lượng giọng hát</string>
+    <string name="autoplay_infinite_label">Tự phát tiếp</string>
+    <string name="autoplay_on_toast">Đã bật Tự phát tiếp ∞</string>
+    <string name="autoplay_off_toast">Đã tắt Tự phát tiếp ∞</string>
+    <string name="queue_playing_next_tab">Sắp phát</string>
+    <string name="queue_history_tab">Đã phát</string>
+    <string name="listen_now_mixes_title">Dành riêng cho bạn</string>
+    <string name="listen_now_mixes_subtitle">Tuyển tập cá nhân hóa • Replay của bạn</string>
+    <string name="mix_favorites_title">Tuyển tập Yêu thích</string>
+    <string name="mix_favorites_subtitle">Những bài bạn thả tim và nghe lại nhiều</string>
+    <string name="mix_replay_title">Aura Replay</string>
+    <string name="mix_replay_subtitle">Top bài hát và thống kê nghe nhạc</string>
+    <string name="mix_chill_title">Chill Mix</string>
+    <string name="mix_chill_subtitle">Ballad, acoustic và giai điệu thư giãn</string>
+    <string name="mix_energy_title">Năng lượng Mix</string>
+    <string name="mix_energy_subtitle">Nhạc sôi động nạp năng lượng tức thì</string>
+    <string name="smart_playlists_title">Playlist Thông minh</string>
+    <string name="smart_top_played_title">Top 25 Nghe nhiều nhất</string>
+    <string name="smart_recently_played_title">Nghe gần đây</string>
+    <string name="smart_rediscover_title">Khám phá lại</string>
+    <string name="notif_like_song">Yêu thích</string>
+    <string name="notif_unlike_song">Đã thích</string>
 </resources>

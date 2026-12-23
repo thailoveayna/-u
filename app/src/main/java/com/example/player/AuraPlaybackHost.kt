@@ -32,6 +32,12 @@ object AuraPlaybackHost {
     private var onTrackChangedCallback: ((Track) -> Unit)? = null
 
     @Volatile
+    private var onToggleLikeCurrentCallback: (() -> Unit)? = null
+
+    @Volatile
+    private var currentTrackLiked: Boolean = false
+
+    @Volatile
     private var sharedYouTubeService: YouTubeMusicService? = null
 
     fun sharedYouTubeService(): YouTubeMusicService {
@@ -69,15 +75,28 @@ object AuraPlaybackHost {
         onToast: (String) -> Unit,
         onTrackChanged: (Track) -> Unit,
         shouldAutoSkipTrack: ((Track) -> Boolean)?,
-        onListeningSessionRecorded: ((Track, Long) -> Unit)?
+        onListeningSessionRecorded: ((Track, Long) -> Unit)?,
+        onToggleLikeCurrent: (() -> Unit)? = null
     ) {
         synchronized(lock) {
             activeCallbackToken = token
             onToastCallback = onToast
             onTrackChangedCallback = onTrackChanged
+            onToggleLikeCurrentCallback = onToggleLikeCurrent
             controller?.shouldAutoSkipTrack = shouldAutoSkipTrack
             controller?.onListeningSessionRecorded = onListeningSessionRecorded
         }
+    }
+
+    fun invokeToggleLikeFromSession() {
+        onToggleLikeCurrentCallback?.invoke()
+    }
+
+    fun isCurrentTrackLiked(): Boolean = currentTrackLiked
+
+    fun updateCurrentTrackLiked(isLiked: Boolean) {
+        currentTrackLiked = isLiked
+        AuraPlaybackService.syncLikeButton(isLiked)
     }
 
     /**
@@ -90,6 +109,7 @@ object AuraPlaybackHost {
                 activeCallbackToken = null
                 onToastCallback = null
                 onTrackChangedCallback = null
+                onToggleLikeCurrentCallback = null
                 controller?.shouldAutoSkipTrack = null
                 controller?.onListeningSessionRecorded = null
             }
@@ -103,6 +123,7 @@ object AuraPlaybackHost {
                 activeCallbackToken = null
                 onToastCallback = null
                 onTrackChangedCallback = null
+                onToggleLikeCurrentCallback = null
                 controller?.shouldAutoSkipTrack = null
                 controller?.onListeningSessionRecorded = null
             }

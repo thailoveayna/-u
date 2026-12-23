@@ -104,6 +104,7 @@ data class PlayerState(
     val audioCodecLabel: String? = null,
     val isVideoModeActive: Boolean = false,
     val isLoadingVideoStream: Boolean = false,
+    val autoplayEnabled: Boolean = true,
     val lastError: String? = null
 )
 
@@ -1134,12 +1135,52 @@ class AuraPlayerController(
         updateAmbientPalette(track)
         loadAndPlayTrack(track)
 
-        fetchAndMergeRelatedTracks(
-            seed = track,
-            insertAfterCurrent = context == QueueContext.LIBRARY_PLAYLIST,
-            replaceExistingRelated = true,
-            forceRefresh = false
-        )
+        if (_state.value.autoplayEnabled) {
+            fetchAndMergeRelatedTracks(
+                seed = track,
+                insertAfterCurrent = context == QueueContext.LIBRARY_PLAYLIST,
+                replaceExistingRelated = true,
+                forceRefresh = false
+            )
+        }
+    }
+
+    fun setAutoplayEnabled(enabled: Boolean, toastLabel: String? = null) {
+        if (!enabled) {
+            relatedQueueJob?.cancel()
+            val current = _state.value
+            val curIdx = current.currentIndex.coerceAtLeast(0)
+            val filteredQueue = current.queue.filterIndexed { idx, track ->
+                idx <= curIdx || track.id !in current.relatedTrackIds
+            }
+            val keptRelatedIds = current.relatedTrackIds.filterTo(mutableSetOf()) { id ->
+                filteredQueue.any { it.id == id }
+            }
+            if (preloadedDeck != null && filteredQueue.none { it.id == preloadedDeck?.track?.id }) {
+                releasePreloadedDeck()
+            }
+            plannedShuffleNextIndex = null
+            _state.update {
+                it.copy(
+                    autoplayEnabled = false,
+                    queue = filteredQueue,
+                    relatedTrackIds = keptRelatedIds,
+                    isLoadingRelated = false
+                )
+            }
+        } else {
+            _state.update { it.copy(autoplayEnabled = true) }
+            maybeAutoExtendRelatedQueue()
+        }
+        if (!toastLabel.isNullOrBlank()) {
+            onToast(toastLabel)
+        }
+    }
+
+    fun toggleAutoplay(onLabel: String? = null, offLabel: String? = null): Boolean {
+        val next = !_state.value.autoplayEnabled
+        setAutoplayEnabled(next, if (next) onLabel else offLabel)
+        return next
     }
 
     fun refreshRelatedQueue() {
@@ -1165,6 +1206,7 @@ class AuraPlayerController(
 
         _state.update {
             it.copy(
+                autoplayEnabled = true,
                 queue = prefix + keptUpcoming,
                 currentIndex = currentIdx,
                 relatedTrackIds = it.relatedTrackIds - removedRelatedIds,
@@ -1185,6 +1227,7 @@ class AuraPlayerController(
 
     private fun maybeAutoExtendRelatedQueue() {
         val current = _state.value
+        if (!current.autoplayEnabled) return
         val seed = current.currentTrack ?: return
         if (current.repeatMode == RepeatMode.ONE) return
         if (current.isLoadingRelated || relatedQueueJob?.isActive == true) return
