@@ -771,7 +771,7 @@ class AuraMusicViewModel(
             val cachedStartup = appPreferences.loadCachedHomeTracks(startupRegionCode, MoodCategory.ALL.name)
             if (cachedStartup.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
-                    if (_homeState.value.tracks.isEmpty()) {
+                    if (_homeState.value.quickPicks.isEmpty() && _homeState.value.trendingTracks.isEmpty()) {
                         applyHomeTracks(
                             mood = MoodCategory.ALL,
                             allTracks = cachedStartup,
