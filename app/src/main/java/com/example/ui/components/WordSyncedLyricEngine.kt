@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -169,14 +170,22 @@ private fun AppleMusicGlowWordToken(
 ) {
     var wordWidthPx by remember(keyToken) { mutableFloatStateOf(0f) }
 
-    val posMs = smoothPositionState.value
-    val rawProgress = when {
-        forceLit -> 1f
-        posMs <= word.startMs -> 0f
-        posMs >= word.endMs -> 1f
-        else -> {
-            val span = (word.endMs - word.startMs).coerceAtLeast(1L).toFloat()
-            ((posMs - word.startMs).toFloat() / span).coerceIn(0f, 1f)
+    val rawProgress by remember(keyToken, word.startMs, word.endMs, forceLit) {
+        derivedStateOf {
+            if (forceLit) 1f
+            else {
+                val posMs = smoothPositionState.value
+                when {
+                    posMs <= word.startMs -> 0f
+                    posMs >= word.endMs -> 1f
+                    else -> {
+                        val span = (word.endMs - word.startMs).coerceAtLeast(1L).toFloat()
+                        val raw = ((posMs - word.startMs).toFloat() / span).coerceIn(0f, 1f)
+                        val quantized = (raw * 60f).toInt() / 60f
+                        quantized.coerceIn(0.005f, 0.995f)
+                    }
+                }
+            }
         }
     }
 
@@ -263,12 +272,21 @@ fun ProgressiveSingleLineLyricText(
         computeWordCharacterBounds(line)
     }
 
-    val posMs = smoothPositionState.value
-    val lineProgress = computeProsodyLineProgress(
-        line = line,
-        wordCharBounds = wordCharBounds,
-        posMs = posMs
-    )
+    val lineProgress by remember(line, wordCharBounds) {
+        derivedStateOf {
+            val posMs = smoothPositionState.value
+            val raw = computeProsodyLineProgress(
+                line = line,
+                wordCharBounds = wordCharBounds,
+                posMs = posMs
+            )
+            when {
+                raw <= 0.002f -> 0f
+                raw >= 0.998f -> 1f
+                else -> ((raw * 80f).toInt() / 80f).coerceIn(0.005f, 0.995f)
+            }
+        }
+    }
 
     val baseStyle = MaterialTheme.typography.bodyMedium.copy(
         fontSize = 14.5.sp,

@@ -24,10 +24,10 @@ class AppPreferences(context: Context) {
 
     private val _visualEffects = MutableStateFlow(
         VisualEffectsPrefs(
-            snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, true),
+            snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, false),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
             fadeTransitionEnabled = prefs.getBoolean(KEY_FADE_ENABLED, true),
-            fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 3000).coerceIn(600, 6000)
+            fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 3000).coerceIn(600, 12_000)
         )
     )
     val visualEffects: StateFlow<VisualEffectsPrefs> = _visualEffects.asStateFlow()
@@ -64,6 +64,12 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_AUTH_PROMPT_SEEN, false)
         set(value) {
             prefs.edit().putBoolean(KEY_AUTH_PROMPT_SEEN, value).apply()
+        }
+
+    var autoplayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTOPLAY_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTOPLAY_ENABLED, value).apply()
         }
 
     fun setSelectedLanguage(language: AppLanguage, markOnboardingComplete: Boolean = true) {
@@ -212,7 +218,15 @@ class AppPreferences(context: Context) {
             bandGainsDb = bands,
             bassBoost = bassBoost,
             virtualizer = virtualizer,
-            preampDb = preampDb
+            preampDb = preampDb,
+            monoAudio = prefs.getBoolean(KEY_EQ_MONO_AUDIO, false),
+            stereoBalance = prefs.getFloat(KEY_EQ_STEREO_BALANCE, 0f).coerceIn(-1f, 1f),
+            headphoneCrossfeed = prefs.getBoolean(KEY_EQ_CROSSFEED, false),
+            nightMode = prefs.getBoolean(KEY_EQ_NIGHT_MODE, false),
+            chorusDepth = prefs.getFloat(KEY_EQ_CHORUS_DEPTH, 0f).coerceIn(0f, 1f),
+            flangerDepth = prefs.getFloat(KEY_EQ_FLANGER_DEPTH, 0f).coerceIn(0f, 1f),
+            distortionDrive = prefs.getFloat(KEY_EQ_DISTORTION_DRIVE, 0f).coerceIn(0f, 1f),
+            soundCheck = prefs.getBoolean(KEY_EQ_SOUND_CHECK, false)
         )
     }
 
@@ -224,6 +238,14 @@ class AppPreferences(context: Context) {
             .putFloat(KEY_EQ_BASS_BOOST, settings.bassBoost)
             .putFloat(KEY_EQ_VIRTUALIZER, settings.virtualizer)
             .putFloat(KEY_EQ_PREAMP_DB, settings.preampDb)
+            .putBoolean(KEY_EQ_MONO_AUDIO, settings.monoAudio)
+            .putFloat(KEY_EQ_STEREO_BALANCE, settings.stereoBalance.coerceIn(-1f, 1f))
+            .putBoolean(KEY_EQ_CROSSFEED, settings.headphoneCrossfeed)
+            .putBoolean(KEY_EQ_NIGHT_MODE, settings.nightMode)
+            .putFloat(KEY_EQ_CHORUS_DEPTH, settings.chorusDepth.coerceIn(0f, 1f))
+            .putFloat(KEY_EQ_FLANGER_DEPTH, settings.flangerDepth.coerceIn(0f, 1f))
+            .putFloat(KEY_EQ_DISTORTION_DRIVE, settings.distortionDrive.coerceIn(0f, 1f))
+            .putBoolean(KEY_EQ_SOUND_CHECK, settings.soundCheck)
             .apply()
     }
 
@@ -409,11 +431,20 @@ class AppPreferences(context: Context) {
         private const val KEY_EQ_BASS_BOOST = "eq_bass_boost"
         private const val KEY_EQ_VIRTUALIZER = "eq_virtualizer"
         private const val KEY_EQ_PREAMP_DB = "eq_preamp_db"
+        private const val KEY_EQ_MONO_AUDIO = "eq_mono_audio"
+        private const val KEY_EQ_STEREO_BALANCE = "eq_stereo_balance"
+        private const val KEY_EQ_CROSSFEED = "eq_headphone_crossfeed"
+        private const val KEY_EQ_NIGHT_MODE = "eq_night_mode"
+        private const val KEY_EQ_CHORUS_DEPTH = "eq_chorus_depth"
+        private const val KEY_EQ_FLANGER_DEPTH = "eq_flanger_depth"
+        private const val KEY_EQ_DISTORTION_DRIVE = "eq_distortion_drive"
+        private const val KEY_EQ_SOUND_CHECK = "eq_sound_check"
         private const val KEY_STREAM_URL_CACHE = "persisted_stream_url_cache_v1"
         private const val KEY_LISTENING_HISTORY = "listening_history_v1"
         private const val KEY_APP_LANGUAGE = "selected_app_language_v1"
         private const val KEY_LANGUAGE_SELECTED = "has_selected_app_language_v1"
         private const val KEY_LYRIC_OFFSETS = "karaoke_lyric_offsets_v1"
         private const val KEY_AUTH_PROMPT_SEEN = "has_seen_auth_prompt_v1"
+        private const val KEY_AUTOPLAY_ENABLED = "autoplay_infinite_enabled"
     }
 }

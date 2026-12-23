@@ -64,6 +64,7 @@ import com.example.data.SeasonalEventInfo
 import com.example.model.AppExperienceMode
 import com.example.model.CuratedSoundCloudPlaylist
 import com.example.model.DownloadStatus
+import com.example.model.AnalyticsSnapshot
 import com.example.model.ListeningHistoryEntry
 import com.example.model.LocalAppLanguage
 import com.example.model.MoodCategory
@@ -71,9 +72,11 @@ import com.example.model.Track
 import com.example.model.formatDuration
 import com.example.model.isKaraokeBeat
 import com.example.model.localizedLabel
+import com.example.ui.components.AppleListenNowMixesSection
 import com.example.ui.components.AuraAccountInfo
 import com.example.ui.components.AuraAiDjHomeCard
 import com.example.ui.components.DaylistHomeHeroCard
+import com.example.ui.components.buildApplePersonalMixes
 import com.example.ui.components.FestiveSnowflakeClusterCanvas
 import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
@@ -574,10 +577,22 @@ fun HomeScreen(
     onOpenDaylist: () -> Unit = {},
     onPlayDaylist: () -> Unit = {},
     onSaveDaylist: () -> Unit = {},
+    likedSongs: List<Track> = emptyList(),
+    analyticsSnapshot: AnalyticsSnapshot = AnalyticsSnapshot(),
+    onOpenReplayStats: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val quickPickQueue = (homeState.quickPicks + homeState.trendingTracks).distinctBy { it.id }
     val spotlightTrack = homeState.quickPicks.firstOrNull() ?: homeState.trendingTracks.firstOrNull()
+    val personalMixes = androidx.compose.runtime.remember(
+        likedSongs,
+        listeningHistory,
+        homeState.quickPicks,
+        homeState.trendingTracks,
+        analyticsSnapshot.totalListenedMs
+    ) {
+        buildApplePersonalMixes(likedSongs, listeningHistory, quickPickQueue, analyticsSnapshot)
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -615,6 +630,15 @@ fun HomeScreen(
                         onOpenDetail = onOpenDaylist,
                         onPlayDaylist = onPlayDaylist,
                         onSaveDaylist = onSaveDaylist
+                    )
+                }
+            }
+            if (personalMixes.isNotEmpty()) {
+                item(key = "apple_listen_now_mixes") {
+                    AppleListenNowMixesSection(
+                        mixes = personalMixes,
+                        onPlayMix = { mix -> mix.tracks.firstOrNull()?.let { onPlayTrack(it, mix.tracks) } },
+                        onOpenReplayStats = onOpenReplayStats
                     )
                 }
             }

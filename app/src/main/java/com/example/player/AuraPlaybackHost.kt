@@ -31,12 +31,31 @@ object AuraPlaybackHost {
     @Volatile
     private var onTrackChangedCallback: ((Track) -> Unit)? = null
 
+    @Volatile
+    private var onToggleLikeCurrentCallback: (() -> Unit)? = null
+
+    @Volatile
+    private var currentTrackLiked: Boolean = false
+
+    @Volatile
+    private var sharedYouTubeService: YouTubeMusicService? = null
+
+    fun sharedYouTubeService(): YouTubeMusicService {
+        sharedYouTubeService?.let { return it }
+        return synchronized(lock) {
+            sharedYouTubeService ?: YouTubeMusicService().also { sharedYouTubeService = it }
+        }
+    }
+
     fun getOrCreate(
         appContext: Context,
         youtubeService: YouTubeMusicService
     ): AuraPlayerController {
         controller?.let { return it }
         return synchronized(lock) {
+            if (sharedYouTubeService == null) {
+                sharedYouTubeService = youtubeService
+            }
             controller ?: AuraPlayerController(
                 appContext = appContext.applicationContext,
                 youtubeService = youtubeService,
@@ -56,15 +75,28 @@ object AuraPlaybackHost {
         onToast: (String) -> Unit,
         onTrackChanged: (Track) -> Unit,
         shouldAutoSkipTrack: ((Track) -> Boolean)?,
-        onListeningSessionRecorded: ((Track, Long) -> Unit)?
+        onListeningSessionRecorded: ((Track, Long) -> Unit)?,
+        onToggleLikeCurrent: (() -> Unit)? = null
     ) {
         synchronized(lock) {
             activeCallbackToken = token
             onToastCallback = onToast
             onTrackChangedCallback = onTrackChanged
+            onToggleLikeCurrentCallback = onToggleLikeCurrent
             controller?.shouldAutoSkipTrack = shouldAutoSkipTrack
             controller?.onListeningSessionRecorded = onListeningSessionRecorded
         }
+    }
+
+    fun invokeToggleLikeFromSession() {
+        onToggleLikeCurrentCallback?.invoke()
+    }
+
+    fun isCurrentTrackLiked(): Boolean = currentTrackLiked
+
+    fun updateCurrentTrackLiked(isLiked: Boolean) {
+        currentTrackLiked = isLiked
+        AuraPlaybackService.syncLikeButton(isLiked)
     }
 
     /**
@@ -77,6 +109,9 @@ object AuraPlaybackHost {
                 activeCallbackToken = null
                 onToastCallback = null
                 onTrackChangedCallback = null
+                onToggleLikeCurrentCallback = null
+                controller?.shouldAutoSkipTrack = null
+                controller?.onListeningSessionRecorded = null
             }
         }
         controller?.setUiInForeground(false)
@@ -88,6 +123,9 @@ object AuraPlaybackHost {
                 activeCallbackToken = null
                 onToastCallback = null
                 onTrackChangedCallback = null
+                onToggleLikeCurrentCallback = null
+                controller?.shouldAutoSkipTrack = null
+                controller?.onListeningSessionRecorded = null
             }
         }
         controller?.stopPlayback()

@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Add
@@ -707,7 +708,7 @@ fun ServerSettingsModal(
                                     .padding(start = 30.dp, bottom = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                val durations = listOf(1800 to "1.8s", 3000 to "3.0s", 5000 to "5.0s")
+                                val durations = listOf(1800 to "1.8s", 3000 to "3.0s", 5000 to "5.0s", 8000 to "8.0s", 12000 to "12s")
                                 durations.forEach { (ms, label) ->
                                     val selected = visualEffects.fadeDurationMs == ms
                                     GlassSurface(
@@ -761,6 +762,72 @@ fun ServerSettingsModal(
                                 ),
                                 modifier = Modifier.testTag("snowfall_toggle_switch")
                             )
+                        }
+
+                        HorizontalDivider(color = GlassBorderSubtle)
+
+                        val cacheContext = androidx.compose.ui.platform.LocalContext.current
+                        val cacheScope = androidx.compose.runtime.rememberCoroutineScope()
+                        var cacheBytes by remember { mutableStateOf<Long?>(null) }
+                        var isClearingCache by remember { mutableStateOf(false) }
+                        androidx.compose.runtime.LaunchedEffect(Unit) {
+                            cacheBytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.example.player.AuraMediaCache.getStreamingCacheSizeBytes(cacheContext)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Storage,
+                                contentDescription = null,
+                                tint = AuraCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.streaming_cache_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkPrimary
+                                )
+                                Text(
+                                    text = cacheBytes?.let { com.example.model.formatFileSize(it) } ?: "…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary
+                                )
+                            }
+                            GlassSurface(
+                                shape = RoundedCornerShape(50),
+                                containerColor = if (isClearingCache) GlassFillDark else accentColor.copy(alpha = 0.22f),
+                                borderColor = if (isClearingCache) GlassBorderSubtle else accentColor.copy(alpha = 0.55f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.clickable(enabled = !isClearingCache) {
+                                    isClearingCache = true
+                                    cacheScope.launch {
+                                        val freed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.example.player.AuraMediaCache.clearStreamingCache(cacheContext)
+                                        }
+                                        val remaining = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.example.player.AuraMediaCache.getStreamingCacheSizeBytes(cacheContext)
+                                        }
+                                        cacheBytes = remaining
+                                        isClearingCache = false
+                                        android.widget.Toast.makeText(
+                                            cacheContext,
+                                            cacheContext.getString(R.string.streaming_cache_cleared, com.example.model.formatFileSize(freed)),
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.streaming_cache_clear),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                            }
                         }
 
                         HorizontalDivider(color = GlassBorderSubtle)

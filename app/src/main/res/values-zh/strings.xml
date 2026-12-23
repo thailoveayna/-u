@@ -31,6 +31,7 @@
     <string name="create_playlist">新建歌单</string>
     <string name="add_to_playlist">添加到歌单</string>
     <string name="add_to_queue">添加到播放队列</string>
+    <string name="play_next">下一首播放</string>
     <string name="empty_lyrics">暂未找到此歌曲的同步歌词。</string>
     <string name="empty_queue">已点歌单为空，快去点几首歌吧！</string>
     <string name="empty_liked">点击红心收藏你的拿手好歌。</string>
@@ -299,6 +300,10 @@
     <string name="v29_fx_mono_audio">单声道输出</string>
     <string name="v29_fx_crossfeed">耳机声场交叉</string>
     <string name="v29_fx_night_mode">夜间动态压缩</string>
+    <string name="sound_check_label">音量平衡 (Sound Check)</string>
+    <string name="streaming_cache_title">流媒体缓存</string>
+    <string name="streaming_cache_clear">清理</string>
+    <string name="streaming_cache_cleared">已释放 %1$s 流媒体缓存</string>
     <string name="v29_fx_balance">左右声道平衡</string>
     <string name="v29_fx_chorus">合唱 Chorus</string>
     <string name="v29_fx_flanger">镶边 Flanger</string>
@@ -401,4 +406,27 @@
     <string name="smart_shuffle_badge">✨ 智能推荐</string>
     <string name="smart_shuffle_keep">保留在队列中</string>
     <string name="smart_shuffle_swap">换一首推荐</string>
+    <string name="apple_sing_label">Sing 伴唱</string>
+    <string name="apple_sing_vocal_volume">人声音量</string>
+    <string name="autoplay_infinite_label">无限连播</string>
+    <string name="autoplay_on_toast">已开启无限连播 ∞</string>
+    <string name="autoplay_off_toast">已关闭无限连播 ∞</string>
+    <string name="queue_playing_next_tab">即将播放</string>
+    <string name="queue_history_tab">播放历史</string>
+    <string name="listen_now_mixes_title">为你推荐</string>
+    <string name="listen_now_mixes_subtitle">基于听歌口味的专属电台与 Replay</string>
+    <string name="mix_favorites_title">最爱精选</string>
+    <string name="mix_favorites_subtitle">你收藏与循环最多的歌曲</string>
+    <string name="mix_replay_title">Aura Replay</string>
+    <string name="mix_replay_subtitle">你的热歌榜单与听歌统计</string>
+    <string name="mix_chill_title">放松精选</string>
+    <string name="mix_chill_subtitle">抒情原声与深夜放松旋律</string>
+    <string name="mix_energy_title">活力精选</string>
+    <string name="mix_energy_subtitle">节奏感拉满的活力热歌</string>
+    <string name="smart_playlists_title">智能歌单</string>
+    <string name="smart_top_played_title">最常播放 Top 25</string>
+    <string name="smart_recently_played_title">最近播放</string>
+    <string name="smart_rediscover_title">遗珠重温</string>
+    <string name="notif_like_song">喜欢</string>
+    <string name="notif_unlike_song">已喜欢</string>
 </resources>

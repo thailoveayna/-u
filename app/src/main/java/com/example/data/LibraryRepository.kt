@@ -152,7 +152,7 @@ class LocalGuestLibraryRepository(context: Context) : LibraryRepository {
     override suspend fun recordSearchQuery(query: String): Result<Unit> {
         val clean = query.trim().take(150)
         if (clean.isEmpty()) return Result.success(Unit)
-        val id = sanitizeFirestoreId("q_${clean.lowercase()}")
+        val id = com.example.model.searchHistoryDocId(clean)
         val updated = (listOf(SearchHistoryEntry(id = id, query = clean)) +
             _searchHistory.value.filterNot { it.id == id }).take(15)
         _searchHistory.value = updated

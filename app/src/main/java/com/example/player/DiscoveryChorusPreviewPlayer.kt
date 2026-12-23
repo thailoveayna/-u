@@ -230,7 +230,7 @@ class DiscoveryChorusPreviewPlayer(
             TrackSource.DEMO -> DemoCatalog.ensurePlayableDemoUri(appContext, track)
             TrackSource.SOUNDCLOUD -> {
                 val res = youtubeService.extractSoundCloudStream(track.streamUrl, quality)
-                fallbackUrls.addAll(res.fallbackUrls)
+                if (activeTrack?.id == track.id) fallbackUrls.addAll(res.fallbackUrls)
                 res.streamUrl?.let(Uri::parse)
             }
             TrackSource.PIPED -> {
@@ -238,7 +238,7 @@ class DiscoveryChorusPreviewPlayer(
                     Uri.parse(track.streamUrl)
                 } else {
                     val res = youtubeService.extractAudioStream(track.id, quality)
-                    fallbackUrls.addAll(res.fallbackUrls)
+                    if (activeTrack?.id == track.id) fallbackUrls.addAll(res.fallbackUrls)
                     res.streamUrl?.let(Uri::parse)
                 }
             }
@@ -288,7 +288,7 @@ class DiscoveryChorusPreviewPlayer(
                         )
                     }
                 }
-                delay(65L)
+                delay(if (player?.isPlaying == true) 65L else 500L)
             }
         }
     }
@@ -322,7 +322,7 @@ class DiscoveryChorusPreviewPlayer(
         tickerJob = null
         activeTrack = null
         fallbackUrls.clear()
-        scope.launch(Dispatchers.Main) {
+        runOnMainNow {
             previewPlayer?.let { p ->
                 p.pause()
                 p.stop()
@@ -343,9 +343,22 @@ class DiscoveryChorusPreviewPlayer(
 
     fun release() {
         stopPreview()
-        scope.launch(Dispatchers.Main) {
+        runOnMainNow {
             previewPlayer?.release()
             previewPlayer = null
+        }
+    }
+
+    /**
+     * Executes [block] immediately when already on the main thread, otherwise posts it to the main
+     * looper. Unlike `scope.launch`, this still runs after `viewModelScope` was cancelled, which is
+     * exactly the situation inside `ViewModel.onCleared()`.
+     */
+    private fun runOnMainNow(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            runCatching(block)
+        } else {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { runCatching(block) }
         }
     }
 

@@ -52,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,7 +71,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -217,8 +220,13 @@ fun AuraMusicRoot() {
                     onAuthSuccess = {
                         prefs.hasSeenAuthPrompt = true
                         hasSeenAuthPrompt = true
-                        sessionNonce += 1
-                        currentUser = auth?.currentUser
+                        val nextUser = auth?.currentUser
+                        if (nextUser?.uid != currentUser?.uid) {
+                            sessionNonce += 1
+                            currentUser = nextUser
+                        } else if (auth == null) {
+                            sessionNonce += 1
+                        }
                     },
                     onContinueAsGuest = {
                         prefs.hasSeenAuthPrompt = true
@@ -249,15 +257,20 @@ fun AuraMusicRoot() {
                 onSignedInFromShell = {
                     prefs.hasSeenAuthPrompt = true
                     hasSeenAuthPrompt = true
-                    sessionNonce += 1
-                    currentUser = auth?.currentUser
+                    val nextUser = auth?.currentUser
+                    if (nextUser?.uid != currentUser?.uid) {
+                        sessionNonce += 1
+                        currentUser = nextUser
+                    }
                 },
                 onSignedOutToAuth = {
                     // Stay in Guest mode inside the app — never trap the user behind the first-launch login screen again
                     prefs.hasSeenAuthPrompt = true
                     hasSeenAuthPrompt = true
-                    sessionNonce += 1
-                    currentUser = null
+                    if (currentUser != null) {
+                        sessionNonce += 1
+                        currentUser = null
+                    }
                 }
             )
         }
@@ -781,7 +794,7 @@ private fun AuraMusicAppShell(
                         ) {
                             HorizontalPager(
                                 state = pagerState,
-                                beyondViewportPageCount = 1,
+                                beyondViewportPageCount = 0,
                                 userScrollEnabled = selectedTab != MainNavTab.DISCOVER,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
@@ -851,6 +864,12 @@ private fun AuraMusicAppShell(
                                             },
                                             onPlayDaylist = { viewModel.playDaylist(0) },
                                             onSaveDaylist = viewModel::saveDaylistToLibrary,
+                                            likedSongs = likedSongs,
+                                            analyticsSnapshot = analyticsSnapshot,
+                                            onOpenReplayStats = {
+                                                viewModel.refreshAnalyticsSnapshot()
+                                                showAnalyticsModal = true
+                                            },
                                             isKaraokeMode = isKaraokeMode
                                         )
 
@@ -917,6 +936,7 @@ private fun AuraMusicAppShell(
                                             onPauseAllDownloads = viewModel::pauseAllDownloads,
                                             onResumeAllDownloads = viewModel::resumeAllDownloads,
                                             onRetryFailedDownloads = viewModel::retryFailedDownloads,
+                                            listeningHistory = listeningHistory,
                                             modifier = Modifier.statusBarsPadding()
                                         )
 
@@ -1108,12 +1128,17 @@ private fun AuraMusicAppShell(
                     ) {
                         val currentTrackDownloadStatus = playerState.currentTrack?.id
                             ?.let { downloadStates[it] } ?: DownloadStatus.Idle
+                        val isCurrentLiked = playerState.currentTrack?.id != null &&
+                            playerState.currentTrack?.id in likedTrackIds
+                        LaunchedEffect(playerState.currentTrack?.id, isCurrentLiked) {
+                            com.example.player.AuraPlaybackHost.updateCurrentTrackLiked(isCurrentLiked)
+                        }
                         NowPlayingScreen(
                             playerState = playerState,
                             lyricsState = lyricsState,
                             audioOutputDevice = audioOutputDevice,
                             snowfallEnabled = visualEffects.snowfallEnabled,
-                            isLiked = playerState.currentTrack?.id in likedTrackIds,
+                            isLiked = isCurrentLiked,
                             downloadStatus = currentTrackDownloadStatus,
                             onCollapse = collapsePlayer,
                             onSheetDragStart = onSheetDragStart,
@@ -1177,7 +1202,19 @@ private fun AuraMusicAppShell(
                             onOpenAiDj = { showAiDjModal = true },
                             onSwitchAiDjVibe = { viewModel.startOrSwitchAiDj() },
                             onKeepSmartShuffleTrack = viewModel::keepSmartShuffleTrack,
-                            onSwapSmartShuffleTrack = viewModel::swapSmartShuffleTrack
+                            onSwapSmartShuffleTrack = viewModel::swapSmartShuffleTrack,
+                            onSingVocalLevelChange = viewModel::setAppleSingVocalLevel,
+                            autoplayEnabled = playerState.autoplayEnabled,
+                            onToggleAutoplay = {
+                                viewModel.toggleAutoplay(
+                                    context.getString(R.string.autoplay_on_toast),
+                                    context.getString(R.string.autoplay_off_toast)
+                                )
+                            },
+                            listeningHistory = listeningHistory,
+                            onPlayHistoryTrack = { t, list ->
+                                playTrackForActiveMode(t, list, QueueContext.DISCOVERY, null)
+                            }
                         )
                     }
                 }
@@ -1239,6 +1276,7 @@ private fun AuraMusicAppShell(
                     onChangeStereoBalance = viewModel::setEqualizerStereoBalance,
                     onToggleCrossfeed = viewModel::setEqualizerCrossfeed,
                     onToggleNightMode = viewModel::setEqualizerNightMode,
+                    onToggleSoundCheck = viewModel::setEqualizerSoundCheck,
                     onChangeChorusDepth = viewModel::setEqualizerChorusDepth,
                     onChangeFlangerDepth = viewModel::setEqualizerFlangerDepth,
                     onChangeDistortionDrive = viewModel::setEqualizerDistortionDrive
@@ -1420,11 +1458,20 @@ private fun AuraMusicAppShell(
 
             if (showFindOtherLyricsModal) {
                 val activeTrack = playerState.currentTrack
+                val hasPinnedOverride by produceState(initialValue = false, activeTrack?.id, lyricsState) {
+                    value = if (activeTrack != null) {
+                        withContext(Dispatchers.IO) {
+                            viewModel.hasPinnedLyricsForTrack(activeTrack.id)
+                        }
+                    } else {
+                        false
+                    }
+                }
                 FindOtherLyricsModal(
                     trackTitle = activeTrack?.title.orEmpty(),
                     candidates = lyricsCandidates,
                     isLoading = isSearchingLyricsCandidates,
-                    hasPinnedOverride = activeTrack != null && viewModel.hasPinnedLyricsForTrack(activeTrack.id),
+                    hasPinnedOverride = hasPinnedOverride,
                     accentColor = accentColor,
                     onSelectCandidate = { candidate ->
                         viewModel.pinLyricsCandidate(candidate)

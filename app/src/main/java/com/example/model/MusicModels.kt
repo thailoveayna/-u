@@ -240,3 +240,17 @@ fun sanitizeFirestoreId(raw: String): String {
         .take(100)
     return if (cleaned.isNotEmpty()) cleaned else "item_${raw.hashCode().toUInt()}"
 }
+
+fun searchHistoryDocId(query: String): String {
+    val normalized = query.trim().lowercase(java.util.Locale.ROOT)
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(normalized.toByteArray(Charsets.UTF_8))
+    val hex = buildString(32) {
+        for (i in 0 until 16) {
+            val b = digest[i].toInt() and 0xFF
+            append("0123456789abcdef"[b ushr 4])
+            append("0123456789abcdef"[b and 0x0F])
+        }
+    }
+    return "q_$hex"
+}

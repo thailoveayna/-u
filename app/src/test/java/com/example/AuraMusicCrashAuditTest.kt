@@ -80,10 +80,19 @@ class AuraMusicCrashAuditTest {
 
         // Verify AuthScreen launcher artwork drawable loads cleanly
         assertNotNull(ResourcesCompat.getDrawable(baseContext.resources, R.drawable.ic_aura_launcher_art_1797306503917, null))
+        assertNotNull(ResourcesCompat.getDrawable(baseContext.resources, R.drawable.ic_notif_heart_filled, null))
+        assertNotNull(ResourcesCompat.getDrawable(baseContext.resources, R.drawable.ic_notif_heart_outline, null))
 
-        // Verify Firebase strings exist
+        // Verify Firebase strings exist (default_web_client_id is generated only when google-services.json is present)
         assertTrue(baseContext.getString(R.string.firestore_database_id).isNotBlank())
-        assertTrue(baseContext.getString(R.string.default_web_client_id).isNotBlank())
+        val webClientIdRes = baseContext.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            baseContext.packageName
+        )
+        if (webClientIdRes != 0) {
+            assertTrue(baseContext.getString(webClientIdRes).isNotBlank())
+        }
 
         // Verify every localized string and format string across en, vi, zh, ja
         AppLanguage.entries.forEach { lang ->
@@ -107,6 +116,10 @@ class AuraMusicCrashAuditTest {
             assertTrue(localized.getString(R.string.audio_studio_title).isNotBlank())
             assertTrue(localized.getString(R.string.audio_studio_media_volume).isNotBlank())
             assertTrue(localized.getString(R.string.audio_studio_done).isNotBlank())
+            assertTrue(localized.getString(R.string.apple_sing_label).isNotBlank())
+            assertTrue(localized.getString(R.string.autoplay_infinite_label).isNotBlank())
+            assertTrue(localized.getString(R.string.listen_now_mixes_title).isNotBlank())
+            assertTrue(localized.getString(R.string.smart_playlists_title).isNotBlank())
         }
     }
 

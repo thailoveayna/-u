@@ -613,6 +613,55 @@ object AuraMediaCache {
         }
     }
 
+    /** Total bytes used by streaming caches (SimpleCache + deferred full-track audio cache). */
+    @OptIn(UnstableApi::class)
+    fun getStreamingCacheSizeBytes(context: Context): Long {
+        val appCtx = context.applicationContext
+        val fullTrackDir = File(appCtx.cacheDir, FULL_TRACK_DIR_NAME)
+        val fullTrackBytes = fullTrackDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+        val simpleBytes = runCatching { simpleCache?.cacheSpace }.getOrNull() ?: run {
+            val cacheDir = File(appCtx.cacheDir, "aura_audio_cache_v3")
+            directorySizeBytes(cacheDir)
+        }
+        return (fullTrackBytes + simpleBytes).coerceAtLeast(0L)
+    }
+
+    /** Clears streaming caches safely without touching user offline downloads. Returns bytes freed. */
+    @OptIn(UnstableApi::class)
+    fun clearStreamingCache(context: Context): Long {
+        val appCtx = context.applicationContext
+        val before = getStreamingCacheSizeBytes(appCtx)
+        synchronized(lruEvictLock) {
+            val fullTrackDir = File(appCtx.cacheDir, FULL_TRACK_DIR_NAME)
+            fullTrackDir.listFiles()?.forEach { file ->
+                if (file.isFile && (file.name.endsWith(".audio") || file.name.endsWith(".tmp"))) {
+                    runCatching { file.delete() }
+                }
+            }
+        }
+        runCatching {
+            val cache = simpleCache
+            if (cache != null) {
+                cache.keys.toList().forEach { key ->
+                    runCatching { cache.removeResource(key) }
+                }
+            } else {
+                File(appCtx.cacheDir, "aura_audio_cache_v3").deleteRecursively()
+            }
+        }
+        val after = getStreamingCacheSizeBytes(appCtx)
+        return (before - after).coerceAtLeast(0L)
+    }
+
+    private fun directorySizeBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var total = 0L
+        dir.walkTopDown().forEach { f ->
+            if (f.isFile) total += f.length()
+        }
+        return total
+    }
+
     @OptIn(UnstableApi::class)
     fun buildCacheDataSourceFactory(context: Context): DataSource.Factory {
         val httpDataSourceFactory = DataSource.Factory {

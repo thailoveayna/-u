@@ -32,12 +32,30 @@ class DesktopAudioEngine(
     private val _state = MutableStateFlow(DesktopPlaybackState())
     val state: StateFlow<DesktopPlaybackState> = _state.asStateFlow()
 
+    @Volatile
     private var player: MediaPlayer? = null
     private var pollJob: Job? = null
+    @Volatile
+    private var playbackRate: Float = 1.0f
 
     init {
         ensureJavaFxToolkit()
         startPositionPolling()
+    }
+
+    private fun disposePlayerOnFx(target: MediaPlayer?) {
+        if (target == null) return
+        try {
+            target.onReady = null
+            target.onPlaying = null
+            target.onPaused = null
+            target.onEndOfMedia = null
+            target.onError = null
+            target.media?.onError = null
+            target.stop()
+            target.dispose()
+        } catch (_: Exception) {
+        }
     }
 
     fun playMedia(mediaUri: String, fallbackDurationMs: Long = 0L) {
@@ -52,11 +70,17 @@ class DesktopAudioEngine(
         }
         runOnFxThread {
             try {
-                player?.stop()
-                player?.dispose()
-                val media = Media(mediaUri)
+                disposePlayerOnFx(player)
+                player = null
+                val media = Media(mediaUri).apply {
+                    setOnError {
+                        val err = error?.message ?: "Media loading error"
+                        _state.update { it.copy(isPlaying = false, isBuffering = false, errorMessage = err) }
+                    }
+                }
                 val nextPlayer = MediaPlayer(media).apply {
                     volume = _state.value.volume.toDouble()
+                    rate = playbackRate.toDouble()
                     setOnReady {
                         val total = media.duration?.toMillis()?.toLong()?.takeIf { it > 0 } ?: fallbackDurationMs
                         _state.update { it.copy(isBuffering = false, isPlaying = true, durationMs = total) }
@@ -101,11 +125,20 @@ class DesktopAudioEngine(
         }
     }
 
-    fun seekTo(ms: Long) {
+    fun stop() {
         runOnFxThread {
-            player?.seek(Duration.millis(ms.coerceAtLeast(0L).toDouble()))
+            disposePlayerOnFx(player)
+            player = null
         }
-        _state.update { it.copy(positionMs = ms.coerceAtLeast(0L)) }
+        _state.update { it.copy(isPlaying = false, isBuffering = false, positionMs = 0L) }
+    }
+
+    fun seekTo(ms: Long) {
+        val target = ms.coerceAtLeast(0L)
+        runOnFxThread {
+            player?.seek(Duration.millis(target.toDouble()))
+        }
+        _state.update { it.copy(positionMs = target) }
     }
 
     fun setVolume(volume: Float) {
@@ -116,11 +149,18 @@ class DesktopAudioEngine(
         }
     }
 
+    fun setPlaybackRate(rate: Float) {
+        val clamped = rate.coerceIn(0.5f, 2.0f)
+        playbackRate = clamped
+        runOnFxThread {
+            player?.rate = clamped.toDouble()
+        }
+    }
+
     fun release() {
         pollJob?.cancel()
         runOnFxThread {
-            player?.stop()
-            player?.dispose()
+            disposePlayerOnFx(player)
             player = null
         }
     }
@@ -129,13 +169,20 @@ class DesktopAudioEngine(
         pollJob?.cancel()
         pollJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
-                val active = player
-                if (active != null && _state.value.isPlaying) {
-                    val pos = try { active.currentTime?.toMillis()?.toLong() ?: _state.value.positionMs } catch (_: Exception) { _state.value.positionMs }
-                    val dur = try { active.totalDuration?.toMillis()?.toLong()?.takeIf { it > 0 } ?: _state.value.durationMs } catch (_: Exception) { _state.value.durationMs }
-                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                if (player != null && _state.value.isPlaying) {
+                    runOnFxThread {
+                        val active = player ?: return@runOnFxThread
+                        try {
+                            val pos = active.currentTime?.toMillis()?.toLong() ?: _state.value.positionMs
+                            val dur = active.totalDuration?.toMillis()?.toLong()?.takeIf { it > 0 } ?: _state.value.durationMs
+                            _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                        } catch (_: Exception) {
+                        }
+                    }
+                    delay(120L)
+                } else {
+                    delay(400L)
                 }
-                delay(50L)
             }
         }
     }

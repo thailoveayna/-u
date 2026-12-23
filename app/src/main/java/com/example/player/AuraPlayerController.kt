@@ -104,6 +104,7 @@ data class PlayerState(
     val audioCodecLabel: String? = null,
     val isVideoModeActive: Boolean = false,
     val isLoadingVideoStream: Boolean = false,
+    val autoplayEnabled: Boolean = true,
     val lastError: String? = null
 )
 
@@ -156,6 +157,12 @@ class AuraPlayerController(
     private var upcomingPrefetchJob: Job? = null
     private var backgroundCacheJob: Job? = null
     private var djDuckJob: Job? = null
+    private var ambientPaletteJob: Job? = null
+    private var localReadyCheckJob: Job? = null
+    @Volatile private var activeMediaTrackId: String? = null
+    @Volatile private var cachedLocalReadyKey: String? = null
+    @Volatile private var cachedLocalReadyValue: Boolean = false
+    @Volatile private var lastLocalReadyCheckMs: Long = 0L
     private val sessionPlayedIds = LinkedHashSet<String>()
     private var preSmartShuffleUpcomingSnapshot: List<Track>? = null
 
@@ -281,6 +288,10 @@ class AuraPlayerController(
                 mediaController?.currentTracks?.let { updateAudioFormatTelemetry(it) }
             }
             if (playbackState == Player.STATE_ENDED) {
+                val expectedId = _state.value.currentTrack?.id
+                if (activeMediaTrackId != null && expectedId != null && activeMediaTrackId != expectedId) {
+                    return
+                }
                 AudioSpectrumBus.reset()
                 handleTrackEnded()
             }
@@ -482,6 +493,27 @@ class AuraPlayerController(
         }
     }
 
+    private fun isCachedLocalTrackReady(trackId: String): Boolean {
+        val key = "${trackId}_${audioQuality.name}"
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (cachedLocalReadyKey != key) {
+            cachedLocalReadyKey = key
+            cachedLocalReadyValue = false
+            lastLocalReadyCheckMs = 0L
+        }
+        if (now - lastLocalReadyCheckMs >= 2_500L && localReadyCheckJob?.isActive != true) {
+            lastLocalReadyCheckMs = now
+            val qualitySnapshot = audioQuality
+            localReadyCheckJob = scope.launch(Dispatchers.IO) {
+                val ready = AuraMediaCache.getCompletedTrackFile(appContext, trackId, qualitySnapshot) != null
+                if (cachedLocalReadyKey == "${trackId}_${qualitySnapshot.name}") {
+                    cachedLocalReadyValue = ready
+                }
+            }
+        }
+        return cachedLocalReadyValue
+    }
+
     private fun startProgressTicker() {
         progressJob?.cancel()
         progressJob = scope.launch {
@@ -497,7 +529,7 @@ class AuraPlayerController(
                         active.sourceType == TrackSource.LOCAL ||
                             active.sourceType == TrackSource.DEMO ||
                             ctrl.currentMediaItem?.localConfiguration?.uri?.scheme == "file" ||
-                            AuraMediaCache.getCompletedTrackFile(appContext, active.id, audioQuality) != null
+                            isCachedLocalTrackReady(active.id)
                         )
                     val rawBuffered = ctrl.bufferedPosition.coerceAtLeast(pos)
                     val buffered = if (localReady && dur > 0L) dur else rawBuffered.coerceAtMost(dur.coerceAtLeast(rawBuffered))
@@ -535,7 +567,7 @@ class AuraPlayerController(
                                 maybePreloadNextTrack(currentState)
                             }
 
-                            val crossfadeWindowMs = fadeDurationMs.toLong().coerceIn(1200L, 6000L)
+                            val crossfadeWindowMs = fadeDurationMs.toLong().coerceIn(1200L, 12_000L)
                             if (fadeTransitionEnabled && !isFadingOutForSwitch && !isDuckedForDj && fadeJob?.isActive != true &&
                                 dur > crossfadeWindowMs + 2500L && remaining in 1L..crossfadeWindowMs
                             ) {
@@ -1103,12 +1135,52 @@ class AuraPlayerController(
         updateAmbientPalette(track)
         loadAndPlayTrack(track)
 
-        fetchAndMergeRelatedTracks(
-            seed = track,
-            insertAfterCurrent = context == QueueContext.LIBRARY_PLAYLIST,
-            replaceExistingRelated = true,
-            forceRefresh = false
-        )
+        if (_state.value.autoplayEnabled) {
+            fetchAndMergeRelatedTracks(
+                seed = track,
+                insertAfterCurrent = context == QueueContext.LIBRARY_PLAYLIST,
+                replaceExistingRelated = true,
+                forceRefresh = false
+            )
+        }
+    }
+
+    fun setAutoplayEnabled(enabled: Boolean, toastLabel: String? = null) {
+        if (!enabled) {
+            relatedQueueJob?.cancel()
+            val current = _state.value
+            val curIdx = current.currentIndex.coerceAtLeast(0)
+            val filteredQueue = current.queue.filterIndexed { idx, track ->
+                idx <= curIdx || track.id !in current.relatedTrackIds
+            }
+            val keptRelatedIds = current.relatedTrackIds.filterTo(mutableSetOf()) { id ->
+                filteredQueue.any { it.id == id }
+            }
+            if (preloadedDeck != null && filteredQueue.none { it.id == preloadedDeck?.track?.id }) {
+                releasePreloadedDeck()
+            }
+            plannedShuffleNextIndex = null
+            _state.update {
+                it.copy(
+                    autoplayEnabled = false,
+                    queue = filteredQueue,
+                    relatedTrackIds = keptRelatedIds,
+                    isLoadingRelated = false
+                )
+            }
+        } else {
+            _state.update { it.copy(autoplayEnabled = true) }
+            maybeAutoExtendRelatedQueue()
+        }
+        if (!toastLabel.isNullOrBlank()) {
+            onToast(toastLabel)
+        }
+    }
+
+    fun toggleAutoplay(onLabel: String? = null, offLabel: String? = null): Boolean {
+        val next = !_state.value.autoplayEnabled
+        setAutoplayEnabled(next, if (next) onLabel else offLabel)
+        return next
     }
 
     fun refreshRelatedQueue() {
@@ -1134,6 +1206,7 @@ class AuraPlayerController(
 
         _state.update {
             it.copy(
+                autoplayEnabled = true,
                 queue = prefix + keptUpcoming,
                 currentIndex = currentIdx,
                 relatedTrackIds = it.relatedTrackIds - removedRelatedIds,
@@ -1154,6 +1227,7 @@ class AuraPlayerController(
 
     private fun maybeAutoExtendRelatedQueue() {
         val current = _state.value
+        if (!current.autoplayEnabled) return
         val seed = current.currentTrack ?: return
         if (current.repeatMode == RepeatMode.ONE) return
         if (current.isLoadingRelated || relatedQueueJob?.isActive == true) return
@@ -1327,6 +1401,7 @@ class AuraPlayerController(
                 relatedTrackIds = it.relatedTrackIds - track.id
             )
         }
+        prefetchUpcomingQueueStreams()
         return (insertIdx - current.currentIndex).coerceAtLeast(1)
     }
 
@@ -1364,6 +1439,7 @@ class AuraPlayerController(
                 priorityTrackIds = it.priorityTrackIds + track.id
             )
         }
+        prefetchUpcomingQueueStreams()
         return true
     }
 
@@ -1482,9 +1558,13 @@ class AuraPlayerController(
         val mutable = current.queue.toMutableList()
         val item = mutable.removeAt(fromIndex)
         mutable.add(toIndex, item)
-        val newCurrentIdx = current.currentTrack?.let { active ->
-            mutable.indexOfFirst { it.id == active.id }
-        } ?: current.currentIndex
+        val curIdx = current.currentIndex
+        val newCurrentIdx = when {
+            curIdx == fromIndex -> toIndex
+            fromIndex < curIdx && toIndex >= curIdx -> curIdx - 1
+            fromIndex > curIdx && toIndex <= curIdx -> curIdx + 1
+            else -> curIdx
+        }
         releasePreloadedDeck()
         plannedShuffleNextIndex = null
         _state.update { it.copy(queue = mutable, currentIndex = newCurrentIdx) }
@@ -1509,7 +1589,7 @@ class AuraPlayerController(
             }
             return
         }
-        val wasActive = removed.id == current.currentTrack?.id
+        val wasActive = index == current.currentIndex
         val nextIndex = when {
             wasActive -> index.coerceAtMost(mutable.lastIndex)
             index < current.currentIndex -> current.currentIndex - 1
@@ -1521,8 +1601,8 @@ class AuraPlayerController(
             it.copy(
                 queue = mutable,
                 currentIndex = nextIndex,
-                relatedTrackIds = it.relatedTrackIds - removed.id,
-                priorityTrackIds = it.priorityTrackIds - removed.id
+                relatedTrackIds = if (mutable.none { t -> t.id == removed.id }) it.relatedTrackIds - removed.id else it.relatedTrackIds,
+                priorityTrackIds = if (mutable.none { t -> t.id == removed.id }) it.priorityTrackIds - removed.id else it.priorityTrackIds
             )
         }
         if (wasActive) {
@@ -1756,10 +1836,6 @@ class AuraPlayerController(
             }
         }
 
-        val requestMetadata = MediaItem.RequestMetadata.Builder()
-            .setMediaUri(resolvedUri)
-            .build()
-
         // Video streams & local files bypass audio-only SimpleCache so we never evict cached music tracks
         val isLocalFile = resolvedUri.scheme == "file"
         val cacheKey = if (!isVideoStream && !isLocalFile && !usedDemo &&
@@ -1769,6 +1845,17 @@ class AuraPlayerController(
         } else {
             null
         }
+
+        // MediaController strips localConfiguration (and thus customCacheKey) when the item crosses
+        // the session IPC boundary; carry the key in RequestMetadata extras so the service restores it.
+        val requestMetadata = MediaItem.RequestMetadata.Builder()
+            .setMediaUri(resolvedUri)
+            .apply {
+                if (cacheKey != null) {
+                    setExtras(android.os.Bundle().apply { putString(AuraPlaybackService.EXTRA_CACHE_KEY, cacheKey) })
+                }
+            }
+            .build()
 
         val mediaItem = MediaItem.Builder()
             .setMediaId(track.id)
@@ -1814,6 +1901,12 @@ class AuraPlayerController(
         fadeJob?.cancel()
         upcomingPrefetchJob?.cancel()
         backgroundCacheJob?.cancel()
+        // Stop stale audio from bleeding through while the newly tapped track resolves
+        val isSwitchingTrack = activeMediaTrackId != null && activeMediaTrackId != track.id &&
+            overrideUri == null && resumePositionMs == 0L
+        if (isSwitchingTrack && controller.isPlaying) {
+            controller.pause()
+        }
         // Give the newly tapped track 100% network priority over background preloads/head-caches
         AuraMediaCache.boostPrimaryPlaybackPriority(
             durationMs = 5_500L,
@@ -1828,6 +1921,10 @@ class AuraPlayerController(
                     useBackupExtractor = useBackupExtractor,
                     overrideUri = overrideUri
                 )
+
+                if (!isActive || _state.value.currentTrack?.id != track.id) {
+                    return@launch
+                }
 
                 if (resolved == null) {
                     withContext(Dispatchers.Main) { controller.volume = 1.0f }
@@ -1857,9 +1954,13 @@ class AuraPlayerController(
                 }
 
                 withContext(Dispatchers.Main) {
+                    if (!isActive || _state.value.currentTrack?.id != track.id) {
+                        return@withContext
+                    }
                     // Instant full-volume punch on manual taps & recoveries (zero quiet fade-in lag)
                     controller.volume = 1.0f
                     pendingFadeIn = false
+                    activeMediaTrackId = track.id
                     if (resumePositionMs > 0L) {
                         controller.setMediaItem(resolved.mediaItem, resumePositionMs)
                     } else {
@@ -1879,9 +1980,11 @@ class AuraPlayerController(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load track ${track.id}", e)
-                withContext(Dispatchers.Main) { controller.volume = 1.0f }
-                _state.update { it.copy(isBuffering = false, isPlaying = false, lastError = e.localizedMessage) }
-                onToast("Could not start playback: ${e.localizedMessage ?: "Unknown error"}")
+                if (_state.value.currentTrack?.id == track.id) {
+                    withContext(Dispatchers.Main) { controller.volume = 1.0f }
+                    _state.update { it.copy(isBuffering = false, isPlaying = false, lastError = e.localizedMessage) }
+                    onToast("Could not start playback: ${e.localizedMessage ?: "Unknown error"}")
+                }
             }
         }
     }
@@ -1939,6 +2042,7 @@ class AuraPlayerController(
 
     fun pauseIfPlaying() {
         val ctrl = mediaController ?: return
+        loadTrackJob?.cancel()
         if (isCrossfadingActive) {
             cancelActiveCrossfade()
         }
@@ -2358,7 +2462,21 @@ class AuraPlayerController(
             if (isActive) {
                 withContext(Dispatchers.Main) {
                     cancelActiveCrossfade()
-                    mediaController?.pause()
+                    val ctrl = mediaController
+                    if (ctrl != null && ctrl.isPlaying) {
+                        val startVol = ctrl.volume.coerceIn(0f, 1f)
+                        val steps = 18
+                        for (i in 1..steps) {
+                            if (!isActive) break
+                            val t = 1f - (i.toFloat() / steps.toFloat())
+                            ctrl.volume = (startVol * t * t).coerceIn(0f, 1f)
+                            delay(100L)
+                        }
+                        ctrl.pause()
+                        ctrl.volume = 1.0f
+                    } else {
+                        ctrl?.pause()
+                    }
                 }
                 _state.update { it.copy(sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingMs = null) }
                 onToast("Sleep timer ended — playback paused")
@@ -2392,17 +2510,20 @@ class AuraPlayerController(
     }
 
     private fun updateAmbientPalette(track: Track) {
+        ambientPaletteJob?.cancel()
         track.ambientPalette?.let { preset ->
             _state.update { it.copy(ambientPalette = preset) }
             return
         }
-        scope.launch(Dispatchers.IO) {
+        val expectedTrackId = track.id
+        ambientPaletteJob = scope.launch(Dispatchers.IO) {
             try {
+                val sampleOpts = BitmapFactory.Options().apply { inSampleSize = 4 }
                 val bitmap: Bitmap? = DemoCatalog.drawableResForKey(track.thumbnailUrl)?.let { resId ->
-                    BitmapFactory.decodeResource(appContext.resources, resId)
+                    BitmapFactory.decodeResource(appContext.resources, resId, sampleOpts)
                 } ?: if (track.thumbnailUrl.startsWith("/")) {
                     val file = java.io.File(track.thumbnailUrl)
-                    if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+                    if (file.exists()) BitmapFactory.decodeFile(file.absolutePath, sampleOpts) else null
                 } else {
                     val candidates = com.example.ui.components.ArtworkUrlResolver.buildCandidateUrls(track, isHero = false)
                     val loader = Coil.imageLoader(appContext)
@@ -2411,7 +2532,7 @@ class AuraPlayerController(
                         val request = ImageRequest.Builder(appContext)
                             .data(url)
                             .allowHardware(false)
-                            .size(200)
+                            .size(160)
                             .build()
                         val result = loader.execute(request)
                         val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
@@ -2423,6 +2544,7 @@ class AuraPlayerController(
                     resolvedBitmap
                 }
 
+                if (!isActive || _state.value.currentTrack?.id != expectedTrackId) return@launch
                 if (bitmap != null) {
                     val palette = Palette.from(bitmap).generate()
                     val primaryInt = palette.getVibrantColor(
@@ -2434,16 +2556,20 @@ class AuraPlayerController(
                     val tertiaryInt = palette.getDarkVibrantColor(
                         palette.getDarkMutedColor(0xFFEC4899.toInt())
                     )
-                    _state.update {
-                        it.copy(
-                            ambientPalette = AmbientPalette(
-                                primary = Color(primaryInt),
-                                secondary = Color(secondaryInt),
-                                tertiary = Color(tertiaryInt)
+                    if (_state.value.currentTrack?.id == expectedTrackId) {
+                        _state.update {
+                            it.copy(
+                                ambientPalette = AmbientPalette(
+                                    primary = Color(primaryInt),
+                                    secondary = Color(secondaryInt),
+                                    tertiary = Color(tertiaryInt)
+                                )
                             )
-                        )
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Palette extraction skipped: ${e.message}")
             }
@@ -2465,8 +2591,8 @@ class AuraPlayerController(
         if (upcoming.isNotEmpty()) {
             val activeTrackId = current.currentTrack?.id
             upcomingPrefetchJob = scope.launch(Dispatchers.IO) {
-                // Wait 5.5s so active ExoPlayer playback has a large buffer before warming Up Next
-                delay(5_500L)
+                // Short delay so active ExoPlayer establishes its first buffer before warming Up Next
+                delay(1_800L)
                 if (!isActive || _state.value.currentTrack?.id != activeTrackId) return@launch
                 youtubeService.prefetchAudioStreams(
                     tracks = upcoming,
@@ -2496,11 +2622,13 @@ class AuraPlayerController(
         relatedQueueJob?.cancel()
         upcomingPrefetchJob?.cancel()
         backgroundCacheJob?.cancel()
+        ambientPaletteJob?.cancel()
         loadTrackJob?.cancel()
         fadeJob?.cancel()
         sleepTimerJob?.cancel()
         pendingFadeIn = false
         isFadingOutForSwitch = false
+        activeMediaTrackId = null
         mediaController?.volume = 1.0f
         mediaController?.stop()
         AudioSpectrumBus.reset()
@@ -2523,6 +2651,8 @@ class AuraPlayerController(
         djDuckJob?.cancel()
         upcomingPrefetchJob?.cancel()
         backgroundCacheJob?.cancel()
+        ambientPaletteJob?.cancel()
+        localReadyCheckJob?.cancel()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         loadTrackJob?.cancel()

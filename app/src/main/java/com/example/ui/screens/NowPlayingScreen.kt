@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -114,9 +115,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -263,7 +267,12 @@ fun NowPlayingScreen(
     onOpenAiDj: () -> Unit = {},
     onSwitchAiDjVibe: () -> Unit = {},
     onKeepSmartShuffleTrack: (String) -> Unit = {},
-    onSwapSmartShuffleTrack: (String) -> Unit = {}
+    onSwapSmartShuffleTrack: (String) -> Unit = {},
+    onSingVocalLevelChange: (Float) -> Unit = {},
+    autoplayEnabled: Boolean = true,
+    onToggleAutoplay: () -> Unit = {},
+    listeningHistory: List<com.example.model.ListeningHistoryEntry> = emptyList(),
+    onPlayHistoryTrack: (Track, List<Track>) -> Unit = { _, _ -> }
 ) {
     val defaultTab = if (isKaraokeMode) PlayerTab.LYRICS else PlayerTab.PLAYER
     var activeTab by remember(isKaraokeMode) { mutableStateOf(defaultTab) }
@@ -388,6 +397,11 @@ fun NowPlayingScreen(
                     .align(Alignment.TopCenter)
             ) {
                 val dragFraction = (abs(artworkDragX.value) / 360f).coerceIn(0f, 1f)
+                val heroPlayScale by animateFloatAsState(
+                    targetValue = if (playerState.isPlaying) 1.0f else 0.945f,
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f),
+                    label = "apple_hero_breath_scale"
+                )
                 AnimatedContent(
                     targetState = track,
                     transitionSpec = {
@@ -406,6 +420,8 @@ fun NowPlayingScreen(
                             .fillMaxSize()
                             .graphicsLayer {
                                 translationX = artworkDragX.value * 0.65f
+                                scaleX = heroPlayScale
+                                scaleY = heroPlayScale
                                 alpha = 1f - (dragFraction * 0.35f)
                             }
                     )
@@ -574,23 +590,29 @@ fun NowPlayingScreen(
 
                         if (activeTab == PlayerTab.LYRICS) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            val headerProgress = (playerState.positionMs.toFloat() / playerState.durationMs.coerceAtLeast(1L).toFloat())
-                                .coerceIn(0f, 1f)
+                            val trackBgColor = Color.White.copy(alpha = 0.16f)
+                            val fillColor = Color.White.copy(alpha = 0.88f)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(2.5.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.16f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(headerProgress)
-                                        .height(2.5.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.88f))
-                                )
-                            }
+                                    .drawBehind {
+                                        val r = size.height / 2f
+                                        drawRoundRect(
+                                            color = trackBgColor,
+                                            cornerRadius = CornerRadius(r, r)
+                                        )
+                                        val progress = (playerState.positionMs.toFloat() / playerState.durationMs.coerceAtLeast(1L).toFloat())
+                                            .coerceIn(0f, 1f)
+                                        if (progress > 0f) {
+                                            drawRoundRect(
+                                                color = fillColor,
+                                                size = Size(width = size.width * progress, height = size.height),
+                                                cornerRadius = CornerRadius(r, r)
+                                            )
+                                        }
+                                    }
+                            )
                         }
                     }
                 }
@@ -673,6 +695,11 @@ fun NowPlayingScreen(
                                 isLoadingRelated = playerState.isLoadingRelated,
                                 relatedSeedTitle = playerState.relatedSeedTitle,
                                 accent = accent,
+                                isKaraokeMode = isKaraokeMode,
+                                autoplayEnabled = autoplayEnabled,
+                                onToggleAutoplay = onToggleAutoplay,
+                                listeningHistory = listeningHistory,
+                                onPlayHistoryTrack = onPlayHistoryTrack,
                                 onJumpTo = onJumpToQueueIndex,
                                 onPrioritizeItem = onPrioritizeQueueIndex,
                                 onKeepSmartItem = onKeepSmartShuffleTrack,
@@ -684,6 +711,11 @@ fun NowPlayingScreen(
                             )
 
                             PlayerTab.LYRICS -> {
+                                val singVocalLevel = if (vocalRemoverSettings.enabled) {
+                                    (1f - vocalRemoverSettings.strength).coerceIn(0f, 0.85f)
+                                } else {
+                                    1f
+                                }
                                 val showYouTubeVideoStage = isKaraokeMode &&
                                     playerState.isVideoModeActive &&
                                     track.isYouTubeVideo
@@ -741,7 +773,11 @@ fun NowPlayingScreen(
                                                     onSyncLineAt = onSyncLineAt,
                                                     showRomanization = showRomanization,
                                                     onToggleRomanization = onToggleRomanization,
-                                                    onFindOtherLyrics = onOpenFindOtherLyrics
+                                                    onFindOtherLyrics = onOpenFindOtherLyrics,
+                                                    singEnabled = vocalRemoverSettings.enabled,
+                                                    singVocalLevel = singVocalLevel,
+                                                    onToggleSing = onToggleVocalRemover,
+                                                    onSingVocalLevelChange = onSingVocalLevelChange
                                                 )
                                             }
                                         }
@@ -761,7 +797,11 @@ fun NowPlayingScreen(
                                         onSyncLineAt = if (isKaraokeMode) onSyncLineAt else null,
                                         showRomanization = showRomanization,
                                         onToggleRomanization = onToggleRomanization,
-                                        onFindOtherLyrics = onOpenFindOtherLyrics
+                                        onFindOtherLyrics = onOpenFindOtherLyrics,
+                                        singEnabled = vocalRemoverSettings.enabled,
+                                        singVocalLevel = singVocalLevel,
+                                        onToggleSing = onToggleVocalRemover,
+                                        onSingVocalLevelChange = onSingVocalLevelChange
                                     )
                                 }
                             }
@@ -1994,6 +2034,11 @@ private fun QueueTabContent(
     isLoadingRelated: Boolean,
     relatedSeedTitle: String?,
     accent: Color,
+    isKaraokeMode: Boolean = false,
+    autoplayEnabled: Boolean = true,
+    onToggleAutoplay: () -> Unit = {},
+    listeningHistory: List<com.example.model.ListeningHistoryEntry> = emptyList(),
+    onPlayHistoryTrack: (Track, List<Track>) -> Unit = { _, _ -> },
     onJumpTo: (Int) -> Unit,
     onPrioritizeItem: (Int) -> Unit = {},
     onKeepSmartItem: (String) -> Unit = {},
@@ -2003,9 +2048,26 @@ private fun QueueTabContent(
     onClearUpcoming: () -> Unit,
     onRefreshRelated: () -> Unit
 ) {
+    var showHistoryTab by remember { mutableStateOf(false) }
+
     val firstUpcomingRelatedIndex = remember(queue, currentIndex, relatedTrackIds) {
         val start = (currentIndex + 1).coerceAtLeast(0)
         (start until queue.size).firstOrNull { queue[it].id in relatedTrackIds } ?: -1
+    }
+    val visibleIndexed = remember(queue, currentIndex) {
+        val start = currentIndex.coerceAtLeast(0)
+        queue.withIndex().filter { it.index >= start }
+    }
+    val playedInQueue = remember(queue, currentIndex) {
+        if (currentIndex > 0) {
+            queue.subList(0, currentIndex.coerceAtMost(queue.size)).withIndex().reversed()
+        } else {
+            emptyList()
+        }
+    }
+    val extraHistoryEntries = remember(listeningHistory, playedInQueue) {
+        val playedIds = playedInQueue.map { it.value.id }.toSet()
+        listeningHistory.filter { it.track.id !in playedIds }.take(25)
     }
 
     val spinTransition = rememberInfiniteTransition(label = "related_refresh_spin")
@@ -2027,12 +2089,12 @@ private fun QueueTabContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${stringResource(R.string.ktv_queue_title)} (${queue.size})",
+                    text = "${stringResource(if (isKaraokeMode) R.string.ktv_queue_title else R.string.queue_playing_next_tab)} (${visibleIndexed.size})",
                     style = MaterialTheme.typography.titleLarge,
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
-                if (!relatedSeedTitle.isNullOrBlank()) {
+                if (!relatedSeedTitle.isNullOrBlank() && autoplayEnabled) {
                     Text(
                         text = "${stringResource(R.string.related_vibe_section)} • $relatedSeedTitle",
                         style = MaterialTheme.typography.labelSmall,
@@ -2042,7 +2104,31 @@ private fun QueueTabContent(
                     )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (autoplayEnabled) AuraCyan.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                        .border(
+                            0.75.dp,
+                            if (autoplayEnabled) AuraCyan.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.20f),
+                            RoundedCornerShape(50)
+                        )
+                        .clickable(onClick = onToggleAutoplay)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("queue_autoplay_toggle")
+                ) {
+                    Text(
+                        text = "∞ ${stringResource(R.string.autoplay_infinite_label)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (autoplayEnabled) AuraCyan else Color.White.copy(alpha = 0.78f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
                 if (queue.isNotEmpty()) {
                     IconButton(
                         onClick = onRefreshRelated,
@@ -2061,7 +2147,7 @@ private fun QueueTabContent(
                         )
                     }
                 }
-                if (queue.size > 1) {
+                if (queue.size > 1 && !showHistoryTab) {
                     TextButton(
                         onClick = onClearUpcoming,
                         modifier = Modifier.testTag("clear_upcoming_queue_button")
@@ -2078,8 +2164,141 @@ private fun QueueTabContent(
                 }
             }
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (!showHistoryTab) accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f))
+                    .border(
+                        0.75.dp,
+                        if (!showHistoryTab) accent.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.16f),
+                        RoundedCornerShape(50)
+                    )
+                    .clickable { showHistoryTab = false }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("queue_tab_playing_next")
+            ) {
+                Text(
+                    text = stringResource(R.string.queue_playing_next_tab),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (!showHistoryTab) Color.White else InkSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (showHistoryTab) accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f))
+                    .border(
+                        0.75.dp,
+                        if (showHistoryTab) accent.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.16f),
+                        RoundedCornerShape(50)
+                    )
+                    .clickable { showHistoryTab = true }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("queue_tab_history")
+            ) {
+                Text(
+                    text = stringResource(R.string.queue_history_tab),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (showHistoryTab) Color.White else InkSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(8.dp))
-        if (queue.isEmpty()) {
+        if (showHistoryTab) {
+            if (playedInQueue.isEmpty() && extraHistoryEntries.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.empty_queue), color = InkSecondary)
+                }
+            } else {
+                val historyTrackList = remember(listeningHistory) { listeningHistory.map { it.track } }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(playedInQueue, key = { "qhist_${it.index}_${it.value.id}" }) { indexed ->
+                        val realIdx = indexed.index
+                        val track = indexed.value
+                        GlassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = GlassFillLight,
+                            borderColor = GlassBorderSubtle,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onJumpTo(realIdx)
+                                    showHistoryTab = false
+                                }
+                                .testTag("queue_history_item_$realIdx")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TrackArtwork(track = track, size = 42.dp, cornerRadius = 10.dp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = InkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.artist,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = InkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    items(extraHistoryEntries, key = { "lhist_${it.track.id}" }) { entry ->
+                        GlassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = GlassFillLight,
+                            borderColor = GlassBorderSubtle,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onPlayHistoryTrack(entry.track, historyTrackList)
+                                    showHistoryTab = false
+                                }
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TrackArtwork(track = entry.track, size = 42.dp, cornerRadius = 10.dp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.track.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = InkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${entry.track.artist} • ${stringResource(R.string.listening_history_plays, entry.playCount)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = InkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (visibleIndexed.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.empty_queue), color = InkSecondary)
             }
@@ -2089,7 +2308,9 @@ private fun QueueTabContent(
                 contentPadding = PaddingValues(bottom = 12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                itemsIndexed(queue, key = { _, t -> t.id }) { index, track ->
+                items(visibleIndexed, key = { "${it.index}_${it.value.id}" }) { indexed ->
+                    val index = indexed.index
+                    val track = indexed.value
                     val isCurrent = index == currentIndex
                     val ktvSlot = index - currentIndex
                     val isPrioritized = ktvSlot > 0 && track.id in priorityTrackIds
@@ -2274,7 +2495,7 @@ private fun QueueTabContent(
                                             )
                                         }
                                     }
-                                    if (index > 0 && ktvSlot <= 1) {
+                                    if (index > currentIndex + 1) {
                                         IconButton(
                                             onClick = { onMoveItem(index, index - 1) },
                                             modifier = Modifier.testTag("queue_move_up_$index")

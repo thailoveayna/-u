@@ -31,6 +31,7 @@
     <string name="create_playlist">New Playlist</string>
     <string name="add_to_playlist">Add to Playlist</string>
     <string name="add_to_queue">Add to Queue</string>
+    <string name="play_next">Play Next</string>
     <string name="empty_lyrics">No synced karaoke lyrics found for this song yet.</string>
     <string name="empty_queue">KTV Queue is empty. Select songs to line up your session!</string>
     <string name="empty_liked">Tap the heart on any karaoke song to save your go-to hits.</string>
@@ -299,6 +300,10 @@
     <string name="v29_fx_mono_audio">Mono Audio</string>
     <string name="v29_fx_crossfeed">Headphone Crossfeed</string>
     <string name="v29_fx_night_mode">Night Mode DRC</string>
+    <string name="sound_check_label">Sound Check (Auto Volume)</string>
+    <string name="streaming_cache_title">Streaming Cache</string>
+    <string name="streaming_cache_clear">Clear</string>
+    <string name="streaming_cache_cleared">Cleared %1$s of streaming cache</string>
     <string name="v29_fx_balance">Stereo Balance (L / R)</string>
     <string name="v29_fx_chorus">Chorus</string>
     <string name="v29_fx_flanger">Flanger</string>
@@ -401,4 +406,27 @@
     <string name="smart_shuffle_badge">✨ Smart Pick</string>
     <string name="smart_shuffle_keep">Keep in queue</string>
     <string name="smart_shuffle_swap">Swap suggestion</string>
+    <string name="apple_sing_label">Sing</string>
+    <string name="apple_sing_vocal_volume">Vocal Volume</string>
+    <string name="autoplay_infinite_label">Autoplay</string>
+    <string name="autoplay_on_toast">Autoplay ∞ On</string>
+    <string name="autoplay_off_toast">Autoplay ∞ Off</string>
+    <string name="queue_playing_next_tab">Playing Next</string>
+    <string name="queue_history_tab">History</string>
+    <string name="listen_now_mixes_title">Made For You</string>
+    <string name="listen_now_mixes_subtitle">Personal mixes • Replay highlights</string>
+    <string name="mix_favorites_title">Favorites Mix</string>
+    <string name="mix_favorites_subtitle">Songs you love and replay most</string>
+    <string name="mix_replay_title">Aura Replay</string>
+    <string name="mix_replay_subtitle">Your top tracks and listening stats</string>
+    <string name="mix_chill_title">Chill Mix</string>
+    <string name="mix_chill_subtitle">Acoustic, ballad and late-night vibes</string>
+    <string name="mix_energy_title">Get Up! Mix</string>
+    <string name="mix_energy_subtitle">Upbeat pop, dance and mood boosters</string>
+    <string name="smart_playlists_title">Smart Playlists</string>
+    <string name="smart_top_played_title">Top 25 Most Played</string>
+    <string name="smart_recently_played_title">Recently Played</string>
+    <string name="smart_rediscover_title">Rediscover Gems</string>
+    <string name="notif_like_song">Favorite</string>
+    <string name="notif_unlike_song">Favorited</string>
 </resources>

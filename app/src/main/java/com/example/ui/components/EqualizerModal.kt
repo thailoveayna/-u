@@ -118,6 +118,7 @@ fun EqualizerModal(
     onChangeStereoBalance: (Float) -> Unit = {},
     onToggleCrossfeed: (Boolean) -> Unit = {},
     onToggleNightMode: (Boolean) -> Unit = {},
+    onToggleSoundCheck: (Boolean) -> Unit = {},
     onChangeChorusDepth: (Float) -> Unit = {},
     onChangeFlangerDepth: (Float) -> Unit = {},
     onChangeDistortionDrive: (Float) -> Unit = {}
@@ -534,6 +535,15 @@ fun EqualizerModal(
                         testTag = "eq_night_mode_switch"
                     )
                     EqEffectToggleRow(
+                        icon = Icons.Default.Tune,
+                        label = stringResource(R.string.sound_check_label),
+                        checked = settings.soundCheck,
+                        enabled = true,
+                        accentColor = AuraCyan,
+                        onCheckedChange = onToggleSoundCheck,
+                        testTag = "eq_sound_check_switch"
+                    )
+                    EqEffectToggleRow(
                         icon = Icons.Default.Hearing,
                         label = stringResource(R.string.v29_fx_mono_audio),
                         checked = settings.monoAudio,
@@ -559,39 +569,52 @@ fun EqualizerModal(
                         onValueChange = onChangeStereoBalance,
                         testTag = "eq_balance_slider"
                     )
-                    EqEffectSliderRow(
-                        icon = Icons.Default.Waves,
-                        label = stringResource(R.string.v29_fx_chorus),
-                        valueText = "${(settings.chorusDepth * 100f).roundToInt()}%",
-                        value = settings.chorusDepth,
-                        valueRange = 0f..1f,
-                        enabled = settings.enabled,
-                        accentColor = AuraCyan,
-                        onValueChange = onChangeChorusDepth,
-                        testTag = "eq_chorus_slider"
-                    )
-                    EqEffectSliderRow(
-                        icon = Icons.Default.Equalizer,
-                        label = stringResource(R.string.v29_fx_flanger),
-                        valueText = "${(settings.flangerDepth * 100f).roundToInt()}%",
-                        value = settings.flangerDepth,
-                        valueRange = 0f..1f,
-                        enabled = settings.enabled,
-                        accentColor = accentColor,
-                        onValueChange = onChangeFlangerDepth,
-                        testTag = "eq_flanger_slider"
-                    )
-                    EqEffectSliderRow(
-                        icon = Icons.Default.Whatshot,
-                        label = stringResource(R.string.v29_fx_distortion),
-                        valueText = "${(settings.distortionDrive * 100f).roundToInt()}%",
-                        value = settings.distortionDrive,
-                        valueRange = 0f..1f,
-                        enabled = settings.enabled,
-                        accentColor = Color(0xFFFF7A59),
-                        onValueChange = onChangeDistortionDrive,
-                        testTag = "eq_distortion_slider"
-                    )
+                    var showAdvancedDsp by remember { mutableStateOf(false) }
+                    TextButton(
+                        onClick = { showAdvancedDsp = !showAdvancedDsp },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (showAdvancedDsp) "▾ Chorus / Flanger / Distortion" else "▸ Chorus / Flanger / Distortion",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkSecondary
+                        )
+                    }
+                    if (showAdvancedDsp) {
+                        EqEffectSliderRow(
+                            icon = Icons.Default.Waves,
+                            label = stringResource(R.string.v29_fx_chorus),
+                            valueText = "${(settings.chorusDepth * 100f).roundToInt()}%",
+                            value = settings.chorusDepth,
+                            valueRange = 0f..1f,
+                            enabled = settings.enabled,
+                            accentColor = AuraCyan,
+                            onValueChange = onChangeChorusDepth,
+                            testTag = "eq_chorus_slider"
+                        )
+                        EqEffectSliderRow(
+                            icon = Icons.Default.Equalizer,
+                            label = stringResource(R.string.v29_fx_flanger),
+                            valueText = "${(settings.flangerDepth * 100f).roundToInt()}%",
+                            value = settings.flangerDepth,
+                            valueRange = 0f..1f,
+                            enabled = settings.enabled,
+                            accentColor = accentColor,
+                            onValueChange = onChangeFlangerDepth,
+                            testTag = "eq_flanger_slider"
+                        )
+                        EqEffectSliderRow(
+                            icon = Icons.Default.Whatshot,
+                            label = stringResource(R.string.v29_fx_distortion),
+                            valueText = "${(settings.distortionDrive * 100f).roundToInt()}%",
+                            value = settings.distortionDrive,
+                            valueRange = 0f..1f,
+                            enabled = settings.enabled,
+                            accentColor = Color(0xFFFF7A59),
+                            onValueChange = onChangeDistortionDrive,
+                            testTag = "eq_distortion_slider"
+                        )
+                    }
                 }
             }
 
