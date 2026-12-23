@@ -52,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,7 +71,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -791,7 +794,7 @@ private fun AuraMusicAppShell(
                         ) {
                             HorizontalPager(
                                 state = pagerState,
-                                beyondViewportPageCount = 1,
+                                beyondViewportPageCount = 0,
                                 userScrollEnabled = selectedTab != MainNavTab.DISCOVER,
                                 modifier = Modifier.fillMaxSize()
                             ) { page ->
@@ -1455,11 +1458,20 @@ private fun AuraMusicAppShell(
 
             if (showFindOtherLyricsModal) {
                 val activeTrack = playerState.currentTrack
+                val hasPinnedOverride by produceState(initialValue = false, activeTrack?.id, lyricsState) {
+                    value = if (activeTrack != null) {
+                        withContext(Dispatchers.IO) {
+                            viewModel.hasPinnedLyricsForTrack(activeTrack.id)
+                        }
+                    } else {
+                        false
+                    }
+                }
                 FindOtherLyricsModal(
                     trackTitle = activeTrack?.title.orEmpty(),
                     candidates = lyricsCandidates,
                     isLoading = isSearchingLyricsCandidates,
-                    hasPinnedOverride = activeTrack != null && viewModel.hasPinnedLyricsForTrack(activeTrack.id),
+                    hasPinnedOverride = hasPinnedOverride,
                     accentColor = accentColor,
                     onSelectCandidate = { candidate ->
                         viewModel.pinLyricsCandidate(candidate)

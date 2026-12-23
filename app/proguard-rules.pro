@@ -25,3 +25,8 @@
 -keep class org.mozilla.classfile.ClassFileWriter
 -dontwarn org.mozilla.javascript.tools.**
 
+# App models, Media3, Firestore & JSON keep rules (safe future-proofing for R8 minification)
+-keep class com.example.model.** { *; }
+-keep class androidx.media3.** { *; }
+-keep class com.google.firebase.firestore.** { *; }
+-keep class org.json.** { *; }

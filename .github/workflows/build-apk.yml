@@ -78,6 +78,10 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon --no-build-cache --stacktrace
 
+      - name: Run Unit Tests
+        run: |
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
       - name: Prepare APK file
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk AuraMusic.apk

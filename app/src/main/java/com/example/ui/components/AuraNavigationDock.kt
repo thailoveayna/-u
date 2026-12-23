@@ -61,13 +61,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -134,15 +137,15 @@ fun FloatingMiniPlayer(
     val rawProgress = if (playerState.durationMs > 0L) {
         (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = rawProgress,
         animationSpec = tween(durationMillis = 220),
         label = "mini_progress"
     )
 
-    val vinylSpin = if (playerState.isPlaying) {
+    val vinylSpinState: State<Float>? = if (playerState.isPlaying) {
         val transition = rememberInfiniteTransition(label = "mini_vinyl_spin")
-        val angle by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
@@ -151,8 +154,7 @@ fun FloatingMiniPlayer(
             ),
             label = "vinyl_angle"
         )
-        angle
-    } else 0f
+    } else null
 
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -270,7 +272,7 @@ fun FloatingMiniPlayer(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(48.dp)
-                                .graphicsLayer { rotationZ = vinylSpin }
+                                .graphicsLayer { rotationZ = vinylSpinState?.value ?: 0f }
                                 .clip(CircleShape)
                                 .border(1.2.dp, AuraChampagne.copy(alpha = 0.55f), CircleShape)
                         ) {
@@ -398,23 +400,27 @@ fun FloatingMiniPlayer(
             }
 
             // Gilded Champagne -> Coral hairline progress indicator
+            val progressBrush = remember {
+                Brush.horizontalGradient(
+                    listOf(AuraChampagne, AuraCoral, AuraGlacier)
+                )
+            }
+            val progressTrackColor = Color.White.copy(alpha = 0.08f)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.5.dp)
-                    .background(Color.White.copy(alpha = 0.08f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(animatedProgress)
-                        .fillMaxHeight()
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(AuraChampagne, AuraCoral, AuraGlacier)
+                    .drawBehind {
+                        drawRect(color = progressTrackColor)
+                        val progress = animatedProgressState.value.coerceIn(0f, 1f)
+                        if (progress > 0f) {
+                            drawRect(
+                                brush = progressBrush,
+                                size = Size(width = size.width * progress, height = size.height)
                             )
-                        )
-                )
-            }
+                        }
+                    }
+            )
         }
     }
 }

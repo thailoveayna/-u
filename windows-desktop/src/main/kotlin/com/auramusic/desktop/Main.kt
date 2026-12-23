@@ -68,7 +68,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,9 +92,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.Rect as SkiaRect
+import org.jetbrains.skia.Surface as SkiaSurface
 import java.io.File
+import java.util.Collections
+import java.util.LinkedHashMap
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 
@@ -160,7 +169,23 @@ private fun AuraMusicDesktopApp() {
     var isLoadingLyrics by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    val imageCache = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val likedIds = remember(persisted.likedTracks) { persisted.likedTracks.map { it.id }.toSet() }
+    val imageCache = remember {
+        Collections.synchronizedMap(
+            object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
+                    return size > 180
+                }
+            }
+        )
+    }
+
+    var homeJob by remember { mutableStateOf<Job?>(null) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var playJob by remember { mutableStateOf<Job?>(null) }
+    var lyricsJob by remember { mutableStateOf<Job?>(null) }
+    var prefetchJob by remember { mutableStateOf<Job?>(null) }
+    var persistJob by remember { mutableStateOf<Job?>(null) }
 
     lateinit var playAtIndex: (Int) -> Unit
     val audioEngine = remember {
@@ -174,21 +199,35 @@ private fun AuraMusicDesktopApp() {
         )
     }
     DisposableEffect(Unit) {
-        onDispose { audioEngine.release() }
+        onDispose {
+            homeJob?.cancel()
+            searchJob?.cancel()
+            playJob?.cancel()
+            lyricsJob?.cancel()
+            prefetchJob?.cancel()
+            persistJob?.cancel()
+            audioEngine.release()
+        }
     }
-    val playback by audioEngine.state.collectAsState()
 
     fun persist(next: DesktopPersistedState) {
         persisted = next
-        services.savePersistedState(next)
+        persistJob?.cancel()
+        persistJob = scope.launch(Dispatchers.IO) {
+            delay(250L)
+            services.savePersistedState(next)
+        }
     }
 
     fun loadHomeFeed(region: DesktopRegion = persisted.region, mood: DesktopMood = selectedMood) {
-        scope.launch {
+        homeJob?.cancel()
+        homeJob = scope.launch {
             isLoadingHome = true
             val quickQuery = if (mood == DesktopMood.ALL) region.trendingQuery else "${region.displayName} ${mood.querySeed}"
-            val fetchedQuick = services.searchTracks(quickQuery, limit = 10)
-            val fetchedTrending = services.searchTracks("${region.trendingQuery} 2026", limit = 12)
+            val quickDeferred = async(Dispatchers.IO) { services.searchTracks(quickQuery, limit = 10) }
+            val trendingDeferred = async(Dispatchers.IO) { services.searchTracks("${region.trendingQuery} 2026", limit = 12) }
+            val fetchedQuick = quickDeferred.await()
+            val fetchedTrending = trendingDeferred.await()
             quickPicks = fetchedQuick
             trendingTracks = fetchedTrending.ifEmpty { fetchedQuick }
             isLoadingHome = false
@@ -198,21 +237,36 @@ private fun AuraMusicDesktopApp() {
     playAtIndex = { idx ->
         val track = queue.getOrNull(idx)
         if (track != null) {
+            playJob?.cancel()
+            lyricsJob?.cancel()
+            prefetchJob?.cancel()
             currentIndex = idx
             val updatedRecent = (listOf(track) + persisted.recentTracks.filterNot { it.id == track.id }).take(40)
             persist(persisted.copy(recentTracks = updatedRecent))
-            scope.launch {
-                val streamUrl = services.resolveAudioStreamUrl(track)
+            playJob = scope.launch {
+                val streamUrl = withContext(Dispatchers.IO) { services.resolveAudioStreamUrl(track) }
+                if (currentIndex != idx) return@launch
                 if (streamUrl != null) {
                     audioEngine.playMedia(streamUrl, track.durationMs)
                 } else {
                     statusBanner = "Could not resolve audio stream for ${track.title}"
                 }
             }
-            scope.launch {
+            lyricsJob = scope.launch {
                 isLoadingLyrics = true
-                lyrics = services.fetchSyncedLyrics(track)
+                val fetchedLyrics = withContext(Dispatchers.IO) { services.fetchSyncedLyrics(track) }
+                if (currentIndex != idx) return@launch
+                lyrics = fetchedLyrics
                 isLoadingLyrics = false
+            }
+            val nextTrack = queue.getOrNull(idx + 1)
+            if (nextTrack != null && !nextTrack.isLocal) {
+                prefetchJob = scope.launch(Dispatchers.IO) {
+                    delay(1_500L)
+                    if (currentIndex == idx) {
+                        services.resolveAudioStreamUrl(nextTrack)
+                    }
+                }
             }
         }
     }
@@ -333,7 +387,7 @@ private fun AuraMusicDesktopApp() {
                             trendingTracks = trendingTracks,
                             isLoading = isLoadingHome,
                             currentTrackId = currentTrack?.id,
-                            likedIds = persisted.likedTracks.map { it.id }.toSet(),
+                            likedIds = likedIds,
                             services = services,
                             imageCache = imageCache,
                             onPlayTrack = ::playTrack,
@@ -346,9 +400,13 @@ private fun AuraMusicDesktopApp() {
                             onQueryChange = { searchQuery = it },
                             onSearch = {
                                 if (searchQuery.isNotBlank()) {
-                                    scope.launch {
+                                    searchJob?.cancel()
+                                    searchJob = scope.launch {
                                         isSearching = true
-                                        searchResults = services.searchTracks(searchQuery, limit = 25)
+                                        val results = withContext(Dispatchers.IO) {
+                                            services.searchTracks(searchQuery, limit = 25)
+                                        }
+                                        searchResults = results
                                         isSearching = false
                                     }
                                 }
@@ -356,7 +414,7 @@ private fun AuraMusicDesktopApp() {
                             isSearching = isSearching,
                             results = searchResults,
                             currentTrackId = currentTrack?.id,
-                            likedIds = persisted.likedTracks.map { it.id }.toSet(),
+                            likedIds = likedIds,
                             services = services,
                             imageCache = imageCache,
                             onPlayTrack = ::playTrack,
@@ -369,7 +427,7 @@ private fun AuraMusicDesktopApp() {
                             recentTracks = persisted.recentTracks,
                             localTracks = persisted.localTracks,
                             currentTrackId = currentTrack?.id,
-                            likedIds = persisted.likedTracks.map { it.id }.toSet(),
+                            likedIds = likedIds,
                             services = services,
                             imageCache = imageCache,
                             onPlayTrack = ::playTrack,
@@ -392,8 +450,18 @@ private fun AuraMusicDesktopApp() {
                                     selectedFile = File("auramusic_backup.json")
                                 }
                                 if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                    services.exportAndroidCompatibleBackup(chooser.selectedFile, persisted)
-                                    statusBanner = strings.backupExportedMsg
+                                    val targetFile = chooser.selectedFile
+                                    val snapshot = persisted
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                services.exportAndroidCompatibleBackup(targetFile, snapshot)
+                                            }
+                                            statusBanner = strings.backupExportedMsg
+                                        } catch (e: Exception) {
+                                            statusBanner = "Backup export failed: ${e.message ?: "unknown error"}"
+                                        }
+                                    }
                                 }
                             },
                             onImportBackup = {
@@ -401,9 +469,19 @@ private fun AuraMusicDesktopApp() {
                                     fileFilter = FileNameExtensionFilter("AuraMusic JSON Backup (*.json)", "json")
                                 }
                                 if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                    val updated = services.importAndroidCompatibleBackup(chooser.selectedFile, persisted)
-                                    persist(updated)
-                                    statusBanner = strings.backupImportedMsg
+                                    val sourceFile = chooser.selectedFile
+                                    val currentSnapshot = persisted
+                                    scope.launch {
+                                        try {
+                                            val updated = withContext(Dispatchers.IO) {
+                                                services.importAndroidCompatibleBackup(sourceFile, currentSnapshot)
+                                            }
+                                            persist(updated)
+                                            statusBanner = strings.backupImportedMsg
+                                        } catch (e: Exception) {
+                                            statusBanner = "Backup import failed: ${e.message ?: "unknown error"}"
+                                        }
+                                    }
                                 }
                             }
                         )
@@ -417,29 +495,14 @@ private fun AuraMusicDesktopApp() {
                         track = currentTrack,
                         lyrics = lyrics,
                         isLoading = isLoadingLyrics,
-                        positionMs = playback.positionMs,
+                        playbackFlow = audioEngine.state,
                         onSeek = { audioEngine.seekTo(it) }
                     )
                 }
             }
 
-            // Surface playback errors instead of swallowing them silently
-            playback.errorMessage?.let { errMsg ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xD945121C))
-                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = errMsg,
-                        color = Color(0xFFFFB4C0),
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            // Surface playback errors without recomposing the entire root window on every tick
+            DesktopPlaybackErrorBanner(playbackFlow = audioEngine.state)
 
             var playbackRate by remember { mutableStateOf(1.0f) }
 
@@ -447,9 +510,9 @@ private fun AuraMusicDesktopApp() {
             BottomPlayerBar(
                 strings = strings,
                 track = currentTrack,
-                playback = playback,
+                playbackFlow = audioEngine.state,
                 playbackRate = playbackRate,
-                isLiked = currentTrack != null && persisted.likedTracks.any { it.id == currentTrack.id },
+                isLiked = currentTrack != null && currentTrack.id in likedIds,
                 showLyricsPane = showLyricsPane,
                 services = services,
                 imageCache = imageCache,
@@ -985,14 +1048,39 @@ private fun SettingsDesktopPane(
 }
 
 @Composable
+private fun DesktopPlaybackErrorBanner(
+    playbackFlow: StateFlow<DesktopPlaybackState>
+) {
+    val playback by playbackFlow.collectAsState()
+    playback.errorMessage?.let { errMsg ->
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xD945121C))
+                .padding(horizontal = 20.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = errMsg,
+                color = Color(0xFFFFB4C0),
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun LiveLyricsDesktopPane(
     strings: UiStrings,
     track: DesktopTrack?,
     lyrics: List<DesktopLyricLine>,
     isLoading: Boolean,
-    positionMs: Long,
+    playbackFlow: StateFlow<DesktopPlaybackState>,
     onSeek: (Long) -> Unit
 ) {
+    val playback by playbackFlow.collectAsState()
+    val positionMs = playback.positionMs
     val listState = rememberLazyListState()
     val activeIdx = remember(lyrics, positionMs) {
         lyrics.indexOfLast { positionMs >= it.timeMs }.coerceAtLeast(0)
@@ -1084,7 +1172,7 @@ private fun LiveLyricsDesktopPane(
 private fun BottomPlayerBar(
     strings: UiStrings,
     track: DesktopTrack?,
-    playback: DesktopPlaybackState,
+    playbackFlow: StateFlow<DesktopPlaybackState>,
     playbackRate: Float,
     isLiked: Boolean,
     showLyricsPane: Boolean,
@@ -1099,6 +1187,7 @@ private fun BottomPlayerBar(
     onToggleLike: () -> Unit,
     onToggleLyrics: () -> Unit
 ) {
+    val playback by playbackFlow.collectAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1281,6 +1370,28 @@ private fun TrackDesktopCard(
     }
 }
 
+private fun decodeDownsampledImageBitmap(bytes: ByteArray, maxDim: Int = 256): ImageBitmap {
+    val src = SkiaImage.makeFromEncoded(bytes)
+    if (src.width <= maxDim && src.height <= maxDim) {
+        return src.toComposeImageBitmap()
+    }
+    val scale = minOf(maxDim.toFloat() / src.width.toFloat(), maxDim.toFloat() / src.height.toFloat())
+    val targetW = (src.width * scale).toInt().coerceAtLeast(1)
+    val targetH = (src.height * scale).toInt().coerceAtLeast(1)
+    val surface = SkiaSurface.makeRasterN32Premul(targetW, targetH)
+    return try {
+        surface.canvas.drawImageRect(
+            src,
+            SkiaRect.makeWH(src.width.toFloat(), src.height.toFloat()),
+            SkiaRect.makeWH(targetW.toFloat(), targetH.toFloat())
+        )
+        surface.makeImageSnapshot().toComposeImageBitmap()
+    } finally {
+        surface.close()
+        src.close()
+    }
+}
+
 @Composable
 private fun RemoteThumbnail(
     url: String,
@@ -1292,15 +1403,17 @@ private fun RemoteThumbnail(
 
     LaunchedEffect(url) {
         if (bitmap == null && url.startsWith("http")) {
-            val bytes = services.fetchImageBytes(url)
-            if (bytes != null) {
+            val decoded = withContext(Dispatchers.IO) {
+                val bytes = services.fetchImageBytes(url) ?: return@withContext null
                 try {
-                    val decoded = SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-                    cache[url] = decoded
-                    bitmap = decoded
+                    decodeDownsampledImageBitmap(bytes, maxDim = 256)
                 } catch (_: Exception) {
-                    // Fallback placeholder
+                    null
                 }
+            }
+            if (decoded != null) {
+                cache[url] = decoded
+                bitmap = decoded
             }
         }
     }

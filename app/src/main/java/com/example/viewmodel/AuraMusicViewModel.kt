@@ -232,7 +232,7 @@ class AuraMusicViewModel(
     private var lyricsCandidatesJob: Job? = null
 
     private val _analyticsRange = MutableStateFlow(AnalyticsRange.THIRTY_DAYS)
-    private val _analyticsSnapshot = MutableStateFlow(v29Preferences.computeAnalytics(AnalyticsRange.THIRTY_DAYS))
+    private val _analyticsSnapshot = MutableStateFlow(AnalyticsSnapshot(range = AnalyticsRange.THIRTY_DAYS))
     val analyticsSnapshot: StateFlow<AnalyticsSnapshot> = _analyticsSnapshot.asStateFlow()
 
     private val _isRenderingShareCard = MutableStateFlow(false)
@@ -241,9 +241,7 @@ class AuraMusicViewModel(
     private val _pendingBackupImport = MutableStateFlow<ParsedLibraryBackup?>(null)
     val pendingBackupImport: StateFlow<ParsedLibraryBackup?> = _pendingBackupImport.asStateFlow()
 
-    private val _listeningHistory = MutableStateFlow<List<ListeningHistoryEntry>>(
-        appPreferences.loadListeningHistory()
-    )
+    private val _listeningHistory = MutableStateFlow<List<ListeningHistoryEntry>>(emptyList())
     val listeningHistory: StateFlow<List<ListeningHistoryEntry>> = _listeningHistory.asStateFlow()
 
     val playerController: AuraPlayerController = AuraPlaybackHost.getOrCreate(
@@ -792,9 +790,20 @@ class AuraMusicViewModel(
             }
         }
 
-        // Hydrate history-driven personalized Quick Picks in background if listening history exists
-        if (_listeningHistory.value.isNotEmpty()) {
-            refreshHistorySeededQuickPicks(force = true)
+        // Hydrate listening history & analytics off the main thread, then seed personalized Quick Picks
+        viewModelScope.launch(Dispatchers.IO) {
+            val loadedHistory = appPreferences.loadListeningHistory()
+            val shouldSeedQuickPicks = loadedHistory.isNotEmpty() && _listeningHistory.value.isEmpty()
+            if (shouldSeedQuickPicks) {
+                _listeningHistory.value = loadedHistory
+            }
+            val initialAnalytics = v29Preferences.computeAnalytics(_analyticsRange.value)
+            _analyticsSnapshot.value = initialAnalytics
+            if (shouldSeedQuickPicks) {
+                withContext(Dispatchers.Main) {
+                    refreshHistorySeededQuickPicks(force = true)
+                }
+            }
         }
 
         // Initialize calendar-aware Seasonal Hot Trends (Christmas / Tết / Top Streams)

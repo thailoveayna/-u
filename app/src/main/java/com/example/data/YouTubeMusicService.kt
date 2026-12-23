@@ -15,10 +15,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -169,6 +171,9 @@ class YouTubeMusicService(
     private val videoStreamCache = ConcurrentHashMap<String, CachedStream>()
     private val inFlightExtractions = ConcurrentHashMap<String, Deferred<StreamExtractionResult?>>()
     private val extractionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cachePersistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var persistCacheJob: Job? = null
     private val homeFeedCache = ConcurrentHashMap<String, CachedDiscovery>()
     private val seasonalTrendCache = ConcurrentHashMap<String, CachedDiscovery>()
     private val searchCache = ConcurrentHashMap<String, CachedDiscovery>()
@@ -177,6 +182,26 @@ class YouTubeMusicService(
     private val scPlaylistsCache = ConcurrentHashMap<String, Pair<List<CuratedSoundCloudPlaylist>, Long>>()
     private val scPlaylistTracksCache = ConcurrentHashMap<String, Pair<List<Track>, Long>>()
     private val prefetchSemaphore = Semaphore(2)
+
+    private fun <K, V> trimMapIfNeeded(map: ConcurrentHashMap<K, V>, maxEntries: Int) {
+        if (map.size <= maxEntries) return
+        val toRemove = (maxEntries / 4).coerceAtLeast(1)
+        val keys = map.keys.take(toRemove)
+        keys.forEach { map.remove(it) }
+    }
+
+    private fun trimStreamCacheIfNeeded(
+        map: ConcurrentHashMap<String, CachedStream>,
+        maxEntries: Int,
+        dropCount: Int
+    ) {
+        if (map.size <= maxEntries) return
+        val oldestKeys = map.entries
+            .sortedBy { it.value.cachedAtMs }
+            .take(dropCount)
+            .map { it.key }
+        oldestKeys.forEach { map.remove(it) }
+    }
 
     /**
      * Warms up the HTTP/2 TLS connection pool to YouTube InnerTube on app startup so the very
@@ -271,15 +296,25 @@ class YouTubeMusicService(
                 )
             }
         }
+        trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
     }
 
     private fun putStreamCache(cacheKey: String, result: StreamExtractionResult) {
         if (result.streamUrl.isNullOrBlank()) return
         streamCache[cacheKey] = CachedStream(result, System.currentTimeMillis())
-        persistCacheSnapshot()
+        trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
+        schedulePersistCacheSnapshot()
     }
 
-    private fun persistCacheSnapshot() {
+    private fun schedulePersistCacheSnapshot() {
+        persistCacheJob?.cancel()
+        persistCacheJob = cachePersistenceScope.launch {
+            delay(1_500L)
+            flushCacheSnapshotNow()
+        }
+    }
+
+    private fun flushCacheSnapshotNow() {
         val listener = onStreamCacheUpdated ?: return
         val snapshot = HashMap<String, Triple<String, List<String>, Long>>(streamCache.size)
         streamCache.forEach { (key, cached) ->
@@ -300,7 +335,7 @@ class YouTubeMusicService(
     fun invalidateStreamCache(trackKey: String) {
         val keys = streamCache.keys.filter { it.startsWith("$trackKey|") }
         keys.forEach { streamCache.remove(it) }
-        persistCacheSnapshot()
+        schedulePersistCacheSnapshot()
     }
 
     /**
@@ -598,6 +633,7 @@ class YouTubeMusicService(
         val prioritized = prioritizeSuggestionsForRegion(rawSuggestions, region).take(8)
         if (prioritized.isNotEmpty()) {
             suggestionCache[cacheKey] = prioritized to System.currentTimeMillis()
+            trimMapIfNeeded(suggestionCache, maxEntries = 100)
         }
         prioritized
     }
@@ -998,6 +1034,7 @@ class YouTubeMusicService(
                 usedFallback = false
             )
             searchCache[cacheKey] = CachedDiscovery(result, System.currentTimeMillis())
+            trimMapIfNeeded(searchCache, maxEntries = 80)
             return@withContext result
         }
 
@@ -1160,6 +1197,7 @@ class YouTubeMusicService(
                     fallbackUrls = candidates.drop(1)
                 )
                 streamCache[cacheKey] = CachedStream(result, System.currentTimeMillis())
+                trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
                 return@withContext result
             }
         } catch (e: Exception) {
@@ -1266,6 +1304,7 @@ class YouTubeMusicService(
                     fallbackUrls = npUrls.drop(1)
                 )
                 streamCache["$videoId|${quality.name}"] = CachedStream(result, System.currentTimeMillis())
+                trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
                 return@withContext result
             }
         } catch (e: Exception) {
@@ -1285,6 +1324,7 @@ class YouTubeMusicService(
                         fallbackUrls = urls.drop(1)
                     )
                     streamCache["$videoId|${quality.name}"] = CachedStream(result, System.currentTimeMillis())
+                    trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
                     return@withContext result
                 }
             } catch (e: Exception) {
@@ -1309,6 +1349,7 @@ class YouTubeMusicService(
         if (raced != null) {
             lastHealthyInstance = raced.instanceUsed
             streamCache["$videoId|${quality.name}"] = CachedStream(raced, System.currentTimeMillis())
+            trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
             return@withContext raced
         }
 
@@ -1361,6 +1402,7 @@ class YouTubeMusicService(
         )
         if (fastInnerTube != null && !fastInnerTube.streamUrl.isNullOrBlank()) {
             videoStreamCache[cacheKey] = CachedStream(fastInnerTube, System.currentTimeMillis())
+            trimStreamCacheIfNeeded(videoStreamCache, maxEntries = 80, dropCount = 20)
             lastHealthyInstance = fastInnerTube.instanceUsed
             return@withContext fastInnerTube
         }
@@ -1415,6 +1457,7 @@ class YouTubeMusicService(
         val raced = raceFirstNonNull(timeoutMs = 6_500L, tasks = tasks)
         if (raced != null && !raced.streamUrl.isNullOrBlank()) {
             videoStreamCache[cacheKey] = CachedStream(raced, System.currentTimeMillis())
+            trimStreamCacheIfNeeded(videoStreamCache, maxEntries = 80, dropCount = 20)
             lastHealthyInstance = raced.instanceUsed
             return@withContext raced
         }
@@ -2260,6 +2303,7 @@ class YouTubeMusicService(
         val dedupedAll = collected.distinctBy { it.id }
         if (dedupedAll.isNotEmpty()) {
             relatedTracksCache[seedTrack.id] = dedupedAll to System.currentTimeMillis()
+            trimMapIfNeeded(relatedTracksCache, maxEntries = 100)
         }
 
         val freshResults = filterFresh(dedupedAll)

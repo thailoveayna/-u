@@ -115,9 +115,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -587,23 +590,29 @@ fun NowPlayingScreen(
 
                         if (activeTab == PlayerTab.LYRICS) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            val headerProgress = (playerState.positionMs.toFloat() / playerState.durationMs.coerceAtLeast(1L).toFloat())
-                                .coerceIn(0f, 1f)
+                            val trackBgColor = Color.White.copy(alpha = 0.16f)
+                            val fillColor = Color.White.copy(alpha = 0.88f)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(2.5.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.16f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(headerProgress)
-                                        .height(2.5.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.88f))
-                                )
-                            }
+                                    .drawBehind {
+                                        val r = size.height / 2f
+                                        drawRoundRect(
+                                            color = trackBgColor,
+                                            cornerRadius = CornerRadius(r, r)
+                                        )
+                                        val progress = (playerState.positionMs.toFloat() / playerState.durationMs.coerceAtLeast(1L).toFloat())
+                                            .coerceIn(0f, 1f)
+                                        if (progress > 0f) {
+                                            drawRoundRect(
+                                                color = fillColor,
+                                                size = Size(width = size.width * progress, height = size.height),
+                                                cornerRadius = CornerRadius(r, r)
+                                            )
+                                        }
+                                    }
+                            )
                         }
                     }
                 }
