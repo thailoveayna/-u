@@ -21,6 +21,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -44,6 +45,7 @@ import com.example.model.TrackSource
 import com.example.model.isYouTubeVideo
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,7 +57,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -136,21 +144,74 @@ class AuraPlayerController(
 ) {
     companion object {
         private const val TAG = "AuraPlayerController"
-        private const val PRELOAD_LEAD_TIME_MS = 30_000L
+        private const val PRELOAD_LEAD_TIME_MS = 20_000L
+        private const val PRELOAD_PROGRESS_RATIO = 0.70f
+        private val EXPIRED_URL_BACKOFF_MS = longArrayOf(250L, 800L, 1_800L)
+        private val TRANSIENT_NET_BACKOFF_MS = longArrayOf(400L, 1_000L, 2_200L)
+        private val HTTP_CODE_REGEX = Regex("""\bHTTP\s+(\d{3})\b""", RegexOption.IGNORE_CASE)
         private const val HTTP_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        @OptIn(UnstableApi::class)
+        internal fun extractHttpStatusCode(error: Throwable?): Int? {
+            var cursor: Throwable? = error
+            var depth = 0
+            while (cursor != null && depth < 7) {
+                if (cursor is HttpDataSource.InvalidResponseCodeException) {
+                    return cursor.responseCode
+                }
+                val msg = cursor.message
+                if (!msg.isNullOrBlank()) {
+                    val matched = HTTP_CODE_REGEX.find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (matched != null) return matched
+                }
+                cursor = cursor.cause
+                depth++
+            }
+            return null
+        }
+
+        internal fun isExpiredOrForbiddenHttpCode(code: Int?): Boolean =
+            code == 403 || code == 410 || code == 416
+
+        internal fun isTransientNetworkFailure(error: PlaybackException, httpCode: Int?): Boolean {
+            if (httpCode == 429 || (httpCode != null && httpCode in 500..599)) return true
+            if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+            ) {
+                return true
+            }
+            var cursor: Throwable? = error
+            var depth = 0
+            while (cursor != null && depth < 7) {
+                if (cursor is SocketTimeoutException ||
+                    cursor is UnknownHostException ||
+                    cursor is ConnectException ||
+                    cursor is SSLException ||
+                    cursor is EOFException
+                ) {
+                    return true
+                }
+                cursor = cursor.cause
+                depth++
+            }
+            return false
+        }
     }
 
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controllerReadyDeferred: CompletableDeferred<MediaController?>? = null
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var loadTrackJob: Job? = null
+    private var errorRecoveryJob: Job? = null
     private var fadeJob: Job? = null
     private var preloadJob: Job? = null
+    private var nextTrackCachePrewarmJob: Job? = null
     private var crossfadeJob: Job? = null
     private var relatedQueueJob: Job? = null
     private var smartShuffleJob: Job? = null
@@ -173,8 +234,12 @@ class AuraPlayerController(
     @Volatile private var plannedShuffleNextIndex: Int? = null
     @Volatile private var preloadedDeck: PreloadedDeck? = null
     @Volatile private var preloadingTrackId: String? = null
+    @Volatile private var cachePrewarmedNextTrackId: String? = null
 
     private var pendingTrack: Track? = null
+    private var errorTrackingTrackId: String? = null
+    private var transientRetryCount: Int = 0
+    private var urlRefreshRetryCount: Int = 0
     private var fallbackAttemptedTrackId: String? = null
     private var backupEngineAttemptedTrackId: String? = null
     private var freshReextractAttemptedTrackId: String? = null
@@ -281,6 +346,8 @@ class AuraPlayerController(
             }
             _state.update { it.copy(isBuffering = buffering) }
             if (playbackState == Player.STATE_READY) {
+                // Stream recovered cleanly -> reset transient network backoff counter for future blips
+                transientRetryCount = 0
                 val dur = mediaController?.duration?.takeIf { it > 0L }
                 if (dur != null) {
                     _state.update { it.copy(durationMs = dur) }
@@ -299,74 +366,223 @@ class AuraPlayerController(
 
         override fun onPlayerError(error: PlaybackException) {
             if (isCrossfadingActive) return
-            Log.e(TAG, "ExoPlayer error: ${error.message}", error)
+            val httpCode = extractHttpStatusCode(error)
+            Log.e(TAG, "ExoPlayer error (http=$httpCode, code=${error.errorCode}): ${error.message}", error)
             val active = _state.value.currentTrack
             val resumePosMs = (mediaController?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0L)
             val currentUriScheme = mediaController?.currentMediaItem?.localConfiguration?.uri?.scheme
             if (active != null && (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)) {
-                val activeVideoMode = preferVideoPlayback && active.isYouTubeVideo
-                if (currentUriScheme == "file") {
-                    // Only delete cached local file if the error actually happened while playing it
-                    AuraMediaCache.deleteCompletedTrackFile(appContext, active.id, audioQuality)
-                } else if (!activeVideoMode) {
-                    // If background anti-drop cache already finished downloading this track, seamlessly
-                    // resume from local flash storage at the exact playback position!
-                    val readyLocal = AuraMediaCache.getCompletedTrackFile(appContext, active.id, audioQuality)
-                    if (readyLocal != null) {
-                        Log.d(TAG, "Mid-song anti-drop handoff to completed local cache at ${resumePosMs}ms for ${active.id}")
-                        loadAndPlayTrack(active, overrideUri = Uri.fromFile(readyLocal), resumePositionMs = resumePosMs)
-                        return
-                    }
-                }
-                youtubeService.invalidateStreamCache(if (active.sourceType == TrackSource.SOUNDCLOUD) active.streamUrl else active.id)
-                val nextUrl = remainingCandidateUrls.removeFirstOrNull()
-                if (!nextUrl.isNullOrBlank()) {
-                    Log.w(TAG, "Retrying alternate extracted stream at ${resumePosMs}ms for ${active.id}")
-                    loadAndPlayTrack(active, overrideUri = Uri.parse(nextUrl), resumePositionMs = resumePosMs)
-                    return
-                }
-                if (active.sourceType == TrackSource.PIPED && backupEngineAttemptedTrackId != active.id) {
-                    backupEngineAttemptedTrackId = active.id
-                    Log.w(TAG, "Trying backup extraction engine at ${resumePosMs}ms for ${active.id}")
-                    loadAndPlayTrack(active, useBackupExtractor = true, resumePositionMs = resumePosMs)
-                    return
-                }
-                // One automatic fresh re-extraction handles Wi-Fi <-> 5G handoffs and expired googlevideo URLs
-                if (freshReextractAttemptedTrackId != active.id) {
-                    freshReextractAttemptedTrackId = active.id
-                    Log.w(TAG, "Performing fresh stream re-extraction recovery at ${resumePosMs}ms for ${active.id}")
-                    loadAndPlayTrack(active, resumePositionMs = resumePosMs)
-                    return
-                }
-                if (activeVideoMode && videoAudioFallbackTrackId != active.id) {
-                    videoAudioFallbackTrackId = active.id
-                    preferVideoPlayback = false
-                    backupEngineAttemptedTrackId = null
-                    remainingCandidateUrls.clear()
-                    AuraVideoSurfaceHost.resetVideoFrame()
-                    _state.update { it.copy(isVideoModeActive = false, isLoadingVideoStream = false) }
-                    onToast("Không phát được video YouTube — chuyển sang nhạc nền")
-                    loadAndPlayTrack(active, resumePositionMs = resumePosMs)
-                    return
-                }
-                if (fallbackAttemptedTrackId != active.id) {
-                    fallbackAttemptedTrackId = active.id
-                    onToast("Remote stream blocked — playing AuraMusic ambient fallback")
-                    loadAndPlayTrack(active, forceDemoFallback = true)
-                    return
-                }
-            }
-            AudioSpectrumBus.reset()
-            _state.update {
-                it.copy(
-                    isPlaying = false,
-                    isBuffering = false,
-                    isLoadingVideoStream = false,
-                    lastError = error.localizedMessage
+                handleRemotePlaybackError(
+                    active = active,
+                    error = error,
+                    httpCode = httpCode,
+                    resumePosMs = resumePosMs,
+                    currentUriScheme = currentUriScheme
                 )
+                return
             }
-            onToast("Playback interrupted — switching or retrying may help")
+            failPlaybackCleanly(error, resumePosMs)
         }
+    }
+
+    private fun handleRemotePlaybackError(
+        active: Track,
+        error: PlaybackException,
+        httpCode: Int?,
+        resumePosMs: Long,
+        currentUriScheme: String?
+    ) {
+        if (errorTrackingTrackId != active.id) {
+            errorTrackingTrackId = active.id
+            transientRetryCount = 0
+            urlRefreshRetryCount = 0
+        }
+        errorRecoveryJob?.cancel()
+        // Keep seekhead anchored at resumePosMs and show smooth buffering state during auto-recovery
+        _state.update {
+            it.copy(
+                isBuffering = true,
+                positionMs = if (resumePosMs > 0L) resumePosMs else it.positionMs,
+                lastError = null
+            )
+        }
+        AuraMediaCache.boostPrimaryPlaybackPriority(
+            durationMs = 5_000L,
+            activeCacheKey = AuraMediaCache.audioCacheKey(active.id, audioQuality)
+        )
+
+        val activeVideoMode = preferVideoPlayback && active.isYouTubeVideo
+        val trackCacheKey = if (active.sourceType == TrackSource.SOUNDCLOUD) active.streamUrl else active.id
+
+        errorRecoveryJob = scope.launch {
+            // 0. If error happened on a corrupted local file, purge it; otherwise check if a completed local cache exists
+            val readyLocal = withContext(Dispatchers.IO) {
+                if (currentUriScheme == "file") {
+                    AuraMediaCache.deleteCompletedTrackFile(appContext, active.id, audioQuality)
+                    null
+                } else if (!activeVideoMode) {
+                    AuraMediaCache.getCompletedTrackFile(appContext, active.id, audioQuality)
+                } else {
+                    null
+                }
+            }
+            if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
+            if (readyLocal != null) {
+                Log.d(TAG, "Mid-song recovery handoff to completed local cache at ${resumePosMs}ms for ${active.id}")
+                loadAndPlayTrack(
+                    track = active,
+                    overrideUri = Uri.fromFile(readyLocal),
+                    resumePositionMs = resumePosMs,
+                    preserveRecoveryCounters = true
+                )
+                return@launch
+            }
+
+            // 1. HTTP 403 / 410 / 416 (Expired stream URL or Wi-Fi <-> 5G IP change):
+            //    Immediately discard stale cached URLs and extract a fresh signed stream URL with exponential backoff,
+            //    resuming seamlessly at exact currentPosition!
+            if (isExpiredOrForbiddenHttpCode(httpCode)) {
+                youtubeService.invalidateStreamCache(trackCacheKey)
+                remainingCandidateUrls.clear()
+                if (urlRefreshRetryCount < EXPIRED_URL_BACKOFF_MS.size) {
+                    val attemptIdx = urlRefreshRetryCount++
+                    val backoffMs = EXPIRED_URL_BACKOFF_MS[attemptIdx]
+                    val tryBackupEngine = attemptIdx == 1 && active.sourceType == TrackSource.PIPED
+                    Log.w(
+                        TAG,
+                        "HTTP $httpCode expired/forbidden URL for ${active.id} — auto-refresh #${attemptIdx + 1} " +
+                            "after ${backoffMs}ms (backup=$tryBackupEngine) at ${resumePosMs}ms"
+                    )
+                    delay(backoffMs)
+                    if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
+                    loadAndPlayTrack(
+                        track = active,
+                        useBackupExtractor = tryBackupEngine,
+                        resumePositionMs = resumePosMs,
+                        preserveRecoveryCounters = true
+                    )
+                    return@launch
+                }
+            }
+
+            // 2. Transient network drop / timeout / DNS blip:
+            //    Exponential backoff retry keeping SimpleCache intact and seeking back to resumePosMs!
+            if (isTransientNetworkFailure(error, httpCode) && transientRetryCount < TRANSIENT_NET_BACKOFF_MS.size) {
+                val attemptIdx = transientRetryCount++
+                val backoffMs = TRANSIENT_NET_BACKOFF_MS[attemptIdx]
+                Log.w(
+                    TAG,
+                    "Transient network drop for ${active.id} — exponential retry #${attemptIdx + 1} " +
+                        "after ${backoffMs}ms at ${resumePosMs}ms"
+                )
+                delay(backoffMs)
+                if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
+                val ctrl = mediaController?.takeIf { it.isConnected }
+                if (attemptIdx < 2 && ctrl != null && ctrl.mediaItemCount > 0) {
+                    withContext(Dispatchers.Main) {
+                        if (!isActive || _state.value.currentTrack?.id != active.id) return@withContext
+                        if (resumePosMs > 0L) ctrl.seekTo(resumePosMs)
+                        ctrl.playWhenReady = true
+                        ctrl.prepare()
+                        ctrl.play()
+                    }
+                    return@launch
+                } else {
+                    youtubeService.invalidateStreamCache(trackCacheKey)
+                    loadAndPlayTrack(
+                        track = active,
+                        resumePositionMs = resumePosMs,
+                        preserveRecoveryCounters = true
+                    )
+                    return@launch
+                }
+            }
+
+            // 3. Codec / container / other stream failure: try alternate format candidate, backup engine, then fresh re-extract
+            youtubeService.invalidateStreamCache(trackCacheKey)
+            val nextUrl = remainingCandidateUrls.removeFirstOrNull()
+            if (!nextUrl.isNullOrBlank()) {
+                Log.w(TAG, "Retrying alternate extracted format at ${resumePosMs}ms for ${active.id}")
+                loadAndPlayTrack(
+                    track = active,
+                    overrideUri = Uri.parse(nextUrl),
+                    resumePositionMs = resumePosMs,
+                    preserveRecoveryCounters = true
+                )
+                return@launch
+            }
+            if (active.sourceType == TrackSource.PIPED && backupEngineAttemptedTrackId != active.id) {
+                backupEngineAttemptedTrackId = active.id
+                Log.w(TAG, "Trying backup extraction engine at ${resumePosMs}ms for ${active.id}")
+                delay(300L)
+                if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
+                loadAndPlayTrack(
+                    track = active,
+                    useBackupExtractor = true,
+                    resumePositionMs = resumePosMs,
+                    preserveRecoveryCounters = true
+                )
+                return@launch
+            }
+            if (freshReextractAttemptedTrackId != active.id) {
+                freshReextractAttemptedTrackId = active.id
+                Log.w(TAG, "Performing fresh stream re-extraction recovery at ${resumePosMs}ms for ${active.id}")
+                delay(500L)
+                if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
+                loadAndPlayTrack(
+                    track = active,
+                    resumePositionMs = resumePosMs,
+                    preserveRecoveryCounters = true
+                )
+                return@launch
+            }
+
+            // 4. Video -> Audio graceful degradation
+            if (activeVideoMode && videoAudioFallbackTrackId != active.id) {
+                videoAudioFallbackTrackId = active.id
+                preferVideoPlayback = false
+                backupEngineAttemptedTrackId = null
+                remainingCandidateUrls.clear()
+                AuraVideoSurfaceHost.resetVideoFrame()
+                _state.update { it.copy(isVideoModeActive = false, isLoadingVideoStream = false) }
+                onToast("Không phát được video YouTube — chuyển sang nhạc nền")
+                loadAndPlayTrack(
+                    track = active,
+                    resumePositionMs = resumePosMs,
+                    preserveRecoveryCounters = true
+                )
+                return@launch
+            }
+
+            // 5. Never hijack a mid-song track (> 5s listened) with an unrelated DemoCatalog ambient song!
+            //    Only use DemoCatalog fallback if initial track startup (<= 5s) could not reach any remote source.
+            if (resumePosMs <= 5_000L && fallbackAttemptedTrackId != active.id) {
+                fallbackAttemptedTrackId = active.id
+                onToast("Remote stream blocked — playing AuraMusic ambient fallback")
+                loadAndPlayTrack(
+                    track = active,
+                    forceDemoFallback = true,
+                    preserveRecoveryCounters = true
+                )
+                return@launch
+            }
+
+            failPlaybackCleanly(error, resumePosMs)
+        }
+    }
+
+    private fun failPlaybackCleanly(error: PlaybackException, resumePosMs: Long) {
+        AudioSpectrumBus.reset()
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                isLoadingVideoStream = false,
+                positionMs = if (resumePosMs > 0L) resumePosMs else it.positionMs,
+                lastError = error.localizedMessage
+            )
+        }
+        onToast("Mạng gián đoạn — bấm Phát để tiếp tục tại đúng vị trí đang nghe")
     }
 
     init {
@@ -452,9 +668,16 @@ class AuraPlayerController(
 
     private fun connectToService() {
         val existing = mediaController
-        if (existing != null && existing.isConnected) return
+        if (existing != null && existing.isConnected) {
+            controllerReadyDeferred?.complete(existing)
+            return
+        }
         val inFlight = controllerFuture
         if (inFlight != null && !inFlight.isDone) return
+        if (controllerReadyDeferred == null || controllerReadyDeferred?.isCompleted == true) {
+            controllerReadyDeferred = CompletableDeferred()
+        }
+        val deferredRef = controllerReadyDeferred
         try {
             val sessionToken = SessionToken(appContext, ComponentName(appContext, AuraPlaybackService::class.java))
             val future = MediaController.Builder(appContext, sessionToken)
@@ -463,6 +686,7 @@ class AuraPlayerController(
                         if (mediaController === controller) {
                             mediaController = null
                             controllerFuture = null
+                            controllerReadyDeferred = null
                         }
                     }
                 })
@@ -476,13 +700,17 @@ class AuraPlayerController(
                         controller.removeListener(playerListener)
                         controller.addListener(playerListener)
                         controller.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+                        deferredRef?.complete(controller)
                         pendingTrack?.let { track ->
                             pendingTrack = null
-                            loadAndPlayTrack(track)
+                            if (loadTrackJob?.isActive != true) {
+                                loadAndPlayTrack(track)
+                            }
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "Failed to connect MediaController", e)
                         controllerFuture = null
+                        deferredRef?.complete(null)
                     }
                 },
                 ContextCompat.getMainExecutor(appContext)
@@ -490,7 +718,23 @@ class AuraPlayerController(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initiate MediaController connection", e)
             controllerFuture = null
+            deferredRef?.complete(null)
         }
+    }
+
+    /**
+     * Suspends until [MediaController] finishes connecting to [AuraPlaybackService], allowing
+     * [resolvePlayableMedia] to extract the audio stream URL in parallel during cold start!
+     */
+    private suspend fun awaitMediaController(timeoutMs: Long = 5_000L): MediaController? {
+        mediaController?.takeIf { it.isConnected }?.let { return it }
+        withContext(Dispatchers.Main) {
+            ensureServiceStarted()
+            connectToService()
+        }
+        val deferred = controllerReadyDeferred ?: return mediaController?.takeIf { it.isConnected }
+        return withTimeoutOrNull(timeoutMs) { deferred.await() }
+            ?: mediaController?.takeIf { it.isConnected }
     }
 
     private fun isCachedLocalTrackReady(trackId: String): Boolean {
@@ -557,17 +801,25 @@ class AuraPlayerController(
 
                     if (canAutoAdvance) {
                         val remaining = dur - pos
+                        val reached70Percent = dur > 0L && pos >= (dur * PRELOAD_PROGRESS_RATIO).toLong()
+                        val inFinalLeadWindow = remaining in 1L..PRELOAD_LEAD_TIME_MS
 
-                        // Foreground: full 30s dual-deck preload + synchronized equal-power crossfade.
-                        // Background: skip secondary unattached ExoPlayer (which lacks MediaSession
-                        // WakeLock/audio focus protection) and let the primary foreground service
-                        // ExoPlayer advance cleanly via STATE_ENDED without dropouts or OEM kills.
+                        // Stage 1 Preload (Foreground + Background): once the active song reaches 70%
+                        // or <= 20s remaining (and is not rebuffering), resolve next track's stream URL
+                        // and preload its first 512 KB (~28s audio) directly into Media3 SimpleCache!
+                        if (!currentState.isBuffering && (reached70Percent || inFinalLeadWindow)) {
+                            maybePrewarmNextTrackInCache(currentState)
+                        }
+
+                        // Stage 2 Foreground Crossfade Deck: spin up secondary ExoPlayer shortly before
+                        // crossfade window (reads straight from already-warmed SimpleCache in <30ms!).
                         if (foreground) {
-                            if (remaining in 1L..PRELOAD_LEAD_TIME_MS) {
+                            val crossfadeWindowMs = fadeDurationMs.toLong().coerceIn(1200L, 12_000L)
+                            val deckLeadWindowMs = (crossfadeWindowMs + 10_000L).coerceIn(12_000L, PRELOAD_LEAD_TIME_MS)
+                            if (fadeTransitionEnabled && remaining in 1L..deckLeadWindowMs) {
                                 maybePreloadNextTrack(currentState)
                             }
 
-                            val crossfadeWindowMs = fadeDurationMs.toLong().coerceIn(1200L, 12_000L)
                             if (fadeTransitionEnabled && !isFadingOutForSwitch && !isDuckedForDj && fadeJob?.isActive != true &&
                                 dur > crossfadeWindowMs + 2500L && remaining in 1L..crossfadeWindowMs
                             ) {
@@ -666,6 +918,72 @@ class AuraPlayerController(
         return if (current.currentIndex + 1 < total) current.currentIndex + 1 else if (current.repeatMode == RepeatMode.ALL) 0 else null
     }
 
+    /**
+     * Proactively resolves the next queued track's stream URL and pre-caches its initial 512 KB
+     * (~25-32s of audio) straight into Media3 [AuraMediaCache] SimpleCache once the current song
+     * reaches 70% progress or <= 20s remaining. Works in both foreground and screen-off background!
+     */
+    private fun maybePrewarmNextTrackInCache(currentState: PlayerState) {
+        if (preferVideoPlayback) return
+        val nextIndex = peekNextQueueIndex(currentState) ?: return
+        val nextTrack = currentState.queue.getOrNull(nextIndex) ?: return
+        if (nextTrack.id == currentState.currentTrack?.id) return
+        if (cachePrewarmedNextTrackId == nextTrack.id) return
+
+        cachePrewarmedNextTrackId = nextTrack.id
+        nextTrackCachePrewarmJob?.cancel()
+        val qualitySnapshot = audioQuality
+        nextTrackCachePrewarmJob = scope.launch(Dispatchers.IO) {
+            try {
+                if (nextTrack.sourceType != TrackSource.PIPED && nextTrack.sourceType != TrackSource.SOUNDCLOUD) {
+                    return@launch
+                }
+                if (OfflineDownloadManager.getOfflineAudioFile(appContext, nextTrack.id) != null) {
+                    _state.update { it.copy(preloadedNextTrackTitle = nextTrack.title) }
+                    return@launch
+                }
+                if (AuraMediaCache.hasCachedHeadOrFullTrack(appContext, nextTrack.id, qualitySnapshot)) {
+                    // Still ensure URL cache is fresh for seamless continuation beyond head bytes
+                    if (nextTrack.sourceType == TrackSource.SOUNDCLOUD) {
+                        youtubeService.extractSoundCloudStream(nextTrack.streamUrl, qualitySnapshot)
+                    } else if (!nextTrack.streamUrl.startsWith("http")) {
+                        youtubeService.extractAudioStream(nextTrack.id, qualitySnapshot)
+                    }
+                    _state.update { it.copy(preloadedNextTrackTitle = nextTrack.title) }
+                    return@launch
+                }
+
+                AuraMediaCache.yieldForPrimaryPlaybackIfNeeded()
+                val streamUrl = when (nextTrack.sourceType) {
+                    TrackSource.SOUNDCLOUD ->
+                        youtubeService.extractSoundCloudStream(nextTrack.streamUrl, qualitySnapshot).streamUrl
+                    TrackSource.PIPED ->
+                        if (nextTrack.streamUrl.startsWith("http")) nextTrack.streamUrl
+                        else youtubeService.extractAudioStream(nextTrack.id, qualitySnapshot).streamUrl
+                    else -> null
+                }
+                if (!isActive || streamUrl.isNullOrBlank()) return@launch
+                val ok = AuraMediaCache.precacheHeadBytes(
+                    context = appContext,
+                    trackId = nextTrack.id,
+                    quality = qualitySnapshot,
+                    url = streamUrl
+                )
+                if (ok && isActive) {
+                    Log.d(TAG, "70% SimpleCache preload READY for next track: ${nextTrack.title}")
+                    _state.update { it.copy(preloadedNextTrackTitle = nextTrack.title) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d(TAG, "Next-track cache prewarm skipped for ${nextTrack.title}: ${e.message}")
+                if (cachePrewarmedNextTrackId == nextTrack.id) {
+                    cachePrewarmedNextTrackId = null
+                }
+            }
+        }
+    }
+
     @OptIn(UnstableApi::class)
     private fun buildCrossfadeDeckPlayer(): ExoPlayer {
         val audioAttributes = AudioAttributes.Builder()
@@ -713,7 +1031,7 @@ class AuraPlayerController(
         preloadJob?.cancel()
         preloadJob = scope.launch {
             try {
-                Log.d(TAG, "30s window reached — preloading next track: ${nextTrack.title}")
+                Log.d(TAG, "Crossfade window approaching — preparing deck from SimpleCache: ${nextTrack.title}")
                 val resolved = resolvePlayableMedia(
                     track = nextTrack,
                     forceDemoFallback = false,
@@ -1078,6 +1396,8 @@ class AuraPlayerController(
         AuraVideoSurfaceHost.resetVideoFrame()
         cancelActiveCrossfade()
         releasePreloadedDeck()
+        nextTrackCachePrewarmJob?.cancel()
+        cachePrewarmedNextTrackId = null
         relatedQueueJob?.cancel()
         smartShuffleJob?.cancel()
         preSmartShuffleUpcomingSnapshot = null
@@ -1103,9 +1423,9 @@ class AuraPlayerController(
             rawQueue
         }
 
+        // Fast zero-I/O check on Main thread; disk cache verification runs on Dispatchers.IO in resolvePlayableMedia
         val initialLocalReady = track.sourceType == TrackSource.LOCAL ||
-            track.sourceType == TrackSource.DEMO ||
-            AuraMediaCache.getCompletedTrackFile(appContext, track.id, audioQuality) != null
+            track.sourceType == TrackSource.DEMO
 
         _state.update {
             val resetSmartShuffle = it.shuffleMode == ShuffleMode.SMART
@@ -1131,9 +1451,11 @@ class AuraPlayerController(
                 lastError = null
             )
         }
+        // Highest priority: kick off audio stream resolution & ExoPlayer playback FIRST on Dispatchers.IO
+        // before secondary metadata, lyrics, artwork palette, or related-queue requests!
+        loadAndPlayTrack(track)
         onTrackChanged(track)
         updateAmbientPalette(track)
-        loadAndPlayTrack(track)
 
         if (_state.value.autoplayEnabled) {
             fetchAndMergeRelatedTracks(
@@ -1633,7 +1955,7 @@ class AuraPlayerController(
         forceDemoFallback: Boolean,
         useBackupExtractor: Boolean,
         overrideUri: Uri?
-    ): ResolvedTrackMedia? {
+    ): ResolvedTrackMedia? = withContext(Dispatchers.IO) {
         var fallbacks: List<String> = emptyList()
         var cacheableCandidates: List<String> = emptyList()
         var usedDemo = false
@@ -1805,7 +2127,7 @@ class AuraPlayerController(
             }
         }
 
-        if (resolvedUri == null) return null
+        if (resolvedUri == null) return@withContext null
 
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(track.title)
@@ -1814,14 +2136,14 @@ class AuraPlayerController(
 
         val demoRes = DemoCatalog.drawableResForKey(track.thumbnailUrl)
         if (demoRes != null) {
-            val bytes = withContext(Dispatchers.IO) { decodeDrawableToJpeg(demoRes) }
+            val bytes = decodeDrawableToJpeg(demoRes)
             if (bytes != null) {
                 metadataBuilder.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
             }
         } else if (track.thumbnailUrl.startsWith("/")) {
             val localFile = java.io.File(track.thumbnailUrl)
             if (localFile.exists()) {
-                val bytes = withContext(Dispatchers.IO) { runCatching { localFile.readBytes() }.getOrNull() }
+                val bytes = runCatching { localFile.readBytes() }.getOrNull()
                 if (bytes != null) {
                     metadataBuilder.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
                 }
@@ -1865,7 +2187,7 @@ class AuraPlayerController(
             .setMediaMetadata(metadataBuilder.build())
             .build()
 
-        return ResolvedTrackMedia(
+        ResolvedTrackMedia(
             uri = resolvedUri,
             fallbackUrls = fallbacks,
             mediaItem = mediaItem,
@@ -1881,14 +2203,22 @@ class AuraPlayerController(
         forceDemoFallback: Boolean = false,
         useBackupExtractor: Boolean = false,
         overrideUri: Uri? = null,
-        resumePositionMs: Long = 0L
+        resumePositionMs: Long = 0L,
+        preserveRecoveryCounters: Boolean = false
     ) {
         ensureServiceStarted()
-        val controller = mediaController?.takeIf { it.isConnected }
-        if (controller == null) {
-            pendingTrack = track
+        val existingController = mediaController?.takeIf { it.isConnected }
+        if (existingController == null) {
+            // Start service binding immediately WITHOUT returning — stream URL extraction runs in parallel below!
             connectToService()
-            return
+        }
+        if (!preserveRecoveryCounters) {
+            errorRecoveryJob?.cancel()
+            if (errorTrackingTrackId != track.id || (resumePositionMs == 0L && overrideUri == null)) {
+                errorTrackingTrackId = track.id
+                transientRetryCount = 0
+                urlRefreshRetryCount = 0
+            }
         }
         if (!forceDemoFallback && !useBackupExtractor && overrideUri == null && resumePositionMs == 0L) {
             fallbackAttemptedTrackId = null
@@ -1896,6 +2226,8 @@ class AuraPlayerController(
             freshReextractAttemptedTrackId = null
             videoAudioFallbackTrackId = null
             remainingCandidateUrls.clear()
+            cachePrewarmedNextTrackId = null
+            nextTrackCachePrewarmJob?.cancel()
         }
         loadTrackJob?.cancel()
         fadeJob?.cancel()
@@ -1904,17 +2236,17 @@ class AuraPlayerController(
         // Stop stale audio from bleeding through while the newly tapped track resolves
         val isSwitchingTrack = activeMediaTrackId != null && activeMediaTrackId != track.id &&
             overrideUri == null && resumePositionMs == 0L
-        if (isSwitchingTrack && controller.isPlaying) {
-            controller.pause()
+        if (isSwitchingTrack && existingController?.isPlaying == true) {
+            existingController.pause()
         }
         // Give the newly tapped track 100% network priority over background preloads/head-caches
         AuraMediaCache.boostPrimaryPlaybackPriority(
-            durationMs = 5_500L,
+            durationMs = 6_000L,
             activeCacheKey = AuraMediaCache.audioCacheKey(track.id, audioQuality)
         )
-        loadTrackJob = scope.launch {
+        loadTrackJob = scope.launch(Dispatchers.IO) {
             try {
-                // Instant tap-to-audio resolution: never block on full-track download or outgoing fade!
+                // Extract audio stream URL on Dispatchers.IO IN PARALLEL with MediaController cold-start bind!
                 val resolved = resolvePlayableMedia(
                     track = track,
                     forceDemoFallback = forceDemoFallback,
@@ -1926,26 +2258,35 @@ class AuraPlayerController(
                     return@launch
                 }
 
+                val controller = awaitMediaController()
+                if (controller == null) {
+                    pendingTrack = track
+                    return@launch
+                }
+
                 if (resolved == null) {
                     withContext(Dispatchers.Main) { controller.volume = 1.0f }
                     _state.update { it.copy(isBuffering = false, isPlaying = false, isLoadingVideoStream = false) }
                     return@launch
                 }
 
+                val isLocalUri = resolved.uri.scheme == "file"
                 _state.update {
                     it.copy(
                         isVideoModeActive = resolved.isVideoStream,
-                        isLoadingVideoStream = false
+                        isLoadingVideoStream = false,
+                        isLocalInstantSeekReady = it.isLocalInstantSeekReady || isLocalUri,
+                        bufferedPositionMs = if (isLocalUri) it.durationMs.coerceAtLeast(it.bufferedPositionMs) else it.bufferedPositionMs
                     )
                 }
 
                 if (resolved.usedDemoFallback) {
                     fallbackAttemptedTrackId = track.id
                     if (!useBackupExtractor) backupEngineAttemptedTrackId = track.id
-                    resolved.notice?.let(onToast)
+                    resolved.notice?.let { msg -> withContext(Dispatchers.Main) { onToast(msg) } }
                 } else {
                     if (!resolved.notice.isNullOrBlank()) {
-                        onToast(resolved.notice)
+                        withContext(Dispatchers.Main) { onToast(resolved.notice) }
                     }
                     if (resolved.fallbackUrls.isNotEmpty()) {
                         remainingCandidateUrls.clear()
@@ -1957,6 +2298,7 @@ class AuraPlayerController(
                     if (!isActive || _state.value.currentTrack?.id != track.id) {
                         return@withContext
                     }
+                    pendingTrack = null
                     // Instant full-volume punch on manual taps & recoveries (zero quiet fade-in lag)
                     controller.volume = 1.0f
                     pendingFadeIn = false
@@ -1971,46 +2313,20 @@ class AuraPlayerController(
                     controller.prepare()
                     controller.play()
                 }
-                // Schedule gentle anti-drop cache & upcoming prefetch ONLY after the active stream settles
-                if (resolved.cacheableCandidateUrls.isNotEmpty()) {
-                    scheduleDeferredAntiDropCache(track, resolved.cacheableCandidateUrls)
-                }
+                // Warm upcoming queue stream URLs quietly after active playback buffer settles.
+                // Note: ExoPlayer streams through CacheDataSource + SimpleCache (256 MB) directly, so
+                // we never launch a duplicate parallel download of the active track!
                 prefetchUpcomingQueueStreams()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load track ${track.id}", e)
                 if (_state.value.currentTrack?.id == track.id) {
-                    withContext(Dispatchers.Main) { controller.volume = 1.0f }
+                    withContext(Dispatchers.Main) {
+                        mediaController?.volume = 1.0f
+                        onToast("Could not start playback: ${e.localizedMessage ?: "Unknown error"}")
+                    }
                     _state.update { it.copy(isBuffering = false, isPlaying = false, lastError = e.localizedMessage) }
-                    onToast("Could not start playback: ${e.localizedMessage ?: "Unknown error"}")
-                }
-            }
-        }
-    }
-
-    private fun scheduleDeferredAntiDropCache(track: Track, candidateUrls: List<String>) {
-        backgroundCacheJob?.cancel()
-        backgroundCacheJob = scope.launch(Dispatchers.IO) {
-            val unmetered = AuraMediaCache.isUnmeteredNetwork(appContext)
-            // Balanced Smart Buffer: skip eager full-track background download only on metered Data Saver
-            if (!unmetered && audioQuality == AudioQuality.DATA_SAVER) return@launch
-            delay(if (unmetered) 2_200L else 5_000L)
-            if (!isActive) return@launch
-            val st = _state.value
-            if (st.currentTrack?.id != track.id || st.isBuffering || !st.isPlaying) return@launch
-            val cachedFile = AuraMediaCache.ensureFullTrackDownloaded(
-                context = appContext,
-                trackId = track.id,
-                quality = audioQuality,
-                candidateUrls = candidateUrls
-            )
-            if (cachedFile != null && _state.value.currentTrack?.id == track.id) {
-                _state.update {
-                    it.copy(
-                        isLocalInstantSeekReady = true,
-                        bufferedPositionMs = it.durationMs.coerceAtLeast(it.bufferedPositionMs)
-                    )
                 }
             }
         }
@@ -2525,6 +2841,9 @@ class AuraPlayerController(
                     val file = java.io.File(track.thumbnailUrl)
                     if (file.exists()) BitmapFactory.decodeFile(file.absolutePath, sampleOpts) else null
                 } else {
+                    // Brief stagger so audio stream URL extraction & initial ExoPlayer chunk get 100% network priority
+                    delay(350L)
+                    if (!isActive || _state.value.currentTrack?.id != expectedTrackId) return@launch
                     val candidates = com.example.ui.components.ArtworkUrlResolver.buildCandidateUrls(track, isHero = false)
                     val loader = Coil.imageLoader(appContext)
                     var resolvedBitmap: Bitmap? = null
@@ -2591,15 +2910,17 @@ class AuraPlayerController(
         if (upcoming.isNotEmpty()) {
             val activeTrackId = current.currentTrack?.id
             upcomingPrefetchJob = scope.launch(Dispatchers.IO) {
-                // Short delay so active ExoPlayer establishes its first buffer before warming Up Next
-                delay(1_800L)
+                // Wait for active ExoPlayer to establish its forward buffer, then warm ONLY stream URLs (~2 KB JSON)
+                // so manual Skip Next hits 0ms URL cache without stealing audio bandwidth (actual 512 KB audio chunks
+                // preload into SimpleCache at 70% progress / last 20s via maybePrewarmNextTrackInCache!).
+                delay(3_500L)
                 if (!isActive || _state.value.currentTrack?.id != activeTrackId) return@launch
                 youtubeService.prefetchAudioStreams(
                     tracks = upcoming,
                     quality = audioQuality,
                     appContext = appContext,
                     audioBytePreCacheCount = 0,
-                    headPreCacheCount = 2
+                    headPreCacheCount = 0
                 )
             }
         }
@@ -2619,6 +2940,9 @@ class AuraPlayerController(
     fun stopPlayback() {
         cancelActiveCrossfade()
         releasePreloadedDeck()
+        nextTrackCachePrewarmJob?.cancel()
+        cachePrewarmedNextTrackId = null
+        errorRecoveryJob?.cancel()
         relatedQueueJob?.cancel()
         upcomingPrefetchJob?.cancel()
         backgroundCacheJob?.cancel()
@@ -2646,6 +2970,9 @@ class AuraPlayerController(
     fun release() {
         cancelActiveCrossfade()
         releasePreloadedDeck()
+        nextTrackCachePrewarmJob?.cancel()
+        cachePrewarmedNextTrackId = null
+        errorRecoveryJob?.cancel()
         relatedQueueJob?.cancel()
         smartShuffleJob?.cancel()
         djDuckJob?.cancel()

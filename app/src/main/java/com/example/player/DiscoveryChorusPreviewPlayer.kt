@@ -218,14 +218,14 @@ class DiscoveryChorusPreviewPlayer(
         }
     }
 
-    private suspend fun resolvePreviewUri(track: Track, quality: AudioQuality): Uri? {
+    private suspend fun resolvePreviewUri(track: Track, quality: AudioQuality): Uri? = withContext(Dispatchers.IO) {
         OfflineDownloadManager.getOfflineAudioFile(appContext, track.id)?.let {
-            return Uri.fromFile(it)
+            return@withContext Uri.fromFile(it)
         }
         AuraMediaCache.getCompletedTrackFile(appContext, track.id, quality)?.let {
-            return Uri.fromFile(it)
+            return@withContext Uri.fromFile(it)
         }
-        return when (track.sourceType) {
+        when (track.sourceType) {
             TrackSource.LOCAL -> Uri.parse(track.streamUrl)
             TrackSource.DEMO -> DemoCatalog.ensurePlayableDemoUri(appContext, track)
             TrackSource.SOUNDCLOUD -> {

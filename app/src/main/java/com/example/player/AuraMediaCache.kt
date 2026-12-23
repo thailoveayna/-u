@@ -11,6 +11,7 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -58,6 +59,7 @@ import kotlin.math.min
  * 3. Upcoming tracks in the queue are silently downloaded 100% in the background while the
  *    current track plays, so skipping and 30s crossfades start instantaneously.
  */
+@OptIn(UnstableApi::class)
 object AuraMediaCache {
 
     private const val TAG = "AuraMediaCache"
@@ -65,13 +67,33 @@ object AuraMediaCache {
     const val HTTP_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    private const val MAX_AUDIO_CACHE_BYTES = 512L * 1024L * 1024L // 512 MB LRU full-track cache
-    private const val CACHE_FRAGMENT_BYTES = 3L * 1024L * 1024L
+    private const val UA_ANDROID_VR =
+        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    private const val UA_IOS =
+        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+    private const val UA_ANDROID_TESTSUITE =
+        "com.google.android.youtube/1.9 (Linux; U; Android 13) gzip"
+    private const val UA_ANDROID_STD =
+        "com.google.android.youtube/19.47.53 (Linux; U; Android 14) gzip"
+
+    // Tuned ExoPlayer / Media3 DefaultLoadControl constants:
+    // - Fast ~1.2s start threshold (enough decoded PCM to bridge MP4/WebM headers + chunk boundaries smoothly)
+    // - 35s-60s proactive forward buffer so transient Wi-Fi / 4G dips never drain the buffer
+    // - 2.5s post-rebuffer threshold to eliminate rapid stutter/rebuffer oscillation
+    const val LOAD_MIN_BUFFER_MS = 35_000
+    const val LOAD_MAX_BUFFER_MS = 60_000
+    const val LOAD_BUFFER_FOR_PLAYBACK_MS = 1_200
+    const val LOAD_BUFFER_AFTER_REBUFFER_MS = 2_500
+    const val LOAD_BACK_BUFFER_MS = 30_000
+
+    private const val SIMPLE_CACHE_MAX_BYTES = 256L * 1024L * 1024L // 256 MB Media3 SimpleCache (~75 songs)
+    private const val MAX_AUDIO_CACHE_BYTES = 512L * 1024L * 1024L  // 512 MB LRU full-track cache
+    private const val CACHE_FRAGMENT_BYTES = 4L * 1024L * 1024L     // 4 MB fragment aligned 1:1 with HTTP range chunk
     private const val FULL_TRACK_DIR_NAME = "aura_full_tracks_v1"
-    private const val PARALLEL_SEGMENT_BYTES = 1536L * 1024L       // 1.5 MB per HTTP/2 lane
-    private const val PARALLEL_LANES = 2                           // 2 gentle lanes so foreground stream never starves
-    private const val MIN_VALID_AUDIO_BYTES = 24L * 1024L          // Reject tiny error payloads
-    private const val HEAD_PRECACHE_BYTES = 256L * 1024L           // First 256 KB (~12-16s of audio) for fast tap start
+    private const val PARALLEL_SEGMENT_BYTES = 1536L * 1024L        // 1.5 MB per HTTP/2 lane
+    private const val PARALLEL_LANES = 2                            // 2 gentle lanes so foreground stream never starves
+    private const val MIN_VALID_AUDIO_BYTES = 24L * 1024L           // Reject tiny error payloads
+    const val HEAD_PRECACHE_BYTES = 512L * 1024L                    // First 512 KB (~25-32s of audio) for 0ms start & preload
 
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightDownloads = ConcurrentHashMap<String, Deferred<File?>>()
@@ -79,6 +101,17 @@ object AuraMediaCache {
     private val backgroundPreloadSemaphore = Semaphore(permits = 1)
     private val headPrecacheSemaphore = Semaphore(permits = 1)
     private val lruEvictLock = Any()
+
+    /**
+     * Pre-warms Media3 [SimpleCache] SQLite index & cache directory on [Dispatchers.IO] at Application
+     * startup so the very first song tap never blocks `AuraPlaybackService.onCreate()` on Main thread.
+     */
+    fun prewarm(context: Context) {
+        val appCtx = context.applicationContext
+        downloadScope.launch {
+            runCatching { getAudioCache(appCtx) }
+        }
+    }
 
     /**
      * Returns true when connected to Wi-Fi / unmetered network so the Balanced Smart Buffer
@@ -122,6 +155,8 @@ object AuraMediaCache {
         }
     }
 
+    private val sharedConnectionPool = ConnectionPool(24, 5, TimeUnit.MINUTES)
+
     /** Fast API client for InnerTube JSON / Search / Metadata requests. */
     val sharedOkHttpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
@@ -131,9 +166,9 @@ object AuraMediaCache {
         OkHttpClient.Builder()
             .dns(SecureDnsBus)
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
-            .connectTimeout(4000, TimeUnit.MILLISECONDS)
-            .readTimeout(7500, TimeUnit.MILLISECONDS)
+            .connectionPool(sharedConnectionPool)
+            .connectTimeout(4_000, TimeUnit.MILLISECONDS)
+            .readTimeout(7_500, TimeUnit.MILLISECONDS)
             .callTimeout(10_000, TimeUnit.MILLISECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
@@ -142,22 +177,17 @@ object AuraMediaCache {
             .build()
     }
 
-    /** Dedicated HTTP/2 streaming/download client with keep-alive ping & generous read timeout. */
+    /** Dedicated HTTP/2 streaming/download client sharing the connection pool with generous read timeout. */
     val streamingOkHttpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 48
             maxRequestsPerHost = 16
         }
-        OkHttpClient.Builder()
-            .dns(SecureDnsBus)
+        sharedOkHttpClient.newBuilder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
             .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(18, TimeUnit.SECONDS)
-            .pingInterval(20, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -166,14 +196,35 @@ object AuraMediaCache {
 
     fun registerStreamUserAgent(url: String, userAgent: String?) {
         if (url.isBlank() || userAgent.isNullOrBlank()) return
-        if (streamUserAgents.size > 240) {
-            streamUserAgents.clear()
+        if (streamUserAgents.size > 320) {
+            // Bounded trim instead of full clear() so active playing/queued URLs never lose their User-Agent
+            streamUserAgents.keys.take(80).forEach { streamUserAgents.remove(it) }
         }
         streamUserAgents[url] = userAgent
     }
 
+    /**
+     * Resolves the exact HTTP User-Agent required by YouTube's googlevideo.com CDN.
+     * Falls back to inferring from the signed URL's `c=` client parameter so persisted stream URLs
+     * hydrated across cold app restarts never suffer User-Agent mismatch HTTP 403 / 20 KB/s throttling.
+     */
     fun resolveUserAgentFor(url: String): String {
-        return streamUserAgents[url] ?: HTTP_USER_AGENT
+        streamUserAgents[url]?.let { return it }
+        if (url.contains("googlevideo.com", ignoreCase = true)) {
+            val clientParam = runCatching { Uri.parse(url).getQueryParameter("c")?.uppercase() }.getOrNull()
+            val inferred = when (clientParam) {
+                "ANDROID_VR" -> UA_ANDROID_VR
+                "IOS" -> UA_IOS
+                "ANDROID_TESTSUITE" -> UA_ANDROID_TESTSUITE
+                "ANDROID", "ANDROID_MUSIC" -> UA_ANDROID_STD
+                else -> null
+            }
+            if (inferred != null) {
+                registerStreamUserAgent(url, inferred)
+                return inferred
+            }
+        }
+        return HTTP_USER_AGENT
     }
 
     fun audioCacheKey(trackId: String, quality: AudioQuality): String {
@@ -599,18 +650,40 @@ object AuraMediaCache {
     @Volatile
     private var simpleCache: SimpleCache? = null
 
+    @Volatile
+    private var sharedCachedDataSourceFactory: CacheDataSource.Factory? = null
+
     @OptIn(UnstableApi::class)
     fun getAudioCache(context: Context): SimpleCache {
         return simpleCache ?: synchronized(this) {
             simpleCache ?: run {
                 val cacheDir = File(context.applicationContext.cacheDir, "aura_audio_cache_v3")
-                val evictor = LeastRecentlyUsedCacheEvictor(128L * 1024L * 1024L)
+                val evictor = LeastRecentlyUsedCacheEvictor(SIMPLE_CACHE_MAX_BYTES)
                 val dbProvider = StandaloneDatabaseProvider(context.applicationContext)
                 SimpleCache(cacheDir, evictor, dbProvider).also {
                     simpleCache = it
                 }
             }
         }
+    }
+
+    /**
+     * Fast non-throwing check returning true if [trackId] already has either a completed local file
+     * or at least [minBytes] cached from byte 0 in Media3 [SimpleCache].
+     */
+    @OptIn(UnstableApi::class)
+    fun hasCachedHeadOrFullTrack(
+        context: Context,
+        trackId: String,
+        quality: AudioQuality,
+        minBytes: Long = 128L * 1024L
+    ): Boolean {
+        if (getCompletedTrackFile(context, trackId, quality) != null) return true
+        val key = audioCacheKey(trackId, quality)
+        return runCatching {
+            val cache = simpleCache ?: getAudioCache(context)
+            cache.getCachedBytes(key, 0L, HEAD_PRECACHE_BYTES) >= minBytes
+        }.getOrDefault(false)
     }
 
     /** Total bytes used by streaming caches (SimpleCache + deferred full-track audio cache). */
@@ -634,7 +707,7 @@ object AuraMediaCache {
         synchronized(lruEvictLock) {
             val fullTrackDir = File(appCtx.cacheDir, FULL_TRACK_DIR_NAME)
             fullTrackDir.listFiles()?.forEach { file ->
-                if (file.isFile && (file.name.endsWith(".audio") || file.name.endsWith(".tmp"))) {
+                if (file.isFile && (file.name.endsWith(".audio") || file.name.endsWith(".tmp") || file.name.endsWith(".part"))) {
                     runCatching { file.delete() }
                 }
             }
@@ -663,32 +736,54 @@ object AuraMediaCache {
     }
 
     @OptIn(UnstableApi::class)
+    private fun getOrCreateCachedDataSourceFactory(
+        appCtx: Context,
+        upstreamFactory: DataSource.Factory
+    ): CacheDataSource.Factory {
+        return sharedCachedDataSourceFactory ?: synchronized(this) {
+            sharedCachedDataSourceFactory ?: run {
+                val cache = getAudioCache(appCtx)
+                val sinkFactory = CacheDataSink.Factory()
+                    .setCache(cache)
+                    .setFragmentSize(CACHE_FRAGMENT_BYTES)
+                CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(upstreamFactory)
+                    .setCacheWriteDataSinkFactory(sinkFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    .also { sharedCachedDataSourceFactory = it }
+            }
+        }
+    }
+
+    /**
+     * Builds a lazy [DataSource.Factory] backed by [SimpleCache] + [CacheDataSource].
+     * Note: [getAudioCache] is resolved lazily inside `createDataSource()` (on ExoPlayer's
+     * background loader thread) so `AuraPlaybackService.onCreate()` never blocks the Main thread!
+     */
+    @OptIn(UnstableApi::class)
     fun buildCacheDataSourceFactory(context: Context): DataSource.Factory {
+        val appCtx = context.applicationContext
         val httpDataSourceFactory = DataSource.Factory {
             AuraChunkedOkHttpDataSource(streamingOkHttpClient)
         }
-        val upstreamFactory = DefaultDataSource.Factory(context.applicationContext, httpDataSourceFactory)
+        val upstreamFactory = DefaultDataSource.Factory(appCtx, httpDataSourceFactory)
 
-        return try {
-            val cache = getAudioCache(context)
-            val sinkFactory = CacheDataSink.Factory()
-                .setCache(cache)
-                .setFragmentSize(CACHE_FRAGMENT_BYTES)
-            val cachedFactory = CacheDataSource.Factory()
-                .setCache(cache)
-                .setUpstreamDataSourceFactory(upstreamFactory)
-                .setCacheWriteDataSinkFactory(sinkFactory)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-            // Route HLS manifests / video segments straight to upstream HTTP/2 so large videos never
-            // evict the 512 MB audio LRU cache or stall on HLS playlist fragments.
-            DataSource.Factory {
+        return DataSource.Factory {
+            val direct = upstreamFactory.createDataSource()
+            val cached = runCatching {
+                getOrCreateCachedDataSourceFactory(appCtx, upstreamFactory).createDataSource()
+            }.getOrNull()
+            if (cached != null) {
+                // Route HLS manifests / video segments straight to upstream HTTP/2 so large videos never
+                // evict the 256 MB audio SimpleCache or stall on HLS playlist fragments.
                 VideoAwareRoutingDataSource(
-                    cachedDataSource = cachedFactory.createDataSource(),
-                    directDataSource = upstreamFactory.createDataSource()
+                    cachedDataSource = cached,
+                    directDataSource = direct
                 )
+            } else {
+                direct
             }
-        } catch (_: Exception) {
-            upstreamFactory
         }
     }
 
@@ -696,16 +791,16 @@ object AuraMediaCache {
     fun buildFastLoadControl(): LoadControl {
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 45_000,
-                /* maxBufferMs = */ 120_000,
-                /* bufferForPlaybackMs = */ 350,
-                /* bufferForPlaybackAfterRebufferMs = */ 650
+                /* minBufferMs = */ LOAD_MIN_BUFFER_MS,
+                /* maxBufferMs = */ LOAD_MAX_BUFFER_MS,
+                /* bufferForPlaybackMs = */ LOAD_BUFFER_FOR_PLAYBACK_MS,
+                /* bufferForPlaybackAfterRebufferMs = */ LOAD_BUFFER_AFTER_REBUFFER_MS
             )
             .setBackBuffer(
-                /* backBufferDurationMs = */ 30_000,
-                /* retainBackBufferFromKeyframe = */ true
+                /* backBufferDurationMs = */ LOAD_BACK_BUFFER_MS,
+                /* retainBackBufferFromKeyframe = */ false
             )
-            .setTargetBufferBytes(24 * 1024 * 1024)
+            .setTargetBufferBytes(16 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -713,9 +808,10 @@ object AuraMediaCache {
 
 /**
  * Resilient, low-latency HTTP/2 OkHttp DataSource for smooth progressive audio streaming.
- * Uses a 512 KB initial chunk (~25-30s audio for fast start without immediate re-open) followed
- * by 3 MB chunks (~2.5-3 minutes per request, staying safely under YouTube's ~9.5 MB throttle cap)
- * with transparent in-source retries on transient network hiccups so ExoPlayer never stutters.
+ * Uses a 2 MB initial chunk (~100-120s audio streamed progressively from first 4 KB packet,
+ * eliminating mid-intro re-open stalls) followed by 4 MB chunks (aligned 1:1 with CacheDataSink
+ * and safely under YouTube's ~9.5 MB throttle cap), preserving HTTP/2 connection keep-alive across
+ * chunks and retrying transient network hiccups with exponential backoff.
  */
 @UnstableApi
 private class VideoAwareRoutingDataSource(
@@ -770,10 +866,13 @@ private class AuraChunkedOkHttpDataSource(
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     companion object {
-        private const val INITIAL_CHUNK_BYTES = 512L * 1024L
-        private const val SUBSEQUENT_CHUNK_BYTES = 3072L * 1024L
-        private const val MAX_OPEN_ATTEMPTS = 3
-        private const val MAX_MID_STREAM_RETRIES = 2
+        // 2 MB initial ranged stream delivers first audio bytes immediately while spanning ~2 minutes
+        // of audio without any mid-intro connection reopen; 4 MB subsequent chunks match CacheDataSink.
+        private const val INITIAL_CHUNK_BYTES = 2048L * 1024L
+        private const val SUBSEQUENT_CHUNK_BYTES = 4096L * 1024L
+        private const val MAX_OPEN_ATTEMPTS = 4
+        private const val MAX_MID_STREAM_RETRIES = 3
+        private val BACKOFF_DELAYS_MS = longArrayOf(200L, 500L, 1_100L)
     }
 
     private var dataSpec: DataSpec? = null
@@ -818,7 +917,7 @@ private class AuraChunkedOkHttpDataSource(
     }
 
     private fun openNextChunkOrFull(spec: DataSpec) {
-        closeCurrentResponse()
+        closeCurrentResponse(abortActiveCall = false)
 
         val url = spec.uri.toString()
         val userAgent = AuraMediaCache.resolveUserAgentFor(url)
@@ -829,6 +928,8 @@ private class AuraChunkedOkHttpDataSource(
             val chunkSize = if (chunkIndex == 0) INITIAL_CHUNK_BYTES else SUBSEQUENT_CHUNK_BYTES
             val effectiveChunkLen = when {
                 bytesRemainingTotal != C.LENGTH_UNSET.toLong() -> min(chunkSize, bytesRemainingTotal)
+                totalKnownContentLength != C.LENGTH_UNSET.toLong() && totalKnownContentLength > nextReadPosition ->
+                    min(chunkSize, totalKnownContentLength - nextReadPosition)
                 else -> chunkSize
             }
             if (effectiveChunkLen <= 0L) {
@@ -882,19 +983,32 @@ private class AuraChunkedOkHttpDataSource(
                     break
                 }
                 val code = resp.code
+                val msg = resp.message
+                val headers = resp.headers.toMultimap()
                 resp.close()
-                lastError = IOException("HTTP $code opening audio stream")
-                // Don't waste retries on permanent 404/410; for 403 allow 1 query-range retry
-                if (code == 404 || code == 410 || (code == 403 && (!isChunkedGoogleVideo || attempt >= 1))) {
+                activeCall = null
+                lastError = HttpDataSource.InvalidResponseCodeException(
+                    code,
+                    msg,
+                    null,
+                    headers,
+                    spec,
+                    ByteArray(0)
+                )
+                // Fail fast on expired/forbidden/gone URLs (allow 1 query-range retry on googlevideo 403)
+                // so AuraPlayerController can immediately refresh the stream URL and seekTo(currentPosition)!
+                if (code == 404 || code == 410 || code == 416 || (code == 403 && (!isChunkedGoogleVideo || attempt >= 1))) {
                     break
                 }
             } catch (ioe: IOException) {
+                activeCall = null
                 lastError = ioe
             }
 
             if (attempt + 1 < MAX_OPEN_ATTEMPTS) {
+                val backoffMs = BACKOFF_DELAYS_MS[attempt.coerceAtMost(BACKOFF_DELAYS_MS.lastIndex)]
                 try {
-                    Thread.sleep(if (attempt == 0) 120L else 300L)
+                    Thread.sleep(backoffMs)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     break
@@ -905,7 +1019,7 @@ private class AuraChunkedOkHttpDataSource(
         val okResponse = response ?: throw (lastError ?: IOException("Failed to open audio stream"))
         currentResponse = okResponse
         currentStream = okResponse.body?.byteStream() ?: run {
-            closeCurrentResponse()
+            closeCurrentResponse(abortActiveCall = true)
             throw IOException("Empty audio stream body")
         }
 
@@ -967,11 +1081,12 @@ private class AuraChunkedOkHttpDataSource(
             val bytesRead = try {
                 stream.read(buffer, offset, maxToRead)
             } catch (ioe: IOException) {
-                closeCurrentResponse()
+                closeCurrentResponse(abortActiveCall = true)
                 if (midStreamRetries < MAX_MID_STREAM_RETRIES && hasMoreBytesToFetch()) {
+                    val backoffMs = BACKOFF_DELAYS_MS[midStreamRetries.coerceAtMost(BACKOFF_DELAYS_MS.lastIndex)]
                     midStreamRetries++
                     try {
-                        Thread.sleep(150L * midStreamRetries)
+                        Thread.sleep(backoffMs)
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         throw ioe
@@ -983,7 +1098,8 @@ private class AuraChunkedOkHttpDataSource(
             }
 
             if (bytesRead == -1) {
-                closeCurrentResponse()
+                // Normal EOF on completed chunk: close stream cleanly WITHOUT cancelling Call so HTTP/2 connection pools reuse!
+                closeCurrentResponse(abortActiveCall = false)
                 if (hasMoreBytesToFetch() && (isChunkedGoogleVideo || (totalKnownContentLength != C.LENGTH_UNSET.toLong() && midStreamRetries < MAX_MID_STREAM_RETRIES))) {
                     if (!isChunkedGoogleVideo) midStreamRetries++
                     openNextChunkOrFull(spec)
@@ -999,7 +1115,8 @@ private class AuraChunkedOkHttpDataSource(
             if (chunkBytesRemaining != C.LENGTH_UNSET.toLong()) {
                 chunkBytesRemaining = (chunkBytesRemaining - bytesRead).coerceAtLeast(0L)
                 if (chunkBytesRemaining == 0L) {
-                    closeCurrentResponse()
+                    // Chunk completed cleanly: preserve underlying HTTP/2 connection in OkHttp pool!
+                    closeCurrentResponse(abortActiveCall = false)
                 }
             }
             bytesTransferred(bytesRead)
@@ -1018,7 +1135,8 @@ private class AuraChunkedOkHttpDataSource(
     override fun getUri(): Uri? = currentResponse?.request?.url?.toString()?.let(Uri::parse) ?: dataSpec?.uri
 
     override fun close() {
-        closeCurrentResponse()
+        val hasUnreadChunkBytes = chunkBytesRemaining == C.LENGTH_UNSET.toLong() || chunkBytesRemaining > 0L
+        closeCurrentResponse(abortActiveCall = hasUnreadChunkBytes && currentStream != null)
         dataSpec = null
         if (opened) {
             opened = false
@@ -1026,12 +1144,15 @@ private class AuraChunkedOkHttpDataSource(
         }
     }
 
-    private fun closeCurrentResponse() {
-        try {
-            activeCall?.cancel()
-        } catch (_: Exception) {
-        }
+    private fun closeCurrentResponse(abortActiveCall: Boolean) {
+        val callToCancel = activeCall
         activeCall = null
+        if (abortActiveCall) {
+            try {
+                callToCancel?.cancel()
+            } catch (_: Exception) {
+            }
+        }
         try {
             currentStream?.close()
         } catch (_: Exception) {

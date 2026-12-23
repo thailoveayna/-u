@@ -67,6 +67,7 @@ import com.example.player.AudioSpectrumBus
 import com.example.player.AudioSpectrumFrame
 import com.example.player.AudioStudioState
 import com.example.player.AuraEqualizerBus
+import com.example.player.AuraMediaCache
 import com.example.player.AuraPlaybackHost
 import com.example.player.AuraPlayerController
 import com.example.player.DiscoveryChorusPreviewPlayer
@@ -1279,14 +1280,22 @@ class AuraMusicViewModel(
         }
     }
 
+    private var lyricOffsetJob: Job? = null
+
     private fun onActiveTrackChanged(track: Track) {
-        val savedOffsetMs = appPreferences.loadLyricOffsetMs(track.id)
         _karaokeStageState.update {
             it.copy(
-                lyricOffsetMs = savedOffsetMs,
+                lyricOffsetMs = 0L,
                 isFindingBeat = false,
                 isTapSyncMode = false
             )
+        }
+        lyricOffsetJob?.cancel()
+        lyricOffsetJob = viewModelScope.launch(Dispatchers.IO) {
+            val savedOffsetMs = appPreferences.loadLyricOffsetMs(track.id)
+            if (savedOffsetMs != 0L && playerState.value.currentTrack?.id == track.id) {
+                _karaokeStageState.update { it.copy(lyricOffsetMs = savedOffsetMs) }
+            }
         }
         if (_appMode.value == AppExperienceMode.KARAOKE) {
             if (track.isKaraokeBeat) {
@@ -1341,11 +1350,17 @@ class AuraMusicViewModel(
         }
         lastHistoryRecommendationSeedId = primarySeed.id
         historyPicksJob?.cancel()
-        historyPicksJob = viewModelScope.launch {
+        historyPicksJob = viewModelScope.launch(Dispatchers.IO) {
+            // Yield strictly to active audio stream extraction & initial ExoPlayer buffering!
+            if (!force) {
+                delay(3_200L)
+                AuraMediaCache.yieldForPrimaryPlaybackIfNeeded()
+            }
             val excludeIds = history.take(12).map { it.track.id }.toSet()
             val seedsToQuery = seedEntries.take(2)
             val gathered = mutableListOf<Track>()
             for (entry in seedsToQuery) {
+                AuraMediaCache.yieldForPrimaryPlaybackIfNeeded()
                 val related = runCatching {
                     youtubeService.fetchRelatedTracks(
                         seedTrack = entry.track,
@@ -1356,8 +1371,10 @@ class AuraMusicViewModel(
                 gathered.addAll(related.take(5).map { it.copy(vibeBadge = "Hợp gu nghe") })
             }
             if (gathered.isNotEmpty()) {
-                historyRecommendedTracks = gathered.distinctBy { it.id }
-                rebuildCurrentQuickPicks()
+                withContext(Dispatchers.Main) {
+                    historyRecommendedTracks = gathered.distinctBy { it.id }
+                    rebuildCurrentQuickPicks()
+                }
             }
         }
     }
@@ -1805,14 +1822,21 @@ class AuraMusicViewModel(
     private fun loadLyricsForTrack(track: Track, forceRefresh: Boolean = false) {
         lyricsJob?.cancel()
         _lyricsState.value = LyricsState.Loading
-        lyricsJob = viewModelScope.launch {
+        lyricsJob = viewModelScope.launch(Dispatchers.IO) {
             val pinned = if (!forceRefresh) v29Preferences.loadPinnedLyrics(track.id) else null
-            _lyricsState.value = lyricsService.fetchLyrics(
+            if (pinned == null && !forceRefresh) {
+                // Brief 200ms yield so audio stream extraction gets uncontested first network/DNS priority
+                delay(200L)
+            }
+            val resolved = lyricsService.fetchLyrics(
                 track = track,
                 forceRefresh = forceRefresh,
                 preferences = v29Preferences.lyricsPrefs.value,
                 pinnedOverride = pinned
             )
+            if (playerState.value.currentTrack?.id == track.id) {
+                _lyricsState.value = resolved
+            }
         }
     }
 
@@ -2048,6 +2072,9 @@ class AuraMusicViewModel(
 
     // --- Playback Actions ---
 
+    @Volatile
+    private var lastPlaybackTransportSig: String = ""
+
     fun playTrack(
         track: Track,
         queueContext: List<Track>? = null,
@@ -2058,12 +2085,21 @@ class AuraMusicViewModel(
         if (netPrefs.downloadedOnlyMode &&
             track.sourceType != TrackSource.LOCAL &&
             track.sourceType != TrackSource.DEMO &&
+            offlineTracks.value.none { it.track.id == track.id } &&
             !offlineManager.isDownloaded(track.id)
         ) {
             showToast("Downloaded Music Only mode is active")
             return
         }
-        playerController.audioQuality = NetworkQualityHelper.effectiveStreamingQuality(appContext, netPrefs)
+        val onMobile = NetworkQualityHelper.isOnMobileData(appContext)
+        val currentTransportSig = if (onMobile) "CELL" else "WIFI_OR_OTHER"
+        if (lastPlaybackTransportSig.isNotEmpty() && lastPlaybackTransportSig != currentTransportSig) {
+            // Wi-Fi <-> Cellular handoff changes client public IP, invalidating IP-bound googlevideo URLs
+            youtubeService.invalidateAllStreamCaches()
+        }
+        lastPlaybackTransportSig = currentTransportSig
+
+        playerController.audioQuality = if (onMobile) netPrefs.mobileQuality else netPrefs.wifiQuality
         resumeMainAfterDiscover = false
         discoveryPreviewPlayer.stopPreview()
         val bl = v29Preferences.blocklist.value

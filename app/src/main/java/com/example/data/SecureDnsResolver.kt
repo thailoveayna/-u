@@ -29,15 +29,20 @@ object SecureDnsBus : Dns {
     @Volatile
     private var activeCustomUrl: String = ""
 
+    @Volatile
+    private var dohCooldownUntilMs: Long = 0L
+
     private val cache = ConcurrentHashMap<String, CachedEntry>()
 
     // Bootstrap client always uses system DNS to resolve the DoH host itself (avoids recursion)
     private val dohBootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(Dns.SYSTEM)
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .callTimeout(5, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(4, 5, TimeUnit.MINUTES))
+            .connectTimeout(1_800, TimeUnit.MILLISECONDS)
+            .readTimeout(2_200, TimeUnit.MILLISECONDS)
+            .callTimeout(2_800, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -46,6 +51,7 @@ object SecureDnsBus : Dns {
         if (activePreset != preset || activeCustomUrl != cleanCustom) {
             activePreset = preset
             activeCustomUrl = cleanCustom
+            dohCooldownUntilMs = 0L
             cache.clear()
         }
     }
@@ -56,12 +62,19 @@ object SecureDnsBus : Dns {
         else -> activePreset.dohUrl
     }
 
-    override fun lookup(hostname: String): List<InetAddress> {
-        val endpoint = resolveActiveEndpoint() ?: return Dns.SYSTEM.lookup(hostname)
-        // Avoid recursive lookup on the DoH host itself
-        if (endpoint.contains(hostname, ignoreCase = true)) {
-            return Dns.SYSTEM.lookup(hostname)
+    private fun putCache(hostname: String, addresses: List<InetAddress>, ttlMs: Long) {
+        if (addresses.isEmpty()) return
+        if (cache.size > 160) {
+            val now = System.currentTimeMillis()
+            cache.entries.removeIf { it.value.expiresAtMs <= now }
+            if (cache.size > 160) {
+                cache.keys.take(40).forEach { cache.remove(it) }
+            }
         }
+        cache[hostname] = CachedEntry(addresses, System.currentTimeMillis() + ttlMs)
+    }
+
+    override fun lookup(hostname: String): List<InetAddress> {
         val now = System.currentTimeMillis()
         cache[hostname]?.let { cached ->
             if (cached.expiresAtMs > now && cached.addresses.isNotEmpty()) {
@@ -69,12 +82,23 @@ object SecureDnsBus : Dns {
             }
         }
 
-        val resolved = queryDohJson(endpoint, hostname)
-        if (resolved.isNotEmpty()) {
-            cache[hostname] = CachedEntry(resolved, now + 300_000L)
-            return resolved
+        val endpoint = resolveActiveEndpoint()
+        if (endpoint != null && now >= dohCooldownUntilMs && !endpoint.contains(hostname, ignoreCase = true)) {
+            val resolved = queryDohJson(endpoint, hostname)
+            if (resolved.isNotEmpty()) {
+                putCache(hostname, resolved, ttlMs = 300_000L)
+                return resolved
+            } else {
+                // Fast circuit-breaker: if DoH fails/times out, bypass for 45s so audio streaming never stalls
+                dohCooldownUntilMs = System.currentTimeMillis() + 45_000L
+            }
         }
-        return Dns.SYSTEM.lookup(hostname)
+
+        val systemResolved = Dns.SYSTEM.lookup(hostname)
+        if (systemResolved.isNotEmpty()) {
+            putCache(hostname, systemResolved, ttlMs = 120_000L)
+        }
+        return systemResolved
     }
 
     private fun queryDohJson(endpoint: String, hostname: String): List<InetAddress> {
@@ -110,7 +134,8 @@ object SecureDnsBus : Dns {
 
 /**
  * Resolves live network transport (Wi-Fi vs Metered Mobile Data) for granular media quality
- * and data-saving artwork sizing.
+ * and data-saving artwork sizing. Uses a lightweight 5s TTL snapshot so UI taps never block on
+ * ConnectivityManager Binder IPC.
  */
 object NetworkQualityHelper {
     @Volatile
@@ -119,16 +144,50 @@ object NetworkQualityHelper {
     @Volatile
     var lastKnownMeteredMobile: Boolean = false
 
+    @Volatile
+    private var lastNetworkCheckRealtimeMs: Long = 0L
+
+    @Volatile
+    private var lastTransportSignature: String = ""
+
+    /** Returns a compact transport signature ("WIFI", "CELL", "OTHER", "NONE") to detect Wi-Fi <-> 5G handoffs. */
+    fun currentTransportSignature(context: Context): String {
+        return runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return "NONE"
+            val active = cm.activeNetwork ?: return "NONE"
+            val caps = cm.getNetworkCapabilities(active) ?: return "NONE"
+            when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELL"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETH"
+                else -> "OTHER"
+            }
+        }.getOrDefault("NONE").also { lastTransportSignature = it }
+    }
+
     fun isOnMobileData(context: Context): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastNetworkCheckRealtimeMs != 0L && now - lastNetworkCheckRealtimeMs < 5_000L) {
+            return lastKnownMeteredMobile
+        }
         val metered = runCatching {
             val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return false
             val active = cm.activeNetwork ?: return false
             val caps = cm.getNetworkCapabilities(active) ?: return false
+            val sig = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELL"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETH"
+                else -> "OTHER"
+            }
+            lastTransportSignature = sig
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
                 !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
         }.getOrDefault(false)
         lastKnownMeteredMobile = metered
+        lastNetworkCheckRealtimeMs = now
         return metered
     }
 

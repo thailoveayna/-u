@@ -71,6 +71,8 @@ class YouTubeMusicService(
 
         private const val STREAM_CACHE_TTL_MS = 210L * 60L * 1000L // 3.5 hours (googlevideo lasts ~6h)
         private const val SOUNDCLOUD_CACHE_TTL_MS = 35L * 60L * 1000L
+        /** 15-minute safety margin so a cached googlevideo URL can NEVER expire mid-song. */
+        private const val GOOGLEVIDEO_EXPIRY_SAFETY_MARGIN_SEC = 15L * 60L
         private const val FEED_CACHE_TTL_MS = 12L * 60L * 1000L
         private const val SEARCH_CACHE_TTL_MS = 6L * 60L * 1000L
         private const val SOUNDCLOUD_DISCOVERY_BUDGET_MS = 2_400L
@@ -110,7 +112,8 @@ class YouTubeMusicService(
 
     private data class CachedStream(
         val result: StreamExtractionResult,
-        val cachedAtMs: Long
+        val cachedAtMs: Long,
+        val expiresAtMs: Long
     )
 
     private data class CachedDiscovery(
@@ -203,19 +206,31 @@ class YouTubeMusicService(
         oldestKeys.forEach { map.remove(it) }
     }
 
+    @Volatile
+    private var connectionsPrewarmed = false
+
     /**
-     * Warms up the HTTP/2 TLS connection pool to YouTube InnerTube on app startup so the very
-     * first song tap skips ~150-250ms of TCP+TLS handshake overhead.
+     * Warms up the HTTP/2 TLS connection pool to both YouTube & YouTube Music InnerTube hosts on
+     * app startup so the very first song tap skips ~150-300ms of DNS + TCP + TLS handshake overhead.
      */
     fun prewarmConnections() {
+        if (connectionsPrewarmed) return
+        connectionsPrewarmed = true
         extractionScope.launch {
-            runCatching {
-                val req = Request.Builder()
-                    .url("https://www.youtube.com/generate_204")
-                    .head()
-                    .header("User-Agent", USER_AGENT)
-                    .build()
-                httpClient.newCall(req).execute().close()
+            listOf(
+                "https://www.youtube.com/generate_204",
+                "https://music.youtube.com/generate_204"
+            ).forEach { target ->
+                launch {
+                    runCatching {
+                        val req = Request.Builder()
+                            .url(target)
+                            .head()
+                            .header("User-Agent", USER_AGENT)
+                            .build()
+                        httpClient.newCall(req).execute().close()
+                    }
+                }
             }
         }
     }
@@ -281,29 +296,83 @@ class YouTubeMusicService(
         }
     }
 
+    /**
+     * Computes exact expiration timestamp (ms) for a resolved stream URL:
+     * combines our configured TTL with any signed `expire=` query parameter (minus a 15-minute
+     * safety margin so a cached URL can never expire mid-song).
+     */
+    internal fun computeStreamExpiryMs(url: String?, cachedAtMs: Long, maxTtlMs: Long): Long {
+        val ttlDeadline = cachedAtMs + maxTtlMs
+        if (url.isNullOrBlank()) return ttlDeadline
+        val expireSec = runCatching { Uri.parse(url).getQueryParameter("expire")?.toLongOrNull() }.getOrNull()
+            ?: return ttlDeadline
+        val safeUrlDeadlineMs = (expireSec - GOOGLEVIDEO_EXPIRY_SAFETY_MARGIN_SEC) * 1000L
+        return minOf(ttlDeadline, safeUrlDeadlineMs)
+    }
+
+    private fun getValidCachedStream(
+        map: ConcurrentHashMap<String, CachedStream>,
+        cacheKey: String
+    ): StreamExtractionResult? {
+        val cached = map[cacheKey] ?: return null
+        val url = cached.result.streamUrl.orEmpty()
+        val now = System.currentTimeMillis()
+        if (url.startsWith("http") && now < cached.expiresAtMs && !isGoogleVideoUrlExpired(url)) {
+            return cached.result
+        }
+        map.remove(cacheKey)
+        return null
+    }
+
     fun hydratePersistedStreamCache(entries: Map<String, Triple<String, List<String>, Long>>) {
         val now = System.currentTimeMillis()
         entries.forEach { (key, triple) ->
             val (url, fallbacks, ts) = triple
-            if (url.startsWith("http") && now - ts <= STREAM_CACHE_TTL_MS && !isGoogleVideoUrlExpired(url)) {
+            val expiresAt = computeStreamExpiryMs(url, ts, STREAM_CACHE_TTL_MS)
+            if (url.startsWith("http") && now < expiresAt && !isGoogleVideoUrlExpired(url)) {
+                // Eagerly infer & register client User-Agent so cold-start cached URLs stream at full CDN speed
+                AuraMediaCache.resolveUserAgentFor(url)
+                fallbacks.forEach { AuraMediaCache.resolveUserAgentFor(it) }
                 streamCache[key] = CachedStream(
                     result = StreamExtractionResult(
                         streamUrl = url,
                         instanceUsed = "Disk Cache",
-                        fallbackUrls = fallbacks
+                        fallbackUrls = fallbacks.filter { !isGoogleVideoUrlExpired(it) }
                     ),
-                    cachedAtMs = ts
+                    cachedAtMs = ts,
+                    expiresAtMs = expiresAt
                 )
             }
         }
         trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
     }
 
-    private fun putStreamCache(cacheKey: String, result: StreamExtractionResult) {
-        if (result.streamUrl.isNullOrBlank()) return
-        streamCache[cacheKey] = CachedStream(result, System.currentTimeMillis())
+    private fun putStreamCache(
+        cacheKey: String,
+        result: StreamExtractionResult,
+        ttlMs: Long = STREAM_CACHE_TTL_MS,
+        persistToDisk: Boolean = true
+    ) {
+        val url = result.streamUrl
+        if (url.isNullOrBlank()) return
+        val now = System.currentTimeMillis()
+        val expiresAt = computeStreamExpiryMs(url, now, ttlMs)
+        if (expiresAt <= now) return
+        streamCache[cacheKey] = CachedStream(result, now, expiresAt)
         trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
-        schedulePersistCacheSnapshot()
+        if (persistToDisk) {
+            schedulePersistCacheSnapshot()
+        }
+    }
+
+    private fun putVideoStreamCache(cacheKey: String, result: StreamExtractionResult) {
+        val url = result.streamUrl
+        if (url.isNullOrBlank()) return
+        val now = System.currentTimeMillis()
+        val expiresAt = computeStreamExpiryMs(url, now, STREAM_CACHE_TTL_MS)
+        if (expiresAt <= now) return
+        videoStreamCache[cacheKey] = CachedStream(result, now, expiresAt)
+        trimStreamCacheIfNeeded(videoStreamCache, maxEntries = 80, dropCount = 20)
     }
 
     private fun schedulePersistCacheSnapshot() {
@@ -316,25 +385,35 @@ class YouTubeMusicService(
 
     private fun flushCacheSnapshotNow() {
         val listener = onStreamCacheUpdated ?: return
+        val now = System.currentTimeMillis()
         val snapshot = HashMap<String, Triple<String, List<String>, Long>>(streamCache.size)
         streamCache.forEach { (key, cached) ->
             val url = cached.result.streamUrl
-            if (!url.isNullOrBlank() && url.startsWith("http")) {
+            if (!url.isNullOrBlank() && url.startsWith("http") && now < cached.expiresAtMs) {
                 snapshot[key] = Triple(url, cached.result.fallbackUrls, cached.cachedAtMs)
             }
         }
         listener.invoke(snapshot)
     }
 
-    private fun isGoogleVideoUrlExpired(url: String): Boolean {
-        val expireSec = Uri.parse(url).getQueryParameter("expire")?.toLongOrNull() ?: return false
+    internal fun isGoogleVideoUrlExpired(url: String): Boolean {
+        val expireSec = runCatching { Uri.parse(url).getQueryParameter("expire")?.toLongOrNull() }.getOrNull()
+            ?: return false
         val nowSec = System.currentTimeMillis() / 1000L
-        return expireSec <= nowSec + 180L
+        return expireSec <= nowSec + GOOGLEVIDEO_EXPIRY_SAFETY_MARGIN_SEC
     }
 
     fun invalidateStreamCache(trackKey: String) {
         val keys = streamCache.keys.filter { it.startsWith("$trackKey|") }
         keys.forEach { streamCache.remove(it) }
+        videoStreamCache.keys.removeIf { it.startsWith("video|$trackKey|") }
+        schedulePersistCacheSnapshot()
+    }
+
+    /** Clears all IP-bound stream URLs when network transport changes (e.g. Wi-Fi <-> 4G/5G). */
+    fun invalidateAllStreamCaches() {
+        streamCache.clear()
+        videoStreamCache.clear()
         schedulePersistCacheSnapshot()
     }
 
@@ -342,7 +421,7 @@ class YouTubeMusicService(
      * Proactive audio warm-up:
      * 1. Extracts & caches stream URLs for up to 10 visible/upcoming tracks in parallel via
      *    single-flight coalescing (if user taps mid-prefetch, tap joins the exact running call!).
-     * 2. Pre-caches the first 256 KB (~12-16s of audio) straight into ExoPlayer's SimpleCache for
+     * 2. Pre-caches the first 512 KB (~25-32s of audio) straight into ExoPlayer's SimpleCache for
      *    the top [headPreCacheCount] tracks so tapping them starts audio in ~0-50ms!
      * 3. Downloads 100% complete local audio files in the background for the top [audioBytePreCacheCount]
      *    tracks (e.g. next 1-2 tracks in the queue) so transitions are instant and never drop mid-song.
@@ -424,17 +503,7 @@ class YouTubeMusicService(
         quality: AudioQuality
     ): StreamExtractionResult? {
         val cacheKey = "$videoId|${quality.name}"
-        streamCache[cacheKey]?.let { cached ->
-            val cachedUrl = cached.result.streamUrl.orEmpty()
-            if (System.currentTimeMillis() - cached.cachedAtMs <= STREAM_CACHE_TTL_MS &&
-                cachedUrl.startsWith("http") &&
-                !isGoogleVideoUrlExpired(cachedUrl)
-            ) {
-                return cached.result
-            } else {
-                streamCache.remove(cacheKey)
-            }
-        }
+        getValidCachedStream(streamCache, cacheKey)?.let { return it }
 
         inFlightExtractions[cacheKey]?.let { existing ->
             return runCatching { existing.await() }.getOrNull()
@@ -1150,65 +1219,78 @@ class YouTubeMusicService(
         quality: AudioQuality = AudioQuality.HIGH
     ): StreamExtractionResult = withContext(Dispatchers.IO) {
         val cacheKey = "$trackUrl|${quality.name}"
-        streamCache[cacheKey]?.let { cached ->
-            if (System.currentTimeMillis() - cached.cachedAtMs <= SOUNDCLOUD_CACHE_TTL_MS) {
-                return@withContext cached.result
-            }
+        getValidCachedStream(streamCache, cacheKey)?.let { return@withContext it }
+
+        inFlightExtractions[cacheKey]?.let { existing ->
+            runCatching { existing.await() }.getOrNull()?.let { return@withContext it }
         }
 
-        try {
-            NewPipeDownloaderImpl.ensureInitialized()
-            val streamInfo = StreamInfo.getInfo(ServiceList.SoundCloud, trackUrl)
-            val audioStreams = streamInfo.audioStreams.filter { stream ->
-                val contentUrl = stream.content
-                !contentUrl.isNullOrBlank() &&
-                    (contentUrl.startsWith("http://") || contentUrl.startsWith("https://"))
-            }
-            if (audioStreams.isEmpty()) {
-                return@withContext StreamExtractionResult(
+        val deferred = extractionScope.async {
+            try {
+                NewPipeDownloaderImpl.ensureInitialized()
+                val streamInfo = StreamInfo.getInfo(ServiceList.SoundCloud, trackUrl)
+                val audioStreams = streamInfo.audioStreams.filter { stream ->
+                    val contentUrl = stream.content
+                    !contentUrl.isNullOrBlank() &&
+                        (contentUrl.startsWith("http://") || contentUrl.startsWith("https://"))
+                }
+                if (audioStreams.isEmpty()) {
+                    return@async StreamExtractionResult(
+                        streamUrl = null,
+                        instanceUsed = null,
+                        errorMessage = "No SoundCloud audio streams available"
+                    )
+                }
+
+                val progressive = audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+                val hls = audioStreams.filter { it.deliveryMethod == DeliveryMethod.HLS }
+                val others = audioStreams.filter {
+                    it.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP &&
+                        it.deliveryMethod != DeliveryMethod.HLS
+                }
+
+                fun ordered(pool: List<AudioStream>): List<String> {
+                    val sortedDesc = pool.sortedByDescending { it.averageBitrate }
+                    return when (quality) {
+                        AudioQuality.HIGH -> sortedDesc
+                        AudioQuality.MEDIUM -> sortedDesc.sortedBy { kotlin.math.abs(it.averageBitrate - 128) }
+                        AudioQuality.DATA_SAVER -> sortedDesc.reversed()
+                    }.mapNotNull { it.content }
+                }
+
+                val candidates = (ordered(progressive) + ordered(hls) + ordered(others)).distinct()
+                if (candidates.isNotEmpty()) {
+                    lastHealthyInstance = ENGINE_SOUNDCLOUD
+                    val result = StreamExtractionResult(
+                        streamUrl = candidates.first(),
+                        instanceUsed = ENGINE_SOUNDCLOUD,
+                        fallbackUrls = candidates.drop(1)
+                    )
+                    putStreamCache(cacheKey, result, ttlMs = SOUNDCLOUD_CACHE_TTL_MS, persistToDisk = false)
+                    return@async result
+                }
+                null
+            } catch (e: Exception) {
+                Log.w(TAG, "SoundCloud extraction failed for $trackUrl: ${e.message}")
+                StreamExtractionResult(
                     streamUrl = null,
                     instanceUsed = null,
-                    errorMessage = "No SoundCloud audio streams available"
+                    errorMessage = e.message
                 )
             }
-
-            val progressive = audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
-            val hls = audioStreams.filter { it.deliveryMethod == DeliveryMethod.HLS }
-            val others = audioStreams.filter {
-                it.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP &&
-                    it.deliveryMethod != DeliveryMethod.HLS
-            }
-
-            fun ordered(pool: List<AudioStream>): List<String> {
-                val sortedDesc = pool.sortedByDescending { it.averageBitrate }
-                return when (quality) {
-                    AudioQuality.HIGH -> sortedDesc
-                    AudioQuality.MEDIUM -> sortedDesc.sortedBy { kotlin.math.abs(it.averageBitrate - 128) }
-                    AudioQuality.DATA_SAVER -> sortedDesc.reversed()
-                }.mapNotNull { it.content }
-            }
-
-            val candidates = (ordered(progressive) + ordered(hls) + ordered(others)).distinct()
-            if (candidates.isNotEmpty()) {
-                lastHealthyInstance = ENGINE_SOUNDCLOUD
-                val result = StreamExtractionResult(
-                    streamUrl = candidates.first(),
-                    instanceUsed = ENGINE_SOUNDCLOUD,
-                    fallbackUrls = candidates.drop(1)
-                )
-                streamCache[cacheKey] = CachedStream(result, System.currentTimeMillis())
-                trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
-                return@withContext result
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "SoundCloud extraction failed for $trackUrl: ${e.message}")
-            return@withContext StreamExtractionResult(
-                streamUrl = null,
-                instanceUsed = null,
-                errorMessage = e.message
-            )
         }
-        StreamExtractionResult(null, null, "No playable SoundCloud audio stream found")
+
+        val raced = inFlightExtractions.putIfAbsent(cacheKey, deferred)
+        val active = if (raced != null) {
+            deferred.cancel()
+            raced
+        } else {
+            deferred.invokeOnCompletion { inFlightExtractions.remove(cacheKey, deferred) }
+            deferred
+        }
+
+        runCatching { active.await() }.getOrNull()
+            ?: StreamExtractionResult(null, null, "No playable SoundCloud audio stream found")
     }
 
     /**
@@ -1223,17 +1305,9 @@ class YouTubeMusicService(
         quality: AudioQuality = AudioQuality.HIGH
     ): StreamExtractionResult = withContext(Dispatchers.IO) {
         val cacheKey = "$videoId|${quality.name}"
-        streamCache[cacheKey]?.let { cached ->
-            val cachedUrl = cached.result.streamUrl.orEmpty()
-            if (System.currentTimeMillis() - cached.cachedAtMs <= STREAM_CACHE_TTL_MS &&
-                cachedUrl.startsWith("http") &&
-                !isGoogleVideoUrlExpired(cachedUrl)
-            ) {
-                Log.d(TAG, "Stream cache HIT (0ms) for $videoId")
-                return@withContext cached.result
-            } else {
-                streamCache.remove(cacheKey)
-            }
+        getValidCachedStream(streamCache, cacheKey)?.let { cached ->
+            Log.d(TAG, "Stream cache HIT (0ms) for $videoId")
+            return@withContext cached
         }
 
         // 1. Primary (Ultra-Fast ~0-250ms): Coalesced 3-way parallel InnerTube race (joins active prefetch!)
@@ -1292,6 +1366,7 @@ class YouTubeMusicService(
     ): StreamExtractionResult = withContext(Dispatchers.IO) {
         // Evict stale cached URL if caller explicitly requested backup engine after playback failure
         invalidateStreamCache(videoId)
+        val cacheKey = "$videoId|${quality.name}"
         var lastError: String? = null
 
         // Try NewPipeExtractor first if primary was InnerTube and ExoPlayer failed on that URL
@@ -1303,8 +1378,7 @@ class YouTubeMusicService(
                     instanceUsed = ENGINE_NEWPIPE,
                     fallbackUrls = npUrls.drop(1)
                 )
-                streamCache["$videoId|${quality.name}"] = CachedStream(result, System.currentTimeMillis())
-                trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
+                putStreamCache(cacheKey, result)
                 return@withContext result
             }
         } catch (e: Exception) {
@@ -1318,13 +1392,13 @@ class YouTubeMusicService(
             try {
                 val urls = extractAllWithInnerTube(videoId, fallbackProfile, quality)
                 if (urls.isNotEmpty()) {
+                    urls.forEach { AuraMediaCache.registerStreamUserAgent(it, fallbackProfile.userAgent) }
                     val result = StreamExtractionResult(
                         streamUrl = urls.first(),
                         instanceUsed = fallbackProfile.label,
                         fallbackUrls = urls.drop(1)
                     )
-                    streamCache["$videoId|${quality.name}"] = CachedStream(result, System.currentTimeMillis())
-                    trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
+                    putStreamCache(cacheKey, result)
                     return@withContext result
                 }
             } catch (e: Exception) {
@@ -1348,8 +1422,7 @@ class YouTubeMusicService(
         })
         if (raced != null) {
             lastHealthyInstance = raced.instanceUsed
-            streamCache["$videoId|${quality.name}"] = CachedStream(raced, System.currentTimeMillis())
-            trimStreamCacheIfNeeded(streamCache, maxEntries = 240, dropCount = 50)
+            putStreamCache(cacheKey, raced)
             return@withContext raced
         }
 
@@ -1370,17 +1443,7 @@ class YouTubeMusicService(
         quality: AudioQuality = AudioQuality.HIGH
     ): StreamExtractionResult = withContext(Dispatchers.IO) {
         val cacheKey = "video|$videoId|${quality.name}"
-        videoStreamCache[cacheKey]?.let { cached ->
-            val cachedUrl = cached.result.streamUrl.orEmpty()
-            if (System.currentTimeMillis() - cached.cachedAtMs <= STREAM_CACHE_TTL_MS &&
-                cachedUrl.startsWith("http") &&
-                !isGoogleVideoUrlExpired(cachedUrl)
-            ) {
-                return@withContext cached.result
-            } else {
-                videoStreamCache.remove(cacheKey)
-            }
-        }
+        getValidCachedStream(videoStreamCache, cacheKey)?.let { return@withContext it }
 
         // 1. Primary (Ultra-Fast): Parallel InnerTube IOS (HLS) + ANDROID_VR + ANDROID_TESTSUITE (Muxed MP4)
         val fastInnerTube = raceFirstNonNull(
@@ -1401,8 +1464,7 @@ class YouTubeMusicService(
             }
         )
         if (fastInnerTube != null && !fastInnerTube.streamUrl.isNullOrBlank()) {
-            videoStreamCache[cacheKey] = CachedStream(fastInnerTube, System.currentTimeMillis())
-            trimStreamCacheIfNeeded(videoStreamCache, maxEntries = 80, dropCount = 20)
+            putVideoStreamCache(cacheKey, fastInnerTube)
             lastHealthyInstance = fastInnerTube.instanceUsed
             return@withContext fastInnerTube
         }
@@ -1456,8 +1518,7 @@ class YouTubeMusicService(
 
         val raced = raceFirstNonNull(timeoutMs = 6_500L, tasks = tasks)
         if (raced != null && !raced.streamUrl.isNullOrBlank()) {
-            videoStreamCache[cacheKey] = CachedStream(raced, System.currentTimeMillis())
-            trimStreamCacheIfNeeded(videoStreamCache, maxEntries = 80, dropCount = 20)
+            putVideoStreamCache(cacheKey, raced)
             lastHealthyInstance = raced.instanceUsed
             return@withContext raced
         }
@@ -2925,27 +2986,46 @@ class YouTubeMusicService(
         NewPipeDownloaderImpl.ensureInitialized()
         val watchUrl = "https://www.youtube.com/watch?v=$videoId"
         val streamInfo = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
-        val audioStreams: List<AudioStream> = streamInfo.audioStreams
+        val rawAudioStreams: List<AudioStream> = streamInfo.audioStreams
             .filter { stream ->
                 val contentUrl = stream.content
                 !contentUrl.isNullOrBlank() &&
-                    (contentUrl.startsWith("http://") || contentUrl.startsWith("https://"))
+                    (contentUrl.startsWith("http://") || contentUrl.startsWith("https://")) &&
+                    !contentUrl.contains(".m3u8", ignoreCase = true)
             }
 
-        if (audioStreams.isEmpty()) return emptyList()
+        if (rawAudioStreams.isEmpty()) return emptyList()
 
-        val progressive = audioStreams
+        // Prefer original/default audio track and stereo bitrates (<= 256 kbps) to avoid 5.1 surround bloat
+        val stereoPreferred = rawAudioStreams
+            .filter { it.averageBitrate <= 256 }
+            .ifEmpty { rawAudioStreams }
+
+        val progressive = stereoPreferred
             .filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
-            .ifEmpty { audioStreams }
+            .ifEmpty { stereoPreferred }
+
+        val targetKbps = when (quality) {
+            AudioQuality.HIGH -> 160
+            AudioQuality.MEDIUM -> 128
+            AudioQuality.DATA_SAVER -> 64
+        }
 
         fun pickForQuality(pool: List<AudioStream>): AudioStream? {
             if (pool.isEmpty()) return null
-            val sortedDesc = pool.sortedByDescending { it.averageBitrate }
             return when (quality) {
-                AudioQuality.HIGH -> sortedDesc.first()
-                AudioQuality.MEDIUM -> sortedDesc.firstOrNull { it.averageBitrate in 96..160 }
-                    ?: sortedDesc[sortedDesc.size / 2]
-                AudioQuality.DATA_SAVER -> sortedDesc.last()
+                AudioQuality.HIGH -> pool.minByOrNull { stream ->
+                    val br = if (stream.averageBitrate > 0) stream.averageBitrate else 128
+                    kotlin.math.abs(br - targetKbps) + if (br < 96) 80 else 0
+                }
+                AudioQuality.MEDIUM -> pool.minByOrNull { stream ->
+                    val br = if (stream.averageBitrate > 0) stream.averageBitrate else 128
+                    kotlin.math.abs(br - targetKbps)
+                }
+                AudioQuality.DATA_SAVER -> pool.minByOrNull { stream ->
+                    val br = if (stream.averageBitrate > 0) stream.averageBitrate else 64
+                    kotlin.math.abs(br - targetKbps)
+                }
             }
         }
 
@@ -3153,7 +3233,7 @@ class YouTubeMusicService(
         ).firstOrNull()
     }
 
-    private fun pickRankedAudioStreams(
+    internal fun pickRankedAudioStreams(
         streams: JSONArray,
         baseUrl: String,
         quality: AudioQuality,
@@ -3162,54 +3242,122 @@ class YouTubeMusicService(
         formatKey: String,
         bitrateKey: String
     ): List<String> {
-        data class Candidate(val url: String, val bitrate: Int, val isM4aMp4: Boolean, val isOpus: Boolean)
+        data class Candidate(
+            val url: String,
+            val bitrateBps: Int,
+            val isM4aMp4: Boolean,
+            val isOpus: Boolean,
+            val isDefaultTrack: Boolean,
+            val isDrc: Boolean
+        )
 
-        val candidates = mutableListOf<Candidate>()
+        val rejectedVideoOrSurroundItags = setOf(18, 22, 37, 59, 78, 256, 258, 327, 328, 380)
+        val rawCandidates = mutableListOf<Candidate>()
+
         for (i in 0 until streams.length()) {
             val obj = streams.optJSONObject(i) ?: continue
             val rawUrl = obj.optString(urlKey, "").trim()
             if (rawUrl.isBlank()) continue
             val url = if (rawUrl.startsWith("/")) "${baseUrl.trimEnd('/')}$rawUrl" else rawUrl
             if (!url.startsWith("http://") && !url.startsWith("https://")) continue
-            if (url.contains(".m3u8", ignoreCase = true)) continue
+            if (url.contains(".m3u8", ignoreCase = true) || url.contains(".mpd", ignoreCase = true)) continue
+
+            // Strictly reject any stream carrying video frames or 5.1/7.1 surround channels
+            if (obj.optInt("width", 0) > 0 || obj.optInt("height", 0) > 0) continue
+            if (obj.optInt("audioChannels", 2) > 2) continue
+            val itag = obj.optInt("itag", 0)
+            if (itag in rejectedVideoOrSurroundItags) continue
 
             val mime = obj.optString(mimeKey, "").lowercase()
             val format = obj.optString(formatKey, "").lowercase()
             if (mime.contains("video")) continue
             if (mime.isNotBlank() && !mime.contains("audio")) continue
-            if (mime.isBlank() && format.isNotBlank() && format != "m4a" && format != "webm" && format != "opus" && format != "mp3" && format != "ogg") {
+            if (mime.isBlank() && format.isNotBlank() &&
+                format != "m4a" && format != "webm" && format != "opus" && format != "mp3" && format != "ogg"
+            ) {
                 continue
             }
+            // Reject surround codecs (ac-3 / ec-3 / dts)
+            if (mime.contains("ec-3") || mime.contains("ac-3") || mime.contains("eac3")) continue
 
-            val bitrate = obj.optInt(bitrateKey, 0)
+            val audioTrackObj = obj.optJSONObject("audioTrack")
+            val isDefaultTrack = audioTrackObj == null ||
+                !audioTrackObj.has("audioIsDefault") ||
+                audioTrackObj.optBoolean("audioIsDefault", true)
+            val isDrc = obj.optBoolean("isDrc", false) ||
+                audioTrackObj?.optString("id", "")?.contains("drc", ignoreCase = true) == true
+
+            val rawBitrate = obj.optInt("averageBitrate", 0).takeIf { it > 0 } ?: obj.optInt(bitrateKey, 0)
+            val bitrateBps = if (rawBitrate in 1..1_000) rawBitrate * 1_000 else rawBitrate
             val isM4a = mime.contains("audio/mp4") || format.contains("m4a")
             val isOpus = mime.contains("opus") || mime.contains("webm") || format.contains("opus")
-            candidates.add(Candidate(url, bitrate, isM4a, isOpus))
+            rawCandidates.add(
+                Candidate(
+                    url = url,
+                    bitrateBps = bitrateBps,
+                    isM4aMp4 = isM4a,
+                    isOpus = isOpus,
+                    isDefaultTrack = isDefaultTrack,
+                    isDrc = isDrc
+                )
+            )
         }
-        if (candidates.isEmpty()) return emptyList()
+        if (rawCandidates.isEmpty()) return emptyList()
 
-        fun pickFromPool(pool: List<Candidate>): String? {
-            if (pool.isEmpty()) return null
-            val sortedDesc = pool.sortedByDescending { it.bitrate }
-            return when (quality) {
-                AudioQuality.HIGH -> sortedDesc.first().url
-                AudioQuality.MEDIUM -> sortedDesc.firstOrNull { it.bitrate in 96_000..160_000 }?.url
-                    ?: sortedDesc[sortedDesc.size / 2].url
-                AudioQuality.DATA_SAVER -> sortedDesc.last().url
-            }
+        // Prefer original default audio track (never pick foreign AI-dubbed tracks when default exists)
+        val defaultFiltered = rawCandidates.filter { it.isDefaultTrack }.ifEmpty { rawCandidates }
+        // Prefer clean uncompressed studio master over DRC-compressed duplicate
+        val candidates = defaultFiltered.filter { !it.isDrc }.ifEmpty { defaultFiltered }
+
+        val targetBps = when (quality) {
+            AudioQuality.HIGH -> 160_000
+            AudioQuality.MEDIUM -> 128_000
+            AudioQuality.DATA_SAVER -> 64_000
         }
+
+        fun scoreCandidate(c: Candidate): Int {
+            val br = if (c.bitrateBps > 0) c.bitrateBps else 128_000
+            val distancePenalty = kotlin.math.abs(br - targetBps) / 1_000
+            // Penalize unnecessarily heavy (>256 kbps) or ultra-thin (<96 kbps in HIGH) bitrates
+            val bloatPenalty = if (br > 256_000) ((br - 256_000) / 500) + 120 else 0
+            val thinPenalty = if (quality == AudioQuality.HIGH && br < 96_000) 90 else 0
+            val codecBonus = when {
+                c.isOpus && quality != AudioQuality.MEDIUM -> -12 // Opus 160k / 64k has best clarity-to-bandwidth ratio
+                c.isM4aMp4 -> -10                                 // M4A AAC-LC 128k has universal hardware decode & fast sidx
+                else -> 15
+            }
+            return distancePenalty + bloatPenalty + thinPenalty + codecBonus
+        }
+
+        fun pickBestFromPool(pool: List<Candidate>): Candidate? =
+            pool.minByOrNull(::scoreCandidate)
 
         val m4aPool = candidates.filter { it.isM4aMp4 }
         val opusPool = candidates.filter { it.isOpus }
         val otherPool = candidates.filter { !it.isM4aMp4 && !it.isOpus }
 
-        // Prefer hardware-decoded M4A (AAC-LC) first for instant container start & lowest CPU overhead,
-        // with Opus & other formats as instant fallbacks.
-        return listOfNotNull(
-            pickFromPool(m4aPool),
-            pickFromPool(opusPool),
-            pickFromPool(otherPool)
-        ).distinct()
+        val bestM4a = pickBestFromPool(m4aPool)
+        val bestOpus = pickBestFromPool(opusPool)
+        val bestOther = pickBestFromPool(otherPool)
+
+        val primaryLeads = when (quality) {
+            // For HIGH & DATA_SAVER, lead with whichever of Opus (~160k / ~64k) or M4A (~128k / ~48k) scores best,
+            // keeping the alternate container right behind as an instant #2 fallback.
+            AudioQuality.HIGH, AudioQuality.DATA_SAVER ->
+                listOfNotNull(bestOpus, bestM4a).sortedBy(::scoreCandidate)
+            AudioQuality.MEDIUM ->
+                listOfNotNull(bestM4a, bestOpus).sortedBy(::scoreCandidate)
+        }
+
+        val remainingFallbacks = candidates
+            .sortedBy(::scoreCandidate)
+            .map { it.url }
+
+        return buildList {
+            primaryLeads.forEach { add(it.url) }
+            bestOther?.let { add(it.url) }
+            addAll(remainingFallbacks)
+        }.distinct().take(4)
     }
 
     private fun extractVideoId(urlOrId: String): String {
