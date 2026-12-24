@@ -42,7 +42,9 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.text.Normalizer
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.log10
 
 data class DiscoveryResult(
     val tracks: List<Track>,
@@ -800,7 +802,7 @@ class YouTubeMusicService(
         if (trimmed.isEmpty()) return@withContext emptyList()
         val isoRegion = if (region.code == "GLOBAL") "US" else region.code
         val lang = region.languageCode
-        val cacheKey = "${trimmed.lowercase()}|$isoRegion|$lang"
+        val cacheKey = "${trimmed.lowercase()}|$isoRegion|$lang|${SeasonalTrendEngine.activeEventCacheTag()}"
         suggestionCache[cacheKey]?.let { (cached, ts) ->
             if (System.currentTimeMillis() - ts <= SEARCH_CACHE_TTL_MS) {
                 return@withContext cached
@@ -843,21 +845,39 @@ class YouTubeMusicService(
     }
 
     /**
-     * Ranks autocomplete suggestions strictly by closeness to [query] (accent-insensitive prefix
-     * and exact phrase match first, preserving Google Suggest's popularity order, with only a
-     * gentle region tie-breaker so non-local songs are never buried).
+     * Ranks autocomplete suggestions strictly by closeness to [query] combined with active
+     * seasonal/event spotlight hits (e.g. "All I Want for Christmas Is You" on "all" in December),
+     * preserving Google Suggest's popularity order with only a gentle region tie-breaker.
      */
     internal fun rankSearchSuggestions(
         suggestions: List<String>,
         query: String,
-        region: MusicRegion
+        region: MusicRegion,
+        now: Calendar = Calendar.getInstance()
     ): List<String> {
-        if (suggestions.size <= 1) return suggestions
         val normQuery = normalizeSearchText(query)
         val rawLowerQuery = query.trim().lowercase()
         val useRegionTieBreaker = region.code !in setOf("GLOBAL", "US", "GB")
+        val seasonalSpotlights = SeasonalTrendEngine.matchingSeasonalSpotlights(query, region, now)
 
-        return suggestions.mapIndexed { idx, term ->
+        val mergedCandidates = buildList<String> {
+            seasonalSpotlights.forEach { hit ->
+                val candidate = hit.displaySuggestion
+                val normCand = normalizeSearchText(candidate)
+                if (normCand != normQuery && none { normalizeSearchText(it) == normCand }) {
+                    add(candidate)
+                }
+            }
+            suggestions.forEach { term ->
+                val normTerm = normalizeSearchText(term)
+                if (none { normalizeSearchText(it) == normTerm }) {
+                    add(term)
+                }
+            }
+        }
+        if (mergedCandidates.size <= 1) return mergedCandidates
+
+        return mergedCandidates.mapIndexed { idx, term ->
             val normTerm = normalizeSearchText(term)
             var score = (16 - idx.coerceAtMost(16)) * 2.0
             if (normQuery.isNotEmpty()) {
@@ -869,6 +889,13 @@ class YouTubeMusicService(
                 if (term.lowercase().startsWith(rawLowerQuery)) {
                     score += 6.0
                 }
+            }
+            val matchedSpotlight = seasonalSpotlights.firstOrNull { hit ->
+                val hitTitle = normalizeSearchText(hit.title)
+                normTerm.contains(hitTitle)
+            }
+            if (matchedSpotlight != null) {
+                score += 75.0 * matchedSpotlight.priorityWeight
             }
             if (useRegionTieBreaker) {
                 score += (regionAffinityScore(term, region) * 0.8).coerceAtMost(3.0)
@@ -887,7 +914,8 @@ class YouTubeMusicService(
         query: String,
         sourceIndex: Int,
         region: MusicRegion = activeRegion,
-        prioritizeKaraokeBeat: Boolean = false
+        prioritizeKaraokeBeat: Boolean = false,
+        now: Calendar = Calendar.getInstance()
     ): Pair<Double, Double> {
         val normQuery = normalizeSearchText(query)
         if (normQuery.isEmpty()) {
@@ -1012,7 +1040,21 @@ class YouTubeMusicService(
             totalScore -= 24.0
         }
 
-        // 4. Gentle tie-breakers: original engine rank, official studio release, source & region
+        // 4. Popularity (most-played/most-searched hits) & active seasonal/event boost
+        if (track.streamCount > 0L) {
+            val popularityBoost = (log10(track.streamCount.toDouble() + 1.0) * 4.2).coerceAtMost(42.0)
+            totalScore += popularityBoost
+        }
+        if (!prioritizeKaraokeBeat) {
+            totalScore += SeasonalTrendEngine.seasonalEventBoostScore(
+                track = track,
+                query = query,
+                region = region,
+                now = now
+            )
+        }
+
+        // 5. Gentle tie-breakers: original engine rank, official studio release, source & region
         totalScore += (18 - sourceIndex.coerceAtMost(18)) * 1.2
         if (track.isOfficialChannel) {
             totalScore += 10.0
@@ -1030,27 +1072,29 @@ class YouTubeMusicService(
     }
 
     /**
-     * Merges and ranks YouTube + SoundCloud search results strictly by closest match to [query].
+     * Merges and ranks YouTube + SoundCloud search results by closest match to [query],
+     * popularity (`streamCount`), and active seasonal/event trends.
      */
     internal fun rankSearchTracks(
         primaryTracks: List<Track>,
         secondaryTracks: List<Track>,
         query: String,
         region: MusicRegion = activeRegion,
-        prioritizeKaraokeBeat: Boolean = false
+        prioritizeKaraokeBeat: Boolean = false,
+        now: Calendar = Calendar.getInstance()
     ): List<Track> {
         val candidates = ArrayList<Pair<Track, Double>>(primaryTracks.size + secondaryTracks.size)
         val seenIds = HashSet<String>(primaryTracks.size + secondaryTracks.size)
 
         primaryTracks.forEachIndexed { idx, track ->
             if (seenIds.add(track.id)) {
-                val (score, _) = scoreTrackRelevance(track, query, idx, region, prioritizeKaraokeBeat)
+                val (score, _) = scoreTrackRelevance(track, query, idx, region, prioritizeKaraokeBeat, now)
                 candidates.add(track to score)
             }
         }
         secondaryTracks.forEachIndexed { idx, track ->
             if (seenIds.add(track.id)) {
-                val (score, _) = scoreTrackRelevance(track, query, idx, region, prioritizeKaraokeBeat)
+                val (score, _) = scoreTrackRelevance(track, query, idx, region, prioritizeKaraokeBeat, now)
                 candidates.add(track to score)
             }
         }
@@ -1325,7 +1369,8 @@ class YouTubeMusicService(
 
         val isYoutubeOnlyVideoSearch = prioritizeKaraokeBeat || youtubeVideoMode
         val effectiveQuery = if (prioritizeKaraokeBeat) ensureKaraokeBeatQuery(trimmed) else trimmed
-        val cacheKey = "${effectiveQuery.lowercase()}|$prioritizeKaraokeBeat|$youtubeVideoMode|${region.code}|${customInstanceUrl.trim()}"
+        val eventCacheTag = SeasonalTrendEngine.activeEventCacheTag()
+        val cacheKey = "${effectiveQuery.lowercase()}|$prioritizeKaraokeBeat|$youtubeVideoMode|${region.code}|$eventCacheTag|${customInstanceUrl.trim()}"
         searchCache[cacheKey]?.let { cached ->
             if (System.currentTimeMillis() - cached.cachedAtMs <= SEARCH_CACHE_TTL_MS) {
                 return@withContext cached.result
@@ -1336,6 +1381,11 @@ class YouTubeMusicService(
         val hasCustomInstance = custom.startsWith("http://") || custom.startsWith("https://")
         val isoRegion = if (region.code == "GLOBAL") "US" else region.code
         val langCode = region.languageCode
+        val topSeasonalSpotlight = if (!isYoutubeOnlyVideoSearch && !hasCustomInstance) {
+            SeasonalTrendEngine.matchingSeasonalSpotlights(trimmed, region).firstOrNull()
+        } else {
+            null
+        }
 
         val (ytTracks, scTracks, activeLabel) = coroutineScope {
             val scDeferred = async {
@@ -1348,6 +1398,23 @@ class YouTubeMusicService(
                             .onFailure { Log.w(TAG, "SoundCloud search failed for '$effectiveQuery': ${it.message}") }
                             .getOrDefault(emptyList())
                     } ?: emptyList()
+                }
+            }
+
+            // If user query matches an active seasonal/event hit (e.g. "all" on Christmas ->
+            // "All I Want for Christmas Is You"), fetch that exact track in parallel so it surfaces immediately!
+            val seasonalSpotlightDeferred = async {
+                if (topSeasonalSpotlight != null) {
+                    val spotlightQuery = listOf(topSeasonalSpotlight.title, topSeasonalSpotlight.artist)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                    withTimeoutOrNull(2_200L) {
+                        runCatching {
+                            searchInnerTubeMusic(spotlightQuery, isoRegion, langCode)
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else {
+                    emptyList()
                 }
             }
 
@@ -1381,11 +1448,12 @@ class YouTubeMusicService(
             }
 
             val ytStandard = ytStandardVideoDeferred.await()
+            val spotlightTracks = seasonalSpotlightDeferred.await()
             val (yt, ytSource) = ytDeferred.await()
-            var mergedYt = if (isYoutubeOnlyVideoSearch && ytStandard.isNotEmpty()) {
-                (ytStandard + yt).distinctBy { it.id }
-            } else {
-                yt
+            var mergedYt = when {
+                isYoutubeOnlyVideoSearch && ytStandard.isNotEmpty() -> (ytStandard + yt).distinctBy { it.id }
+                spotlightTracks.isNotEmpty() -> (spotlightTracks + yt).distinctBy { it.id }
+                else -> yt
             }
 
             // If YouTube Music's strict "Songs" filter didn't return a close text match (common for

@@ -145,4 +145,76 @@ class SearchRelevanceRankingTest {
         assertNotNull(range)
         assertEquals("Lạc Trôi", "Lạc Trôi Sơn Tùng M-TP".substring(range!!.first, range.last + 1))
     }
+
+    @Test
+    fun christmasSeasonTypingAllRanksAllIWantForChristmasIsYouFirst() {
+        val christmasDate = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 24, 12, 0, 0)
+        }
+        val tracks = listOf(
+            track("all_of_me", "All of Me", "John Legend", official = true).copy(streamCount = 2_000_000_000L),
+            track("all_too_well", "All Too Well", "Taylor Swift", official = true).copy(streamCount = 400_000_000L),
+            track("xmas_hit", "All I Want for Christmas Is You", "Mariah Carey", official = true).copy(streamCount = 1_800_000_000L)
+        )
+
+        val ranked = service.rankSearchTracks(
+            primaryTracks = tracks,
+            secondaryTracks = emptyList(),
+            query = "all",
+            region = vnRegion,
+            now = christmasDate
+        )
+        assertEquals("xmas_hit", ranked.first().id)
+
+        val rankedSuggestions = service.rankSearchSuggestions(
+            suggestions = listOf("all of me", "all too well", "all the stars"),
+            query = "all",
+            region = vnRegion,
+            now = christmasDate
+        )
+        assertTrue(
+            "Expected Christmas spotlight suggestion at #1, got: ${rankedSuggestions.firstOrNull()}",
+            rankedSuggestions.first().contains("All I Want for Christmas Is You", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun popularityStreamCountRanksMostPlayedHitAboveObscureSamePrefixMatch() {
+        val neutralDate = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.OCTOBER, 10, 12, 0, 0)
+        }
+        val tracks = listOf(
+            track("obscure", "Hello Everyone Song", "Indie Random", official = false).copy(streamCount = 1_200L),
+            track("mega_hit", "Hello", "Adele", official = true).copy(streamCount = 3_100_000_000L)
+        )
+
+        val ranked = service.rankSearchTracks(
+            primaryTracks = tracks,
+            secondaryTracks = emptyList(),
+            query = "hello",
+            region = vnRegion,
+            now = neutralDate
+        )
+        assertEquals("mega_hit", ranked.first().id)
+    }
+
+    @Test
+    fun tetSeasonPrioritizesTetHitsForShortQuery() {
+        val tetDate = java.util.Calendar.getInstance().apply {
+            set(2027, java.util.Calendar.JANUARY, 25, 12, 0, 0)
+        }
+        val tracks = listOf(
+            track("generic", "Tết Này Con Không Về", "Someone", official = false).copy(streamCount = 100_000L),
+            track("tet_hit", "Tết Đong Đầy", "KHOA", official = true).copy(streamCount = 250_000_000L)
+        )
+
+        val ranked = service.rankSearchTracks(
+            primaryTracks = tracks,
+            secondaryTracks = emptyList(),
+            query = "tet",
+            region = vnRegion,
+            now = tetDate
+        )
+        assertEquals("tet_hit", ranked.first().id)
+    }
 }

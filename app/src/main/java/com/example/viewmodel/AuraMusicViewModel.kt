@@ -1648,11 +1648,19 @@ class AuraMusicViewModel(
             .take(3)
 
         val activeRegionSnapshot = _activeRegion.value
+        val seasonalSpotlightHints = com.example.data.SeasonalTrendEngine
+            .matchingSeasonalSpotlights(trimmed, activeRegionSnapshot)
+            .map { it.displaySuggestion }
+            .filterNot { YouTubeMusicService.normalizeSearchText(it) == normTrimmed }
+        val instantSuggestions = buildList<String> {
+            seasonalSpotlightHints.forEach { if (none { ex -> YouTubeMusicService.normalizeSearchText(ex) == YouTubeMusicService.normalizeSearchText(it) }) add(it) }
+            localHistoryMatches.forEach { if (none { ex -> YouTubeMusicService.normalizeSearchText(ex) == YouTubeMusicService.normalizeSearchText(it) }) add(it) }
+        }.take(5)
 
         _searchState.update {
             it.copy(
                 query = query,
-                suggestions = localHistoryMatches.ifEmpty {
+                suggestions = instantSuggestions.ifEmpty {
                     it.suggestions.filter { s ->
                         normTrimmed.isNotEmpty() && YouTubeMusicService.normalizeSearchText(s).contains(normTrimmed)
                     }
@@ -1669,8 +1677,9 @@ class AuraMusicViewModel(
             val remote = youtubeService.fetchSearchSuggestions(trimmed, activeRegionSnapshot)
             if (_searchState.value.query.trim() != trimmed) return@launch
             val merged = buildList<String> {
-                localHistoryMatches.forEach { if (none { ex -> ex.equals(it, ignoreCase = true) }) add(it) }
-                remote.forEach { if (none { ex -> ex.equals(it, ignoreCase = true) }) add(it) }
+                seasonalSpotlightHints.forEach { if (none { ex -> YouTubeMusicService.normalizeSearchText(ex) == YouTubeMusicService.normalizeSearchText(it) }) add(it) }
+                localHistoryMatches.forEach { if (none { ex -> YouTubeMusicService.normalizeSearchText(ex) == YouTubeMusicService.normalizeSearchText(it) }) add(it) }
+                remote.forEach { if (none { ex -> YouTubeMusicService.normalizeSearchText(ex) == YouTubeMusicService.normalizeSearchText(it) }) add(it) }
             }.take(7)
             _searchState.update {
                 it.copy(

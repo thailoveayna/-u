@@ -31,6 +31,17 @@ data class DiscoveryBucket(
     val ytQuery: String
 )
 
+data class SeasonalSpotlightHit(
+    val title: String,
+    val artist: String,
+    val eventType: SeasonalEventType,
+    val aliases: List<String> = emptyList(),
+    val priorityWeight: Double = 1.0
+) {
+    val displaySuggestion: String
+        get() = if (artist.isNotBlank()) "$title - $artist" else title
+}
+
 /**
  * Calendar-aware seasonal Hot Trend engine + Multi-Genre Diversity Mixer.
  *
@@ -81,13 +92,13 @@ object SeasonalTrendEngine {
         val isVn = region.code == "VN"
         return when {
             isVn && (month == 12 || month == 11) -> listOf(
+                "All I Want for Christmas Is You",
+                "Last Christmas",
                 "Nhạc Giáng Sinh Việt",
                 "Sơn Tùng M-TP",
                 "HIEUTHUHAI",
                 "SOOBIN",
-                "V-Pop chill",
-                "Nhạc Tết 2027",
-                "Ballad Việt buồn"
+                "Nhạc Tết 2027"
             )
             isVn && (month == 1 || month == 2) -> listOf(
                 "Nhạc Tết sôi động",
@@ -722,6 +733,175 @@ object SeasonalTrendEngine {
             .replace(Regex("[^\\p{L}\\p{N}]"), "")
             .trim()
         return clean.take(24)
+    }
+
+    private val CHRISTMAS_SPOTLIGHTS = listOf(
+        SeasonalSpotlightHit("All I Want for Christmas Is You", "Mariah Carey", SeasonalEventType.CHRISTMAS, listOf("giang sinh", "noel", "xmas", "christmas"), 1.5),
+        SeasonalSpotlightHit("Last Christmas", "Wham!", SeasonalEventType.CHRISTMAS, listOf("giang sinh", "noel", "xmas", "christmas"), 1.35),
+        SeasonalSpotlightHit("Santa Tell Me", "Ariana Grande", SeasonalEventType.CHRISTMAS, listOf("giang sinh", "noel", "christmas"), 1.25),
+        SeasonalSpotlightHit("Jingle Bell Rock", "Bobby Helms", SeasonalEventType.CHRISTMAS, listOf("giang sinh", "noel", "christmas"), 1.2),
+        SeasonalSpotlightHit("Rockin' Around the Christmas Tree", "Brenda Lee", SeasonalEventType.CHRISTMAS, listOf("giang sinh", "christmas"), 1.15),
+        SeasonalSpotlightHit("Mistletoe", "Justin Bieber", SeasonalEventType.CHRISTMAS, listOf("giang sinh", "noel", "christmas"), 1.15),
+        SeasonalSpotlightHit("Snowman", "Sia", SeasonalEventType.CHRISTMAS, listOf("giang sinh", "noel", "winter"), 1.2),
+        SeasonalSpotlightHit("Feliz Navidad", "José Feliciano", SeasonalEventType.CHRISTMAS, listOf("giang sinh", "noel", "christmas"), 1.15),
+        SeasonalSpotlightHit("Underneath the Tree", "Kelly Clarkson", SeasonalEventType.CHRISTMAS, listOf("christmas"), 1.1),
+        SeasonalSpotlightHit("It's Beginning to Look a Lot Like Christmas", "Michael Bublé", SeasonalEventType.CHRISTMAS, listOf("christmas"), 1.1),
+        SeasonalSpotlightHit("We Wish You a Merry Christmas", "", SeasonalEventType.CHRISTMAS, listOf("giang sinh", "noel", "christmas"), 1.05),
+        SeasonalSpotlightHit("Silent Night", "", SeasonalEventType.CHRISTMAS, listOf("dem thanh vo cung", "noel", "giang sinh"), 1.05),
+        SeasonalSpotlightHit("Bài Thánh Ca Buồn", "", SeasonalEventType.CHRISTMAS, listOf("noel", "giang sinh"), 1.2),
+        SeasonalSpotlightHit("Hai Mùa Noel", "", SeasonalEventType.CHRISTMAS, listOf("noel", "giang sinh"), 1.1)
+    )
+
+    private val TET_SPOTLIGHTS = listOf(
+        SeasonalSpotlightHit("Tết Đong Đầy", "KHOA", SeasonalEventType.LUNAR_NEW_YEAR, listOf("tet", "xuan", "nhac tet"), 1.45),
+        SeasonalSpotlightHit("Đi Về Nhà", "Đen x JustaTee", SeasonalEventType.LUNAR_NEW_YEAR, listOf("tet", "xuan", "nhac tet"), 1.35),
+        SeasonalSpotlightHit("Chuyện Cũ Bỏ Qua", "Bích Phương", SeasonalEventType.LUNAR_NEW_YEAR, listOf("tet", "xuan"), 1.25),
+        SeasonalSpotlightHit("Ngày Xuân Long Phụng Sum Vầy", "", SeasonalEventType.LUNAR_NEW_YEAR, listOf("tet", "xuan", "nhac xuan"), 1.25),
+        SeasonalSpotlightHit("Một Năm Mới Bình An", "Sơn Tùng M-TP", SeasonalEventType.LUNAR_NEW_YEAR, listOf("tet", "xuan"), 1.25),
+        SeasonalSpotlightHit("Bao Giờ Lấy Chồng", "Bích Phương", SeasonalEventType.LUNAR_NEW_YEAR, listOf("tet", "nhac tet"), 1.1)
+    )
+
+    private val VALENTINE_SPOTLIGHTS = listOf(
+        SeasonalSpotlightHit("Lover", "Taylor Swift", SeasonalEventType.VALENTINE, listOf("valentine", "tinh yeu"), 1.25),
+        SeasonalSpotlightHit("Perfect", "Ed Sheeran", SeasonalEventType.VALENTINE, listOf("valentine", "love"), 1.25),
+        SeasonalSpotlightHit("All of Me", "John Legend", SeasonalEventType.VALENTINE, listOf("valentine", "love"), 1.2),
+        SeasonalSpotlightHit("Hơn Cả Yêu", "Đức Phúc", SeasonalEventType.VALENTINE, listOf("valentine", "le tinh nhan"), 1.25)
+    )
+
+    private val SUMMER_SPOTLIGHTS = listOf(
+        SeasonalSpotlightHit("Cruel Summer", "Taylor Swift", SeasonalEventType.SUMMER_FEST, listOf("summer", "mua he"), 1.25),
+        SeasonalSpotlightHit("Espresso", "Sabrina Carpenter", SeasonalEventType.SUMMER_FEST, listOf("summer"), 1.2),
+        SeasonalSpotlightHit("Mùa Hè Tuyệt Vời", "Đức Phúc", SeasonalEventType.SUMMER_FEST, listOf("mua he", "summer"), 1.2)
+    )
+
+    private val SEASONAL_KEYWORDS = mapOf(
+        SeasonalEventType.CHRISTMAS to listOf(
+            "christmas", "xmas", "noel", "giang sinh", "santa", "jingle", "mistletoe",
+            "snowman", "feliz navidad", "silent night", "thanh ca", "winter wonderland", "holiday"
+        ),
+        SeasonalEventType.LUNAR_NEW_YEAR to listOf(
+            "tet", "xuan", "nam moi", "giao thua", "mung 1", "lunar new year", "chuc tet"
+        ),
+        SeasonalEventType.VALENTINE to listOf(
+            "valentine", "tinh nhan", "my love", "lover", "hon ca yeu"
+        ),
+        SeasonalEventType.SUMMER_FEST to listOf(
+            "summer", "mua he", "bien xanh", "nang he"
+        )
+    )
+
+    fun activePrimaryEventType(now: Calendar = Calendar.getInstance()): SeasonalEventType {
+        val month = now.get(Calendar.MONTH) + 1
+        val day = now.get(Calendar.DAY_OF_MONTH)
+        return when {
+            (month == 11 && day >= 15) || (month == 12 && day <= 28) -> SeasonalEventType.CHRISTMAS
+            month == 12 || month == 1 || (month == 2 && day <= 20) -> {
+                if (month == 2 && day in 10..16) SeasonalEventType.VALENTINE
+                else SeasonalEventType.LUNAR_NEW_YEAR
+            }
+            month in 5..8 -> SeasonalEventType.SUMMER_FEST
+            else -> SeasonalEventType.TOP_STREAMS
+        }
+    }
+
+    fun activeEventCacheTag(now: Calendar = Calendar.getInstance()): String {
+        val event = activePrimaryEventType(now)
+        return "${event.name}_${now.get(Calendar.YEAR)}_${now.get(Calendar.MONTH) + 1}"
+    }
+
+    private fun activeSpotlights(now: Calendar): List<SeasonalSpotlightHit> {
+        val month = now.get(Calendar.MONTH) + 1
+        val day = now.get(Calendar.DAY_OF_MONTH)
+        return when {
+            (month == 11 && day >= 15) || (month == 12 && day <= 28) -> CHRISTMAS_SPOTLIGHTS
+            month == 12 || month == 1 || (month == 2 && day <= 20) -> {
+                if (month == 2 && day in 10..16) VALENTINE_SPOTLIGHTS + TET_SPOTLIGHTS
+                else TET_SPOTLIGHTS + (if (month == 2 && day >= 1) VALENTINE_SPOTLIGHTS else emptyList())
+            }
+            month in 5..8 -> SUMMER_SPOTLIGHTS
+            else -> emptyList()
+        }
+    }
+
+    /**
+     * Returns active seasonal/holiday spotlight songs whose title, artist, or holiday alias
+     * closely matches [query] (e.g. typing "all" during Christmas returns "All I Want for Christmas Is You").
+     */
+    fun matchingSeasonalSpotlights(
+        query: String,
+        region: MusicRegion = RegionCatalog.GLOBAL,
+        now: Calendar = Calendar.getInstance()
+    ): List<SeasonalSpotlightHit> {
+        val normQuery = YouTubeMusicService.normalizeSearchText(query)
+        if (normQuery.length < 2) return emptyList()
+        val isVn = region.code == "VN"
+
+        return activeSpotlights(now).mapNotNull { hit ->
+            val normTitle = YouTubeMusicService.normalizeSearchText(hit.title)
+            val normArtist = YouTubeMusicService.normalizeSearchText(hit.artist)
+            val aliasMatched = hit.aliases.any { alias ->
+                alias == normQuery || (normQuery.length >= 3 && (alias.startsWith(normQuery) || normQuery.contains(alias)))
+            }
+            val score = when {
+                normTitle == normQuery -> 120.0
+                normTitle.startsWith("$normQuery ") -> 98.0
+                normTitle.startsWith(normQuery) -> 90.0
+                normQuery.length >= 4 && normTitle.contains(normQuery) -> 62.0
+                normArtist.isNotEmpty() && normQuery.length >= 3 && normArtist.startsWith(normQuery) -> 56.0
+                aliasMatched -> 48.0
+                else -> return@mapNotNull null
+            } * hit.priorityWeight + (if (isVn && hit.aliases.contains("noel") && hit.artist.isEmpty()) 4.0 else 0.0)
+            hit to score
+        }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(3)
+    }
+
+    /**
+     * Computes a seasonal event relevance boost for [track] relative to [query] and the current date.
+     * Ensures trending holiday hits (e.g., Mariah Carey's "All I Want for Christmas Is You" when
+     * searching "all" in December) outrank generic matches during that event window.
+     */
+    fun seasonalEventBoostScore(
+        track: Track,
+        query: String,
+        region: MusicRegion = RegionCatalog.GLOBAL,
+        now: Calendar = Calendar.getInstance()
+    ): Double {
+        val primaryEvent = activePrimaryEventType(now)
+        if (primaryEvent == SeasonalEventType.TOP_STREAMS) return 0.0
+
+        val normQuery = YouTubeMusicService.normalizeSearchText(query)
+        val normTitle = YouTubeMusicService.normalizeSearchText(track.title)
+        val normArtist = YouTubeMusicService.normalizeSearchText(track.artist)
+        val normText = "$normTitle $normArtist"
+
+        var boost = 0.0
+        val spotlights = matchingSeasonalSpotlights(query, region, now)
+        for (hit in spotlights) {
+            val hitTitle = YouTubeMusicService.normalizeSearchText(hit.title)
+            val hitArtist = YouTubeMusicService.normalizeSearchText(hit.artist)
+            val titleMatches = normTitle.contains(hitTitle) || hitTitle.contains(normTitle.takeIf { it.length >= 6 } ?: "___")
+            val artistMatches = hitArtist.isEmpty() || normArtist.contains(hitArtist) || normTitle.contains(hitArtist)
+            if (titleMatches && artistMatches) {
+                boost = maxOf(boost, 95.0 * hit.priorityWeight)
+            } else if (titleMatches) {
+                boost = maxOf(boost, 52.0 * hit.priorityWeight)
+            }
+        }
+
+        val keywords = SEASONAL_KEYWORDS[primaryEvent].orEmpty()
+        if (keywords.any { kw -> normText.contains(kw) }) {
+            // Boost tracks tied to the active holiday event, stronger on short/ambiguous prefixes
+            val queryAskedHoliday = keywords.any { kw -> normQuery.contains(kw) }
+            boost += when {
+                queryAskedHoliday -> 26.0
+                normQuery.length <= 5 -> 22.0
+                else -> 10.0
+            }
+        }
+        return boost
     }
 
     private fun normalizeTitleKey(raw: String): String {
