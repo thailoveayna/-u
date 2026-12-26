@@ -174,6 +174,7 @@ class AuraPlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                AuraDspLifecycleGate.setReady(playbackState == Player.STATE_READY)
                 if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                     AudioSpectrumBus.reset()
                 }

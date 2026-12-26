@@ -175,10 +175,23 @@ class AuraPlayerController(
         internal fun isExpiredOrForbiddenHttpCode(code: Int?): Boolean =
             code == 403 || code == 404 || code == 410 || code == 416
 
+        internal fun isBehindLiveWindowError(error: PlaybackException): Boolean {
+            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) return true
+            var cursor: Throwable? = error
+            var depth = 0
+            while (cursor != null && depth < 7) {
+                if (cursor is androidx.media3.exoplayer.source.BehindLiveWindowException) return true
+                cursor = cursor.cause
+                depth++
+            }
+            return false
+        }
+
         internal fun isTransientNetworkFailure(error: PlaybackException, httpCode: Int?): Boolean {
             if (httpCode == 429 || (httpCode != null && httpCode in 500..599)) return true
             if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
             ) {
                 return true
             }
@@ -189,7 +202,8 @@ class AuraPlayerController(
                     cursor is UnknownHostException ||
                     cursor is ConnectException ||
                     cursor is SSLException ||
-                    cursor is EOFException
+                    cursor is EOFException ||
+                    (httpCode == null && cursor is java.io.IOException)
                 ) {
                     return true
                 }
@@ -496,10 +510,10 @@ class AuraPlayerController(
                 return@launch
             }
 
-            // 1. HTTP 403 / 410 / 416 (Expired stream URL or Wi-Fi <-> 5G IP change):
+            // 1. HTTP 403 / 404 / 410 / 416 or BehindLiveWindowException (Expired stream URL or Wi-Fi <-> 5G IP change):
             //    Immediately discard stale cached URLs and extract a fresh signed stream URL with exponential backoff,
             //    resuming seamlessly at exact currentPosition!
-            if (isExpiredOrForbiddenHttpCode(httpCode)) {
+            if (isExpiredOrForbiddenHttpCode(httpCode) || isBehindLiveWindowError(error)) {
                 withContext(Dispatchers.IO) {
                     AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, audioQuality)
                 }

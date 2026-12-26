@@ -185,9 +185,11 @@ object AuraMediaCache {
         }
         sharedOkHttpClient.newBuilder()
             .dispatcher(dispatcher)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 
