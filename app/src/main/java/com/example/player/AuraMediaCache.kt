@@ -77,18 +77,18 @@ object AuraMediaCache {
         "com.google.android.youtube/19.47.53 (Linux; U; Android 14) gzip"
 
     // Tuned ExoPlayer / Media3 DefaultLoadControl constants:
-    // - Fast ~1.2s start threshold (enough decoded PCM to bridge MP4/WebM headers + chunk boundaries smoothly)
-    // - 35s-60s proactive forward buffer so transient Wi-Fi / 4G dips never drain the buffer
+    // - 1.5s start threshold gives solid decoded PCM headroom so AudioTrack never stutters on entry
+    // - 40s-75s proactive forward buffer so transient Wi-Fi / 4G dips never drain the buffer
     // - 2.5s post-rebuffer threshold to eliminate rapid stutter/rebuffer oscillation
-    const val LOAD_MIN_BUFFER_MS = 35_000
-    const val LOAD_MAX_BUFFER_MS = 60_000
-    const val LOAD_BUFFER_FOR_PLAYBACK_MS = 1_200
+    const val LOAD_MIN_BUFFER_MS = 40_000
+    const val LOAD_MAX_BUFFER_MS = 75_000
+    const val LOAD_BUFFER_FOR_PLAYBACK_MS = 1_500
     const val LOAD_BUFFER_AFTER_REBUFFER_MS = 2_500
     const val LOAD_BACK_BUFFER_MS = 30_000
 
     private const val SIMPLE_CACHE_MAX_BYTES = 256L * 1024L * 1024L // 256 MB Media3 SimpleCache (~75 songs)
     private const val MAX_AUDIO_CACHE_BYTES = 512L * 1024L * 1024L  // 512 MB LRU full-track cache
-    private const val CACHE_FRAGMENT_BYTES = 4L * 1024L * 1024L     // 4 MB fragment aligned 1:1 with HTTP range chunk
+    private const val CACHE_FRAGMENT_BYTES = 3L * 1024L * 1024L     // 3 MB fragment aligned 1:1 with HTTP range chunk
     private const val FULL_TRACK_DIR_NAME = "aura_full_tracks_v1"
     private const val PARALLEL_SEGMENT_BYTES = 1536L * 1024L        // 1.5 MB per HTTP/2 lane
     private const val PARALLEL_LANES = 2                            // 2 gentle lanes so foreground stream never starves
@@ -757,6 +757,54 @@ object AuraMediaCache {
     }
 
     /**
+     * Purges a single track's cached spans from Media3 [SimpleCache] (e.g., after a truncated chunk
+     * or premature EOF) so the retry fetches clean bytes from the refreshed stream URL.
+     */
+    @OptIn(UnstableApi::class)
+    fun evictTrackFromSimpleCache(context: Context, trackId: String, quality: AudioQuality) {
+        val key = audioCacheKey(trackId, quality)
+        runCatching {
+            val cache = simpleCache ?: getAudioCache(context)
+            cache.removeResource(key)
+        }
+    }
+
+    /**
+     * Builds a READ-ONLY [DataSource.Factory] backed by [SimpleCache] (`cacheWriteDataSinkFactory = null`).
+     * Used by the secondary crossfade deck so it can read pre-cached head bytes at 0ms WITHOUT ever
+     * acquiring a SimpleCache write lock that would block the primary MediaSession ExoPlayer!
+     */
+    @OptIn(UnstableApi::class)
+    fun buildReadOnlyCacheDataSourceFactory(context: Context): DataSource.Factory {
+        val appCtx = context.applicationContext
+        val httpDataSourceFactory = DataSource.Factory {
+            AuraChunkedOkHttpDataSource(streamingOkHttpClient)
+        }
+        val upstreamFactory = DefaultDataSource.Factory(appCtx, httpDataSourceFactory)
+
+        return DataSource.Factory {
+            val direct = upstreamFactory.createDataSource()
+            val cached = runCatching {
+                val cache = getAudioCache(appCtx)
+                CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(upstreamFactory)
+                    .setCacheWriteDataSinkFactory(null)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    .createDataSource()
+            }.getOrNull()
+            if (cached != null) {
+                VideoAwareRoutingDataSource(
+                    cachedDataSource = cached,
+                    directDataSource = direct
+                )
+            } else {
+                direct
+            }
+        }
+    }
+
+    /**
      * Builds a lazy [DataSource.Factory] backed by [SimpleCache] + [CacheDataSource].
      * Note: [getAudioCache] is resolved lazily inside `createDataSource()` (on ExoPlayer's
      * background loader thread) so `AuraPlaybackService.onCreate()` never blocks the Main thread!
@@ -866,13 +914,13 @@ private class AuraChunkedOkHttpDataSource(
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     companion object {
-        // 2 MB initial ranged stream delivers first audio bytes immediately while spanning ~2 minutes
-        // of audio without any mid-intro connection reopen; 4 MB subsequent chunks match CacheDataSink.
-        private const val INITIAL_CHUNK_BYTES = 2048L * 1024L
-        private const val SUBSEQUENT_CHUNK_BYTES = 4096L * 1024L
+        // 512 KB initial ranged stream matches HEAD_PRECACHE_BYTES 1:1 for fast container probe/start
+        // without wasting bandwidth on header/Cues seeks; 3 MB subsequent chunks match CacheDataSink.
+        private const val INITIAL_CHUNK_BYTES = 512L * 1024L
+        private const val SUBSEQUENT_CHUNK_BYTES = 3072L * 1024L
         private const val MAX_OPEN_ATTEMPTS = 4
         private const val MAX_MID_STREAM_RETRIES = 3
-        private val BACKOFF_DELAYS_MS = longArrayOf(200L, 500L, 1_100L)
+        private val BACKOFF_DELAYS_MS = longArrayOf(150L, 450L, 1_000L)
     }
 
     private var dataSpec: DataSpec? = null
@@ -995,10 +1043,14 @@ private class AuraChunkedOkHttpDataSource(
                     spec,
                     ByteArray(0)
                 )
-                // Fail fast on expired/forbidden/gone URLs (allow 1 query-range retry on googlevideo 403)
+                // Fail fast on expired/forbidden/gone URLs (allow 1 immediate ?range= retry on googlevideo 403)
                 // so AuraPlayerController can immediately refresh the stream URL and seekTo(currentPosition)!
                 if (code == 404 || code == 410 || code == 416 || (code == 403 && (!isChunkedGoogleVideo || attempt >= 1))) {
                     break
+                }
+                if (code == 403 && isChunkedGoogleVideo && attempt == 0) {
+                    // Retry immediately with ?range= (0ms sleep) when CDN rejects HTTP Range header
+                    continue
                 }
             } catch (ioe: IOException) {
                 activeCall = null
@@ -1023,6 +1075,7 @@ private class AuraChunkedOkHttpDataSource(
             throw IOException("Empty audio stream body")
         }
 
+        val isQueryRangedResponse = okResponse.request.url.toString().contains("range=")
         val contentRange = okResponse.header("Content-Range")
         if (!contentRange.isNullOrBlank()) {
             val totalFromRange = contentRange.substringAfter("/", "").trim().toLongOrNull()
@@ -1035,17 +1088,20 @@ private class AuraChunkedOkHttpDataSource(
                 }
             }
         } else if (okResponse.code == 200) {
-            val cl = okResponse.body?.contentLength() ?: C.LENGTH_UNSET.toLong()
-            if (cl > 0L) {
-                totalKnownContentLength = cl
-                if (nextReadPosition > 0L && !okResponse.request.url.toString().contains("range=")) {
-                    skipFully(currentStream!!, nextReadPosition)
+            // CRITICAL: When googlevideo.com serves ?range=start-end with HTTP 200, body.contentLength()
+            // is ONLY this chunk's size (NOT the full audio file length!). Never overwrite
+            // totalKnownContentLength / bytesRemainingTotal with a ranged chunk size or playback cuts off mid-song!
+            if (!isQueryRangedResponse) {
+                val cl = okResponse.body?.contentLength() ?: C.LENGTH_UNSET.toLong()
+                if (cl > 0L) {
+                    totalKnownContentLength = cl
+                    if (nextReadPosition > 0L) {
+                        skipFully(currentStream!!, nextReadPosition)
+                    }
+                    if (bytesRemainingTotal == C.LENGTH_UNSET.toLong()) {
+                        bytesRemainingTotal = (cl - nextReadPosition).coerceAtLeast(0L)
+                    }
                 }
-                if (bytesRemainingTotal == C.LENGTH_UNSET.toLong()) {
-                    bytesRemainingTotal = (cl - nextReadPosition).coerceAtLeast(0L)
-                }
-            }
-            if (!okResponse.request.url.toString().contains("range=")) {
                 isChunkedGoogleVideo = false
             }
         }

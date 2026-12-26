@@ -141,6 +141,7 @@ data class SearchUiState(
     val hasSearched: Boolean = false,
     val beatPriorityOnly: Boolean = false,
     val karaokeSearchSource: KaraokeSearchSource = KaraokeSearchSource.STUDIO_SYNC,
+    val searchFilter: com.example.model.SearchFilterTab = com.example.model.SearchFilterTab.ALL,
     val activeInstance: String? = null
 )
 
@@ -1699,11 +1700,13 @@ class AuraMusicViewModel(
                     _searchState.value.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_KARAOKE
                 val useYoutubeVideo = isKaraoke &&
                     _searchState.value.karaokeSearchSource == KaraokeSearchSource.YOUTUBE_VIDEO
+                val activeFilter = _searchState.value.searchFilter
                 val preview = youtubeService.searchMusic(
                     query = trimmed,
                     region = activeRegionSnapshot,
                     prioritizeKaraokeBeat = useYoutubeKaraoke,
                     youtubeVideoMode = useYoutubeVideo,
+                    searchFilter = activeFilter,
                     onPartialResult = { partial ->
                         if (_searchState.value.query.trim() == trimmed && !_searchState.value.hasSearched) {
                             val topInstant = partial.tracks.take(6)
@@ -1755,10 +1758,25 @@ class AuraMusicViewModel(
         updateSearchQuery(term)
     }
 
+    fun setSearchFilter(filter: com.example.model.SearchFilterTab) {
+        if (_searchState.value.searchFilter == filter) return
+        val currentQuery = _searchState.value.query.trim()
+        val hadSearched = _searchState.value.hasSearched
+        _searchState.update { it.copy(searchFilter = filter) }
+        if (currentQuery.isNotEmpty()) {
+            if (hadSearched) {
+                submitSearch(currentQuery)
+            } else {
+                updateSearchQuery(currentQuery)
+            }
+        }
+    }
+
     fun submitSearch(queryOverride: String? = null) {
         val q = (queryOverride ?: _searchState.value.query).trim()
         if (q.isEmpty()) return
         val activeRegionSnapshot = _activeRegion.value
+        val activeFilter = _searchState.value.searchFilter
         suggestionJob?.cancel()
         instantSearchJob?.cancel()
         _searchState.update {
@@ -1786,6 +1804,7 @@ class AuraMusicViewModel(
                 region = activeRegionSnapshot,
                 prioritizeKaraokeBeat = useYoutubeKaraoke,
                 youtubeVideoMode = useYoutubeVideo,
+                searchFilter = activeFilter,
                 onPartialResult = { partial ->
                     if (partial.tracks.isNotEmpty()) {
                         _searchState.update {

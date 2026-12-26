@@ -217,4 +217,31 @@ class SearchRelevanceRankingTest {
         )
         assertEquals("tet_hit", ranked.first().id)
     }
+
+    @Test
+    fun soundCloudStyleSearchFiltersWorkAccurately() {
+        val mixed = listOf(
+            track("studio", "Nơi Này Có Anh", "Sơn Tùng M-TP", official = true).copy(durationSec = 260),
+            track("artist_hit", "Chạy Ngay Đi", "Sơn Tùng M-TP", official = true).copy(durationSec = 250),
+            track("sc_remix", "Nơi Này Có Anh (Vinahouse Remix)", "DJ Bi", source = TrackSource.SOUNDCLOUD).copy(durationSec = 240),
+            track("long_set", "Nonstop V-Pop Mixset 2026 (1 Hour)", "DJ Nonstop", official = false).copy(durationSec = 3600),
+            track("reaction", "Reaction Sơn Tùng M-TP", "Reviewer", official = false).copy(durationSec = 420)
+        )
+
+        val tracksOnly = service.applySearchFilter(mixed, "son tung", com.example.model.SearchFilterTab.TRACKS)
+        assertTrue(tracksOnly.none { it.id == "long_set" })
+        assertTrue(tracksOnly.none { it.id == "reaction" })
+
+        val artistOnly = service.applySearchFilter(mixed, "son tung m tp", com.example.model.SearchFilterTab.ARTISTS)
+        assertEquals("Sơn Tùng M-TP", artistOnly.first().artist)
+
+        val scOnly = service.applySearchFilter(mixed, "noi nay co anh", com.example.model.SearchFilterTab.SOUNDCLOUD)
+        assertEquals(listOf("sc_remix"), scOnly.map { it.id })
+
+        val remixFirst = service.applySearchFilter(mixed, "noi nay co anh", com.example.model.SearchFilterTab.REMIX_LIVE)
+        assertEquals("sc_remix", remixFirst.first().id)
+
+        val longMixOnly = service.applySearchFilter(mixed, "vpop", com.example.model.SearchFilterTab.LONG_MIX)
+        assertEquals("long_set", longMixOnly.first().id)
+    }
 }

@@ -240,6 +240,11 @@ class AuraPlayerController(
     private var errorTrackingTrackId: String? = null
     private var transientRetryCount: Int = 0
     private var urlRefreshRetryCount: Int = 0
+    private var prematureEofRetryTrackId: String? = null
+    private var stallTrackId: String? = null
+    private var stallStartElapsedMs: Long = 0L
+    private var stallLastBufferedMs: Long = -1L
+    private var stallRecoveryCount: Int = 0
     private var fallbackAttemptedTrackId: String? = null
     private var backupEngineAttemptedTrackId: String? = null
     private var freshReextractAttemptedTrackId: String? = null
@@ -346,17 +351,61 @@ class AuraPlayerController(
             }
             _state.update { it.copy(isBuffering = buffering) }
             if (playbackState == Player.STATE_READY) {
-                // Stream recovered cleanly -> reset transient network backoff counter for future blips
+                // Stream recovered cleanly -> reset transient network backoff & stall watchdog counters
                 transientRetryCount = 0
-                val dur = mediaController?.duration?.takeIf { it > 0L }
+                stallStartElapsedMs = 0L
+                stallLastBufferedMs = -1L
+                val ctrl = mediaController
+                if (ctrl != null && ctrl.volume < 0.98f && !pendingFadeIn && !isCrossfadingActive &&
+                    !isFadingOutForSwitch && !isDuckedForDj && fadeJob?.isActive != true
+                ) {
+                    ctrl.volume = 1.0f
+                }
+                val dur = ctrl?.duration?.takeIf { it > 0L }
                 if (dur != null) {
                     _state.update { it.copy(durationMs = dur) }
                 }
-                mediaController?.currentTracks?.let { updateAudioFormatTelemetry(it) }
+                ctrl?.currentTracks?.let { updateAudioFormatTelemetry(it) }
             }
             if (playbackState == Player.STATE_ENDED) {
-                val expectedId = _state.value.currentTrack?.id
+                val active = _state.value.currentTrack
+                val expectedId = active?.id
                 if (activeMediaTrackId != null && expectedId != null && activeMediaTrackId != expectedId) {
+                    return
+                }
+                // Premature-EOF guard: if a remote song abruptly hits STATE_ENDED > 8s before its known
+                // duration (e.g. CDN cut connection mid-song), evict corrupt SimpleCache, refresh the URL,
+                // and resume seamlessly at the exact position instead of dropping the rest of the track!
+                val ctrl = mediaController
+                val posMs = (ctrl?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0L)
+                val knownDurMs = maxOf(
+                    ctrl?.duration?.takeIf { it > 0L } ?: 0L,
+                    _state.value.durationMs,
+                    (active?.durationSec ?: 0) * 1000L
+                )
+                val isRemote = active != null &&
+                    (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)
+                val isPrematureEof = isRemote &&
+                    knownDurMs > 30_000L &&
+                    posMs in 5_000L until (knownDurMs - 8_000L) &&
+                    prematureEofRetryTrackId != active.id
+                if (isPrematureEof && active != null) {
+                    prematureEofRetryTrackId = active.id
+                    Log.w(TAG, "Premature EOF at ${posMs}ms / ${knownDurMs}ms for ${active.id} — evicting cache and resuming")
+                    val trackCacheKey = if (active.sourceType == TrackSource.SOUNDCLOUD) active.streamUrl else active.id
+                    scope.launch(Dispatchers.IO) {
+                        AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, audioQuality)
+                        youtubeService.invalidateStreamCache(trackCacheKey)
+                        withContext(Dispatchers.Main) {
+                            if (_state.value.currentTrack?.id == active.id) {
+                                loadAndPlayTrack(
+                                    track = active,
+                                    resumePositionMs = posMs,
+                                    preserveRecoveryCounters = true
+                                )
+                            }
+                        }
+                    }
                     return
                 }
                 AudioSpectrumBus.reset()
@@ -442,6 +491,9 @@ class AuraPlayerController(
             //    Immediately discard stale cached URLs and extract a fresh signed stream URL with exponential backoff,
             //    resuming seamlessly at exact currentPosition!
             if (isExpiredOrForbiddenHttpCode(httpCode)) {
+                withContext(Dispatchers.IO) {
+                    AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, audioQuality)
+                }
                 youtubeService.invalidateStreamCache(trackCacheKey)
                 remainingCandidateUrls.clear()
                 if (urlRefreshRetryCount < EXPIRED_URL_BACKOFF_MS.size) {
@@ -484,10 +536,12 @@ class AuraPlayerController(
                         if (resumePosMs > 0L) ctrl.seekTo(resumePosMs)
                         ctrl.playWhenReady = true
                         ctrl.prepare()
-                        ctrl.play()
                     }
                     return@launch
                 } else {
+                    withContext(Dispatchers.IO) {
+                        AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, audioQuality)
+                    }
                     youtubeService.invalidateStreamCache(trackCacheKey)
                     loadAndPlayTrack(
                         track = active,
@@ -498,7 +552,10 @@ class AuraPlayerController(
                 }
             }
 
-            // 3. Codec / container / other stream failure: try alternate format candidate, backup engine, then fresh re-extract
+            // 3. Codec / container / other stream failure: evict possibly corrupt SimpleCache, try alternate format, backup engine, then fresh re-extract
+            withContext(Dispatchers.IO) {
+                AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, audioQuality)
+            }
             youtubeService.invalidateStreamCache(trackCacheKey)
             val nextUrl = remainingCandidateUrls.removeFirstOrNull()
             if (!nextUrl.isNullOrBlank()) {
@@ -843,6 +900,53 @@ class AuraPlayerController(
                         }
                     }
                 }
+                // Buffering-stall watchdog: if ExoPlayer spins in STATE_BUFFERING for > 7.5s with zero
+                // forward buffer progress (e.g. half-open TCP socket or silently throttled CDN edge),
+                // automatically evict SimpleCache, refresh the stream URL, and resume at currentPosition!
+                val activeForWatchdog = _state.value.currentTrack
+                if (ctrl != null && !isCrossfadingActive &&
+                    activeForWatchdog != null &&
+                    (activeForWatchdog.sourceType == TrackSource.PIPED || activeForWatchdog.sourceType == TrackSource.SOUNDCLOUD) &&
+                    ctrl.playbackState == Player.STATE_BUFFERING &&
+                    ctrl.playWhenReady &&
+                    loadTrackJob?.isActive != true &&
+                    errorRecoveryJob?.isActive != true
+                ) {
+                    val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                    val curBuf = ctrl.bufferedPosition.coerceAtLeast(0L)
+                    if (stallTrackId != activeForWatchdog.id || curBuf != stallLastBufferedMs) {
+                        stallTrackId = activeForWatchdog.id
+                        stallLastBufferedMs = curBuf
+                        stallStartElapsedMs = nowElapsed
+                    } else if (stallStartElapsedMs > 0L &&
+                        nowElapsed - stallStartElapsedMs >= 7_500L &&
+                        stallRecoveryCount < 2
+                    ) {
+                        stallRecoveryCount++
+                        stallStartElapsedMs = nowElapsed
+                        val resumePos = ctrl.currentPosition.coerceAtLeast(0L)
+                        val cacheKey = if (activeForWatchdog.sourceType == TrackSource.SOUNDCLOUD) {
+                            activeForWatchdog.streamUrl
+                        } else {
+                            activeForWatchdog.id
+                        }
+                        Log.w(TAG, "Buffering stall >7.5s for ${activeForWatchdog.id} at ${resumePos}ms — refreshing stream (#$stallRecoveryCount)")
+                        withContext(Dispatchers.IO) {
+                            AuraMediaCache.evictTrackFromSimpleCache(appContext, activeForWatchdog.id, audioQuality)
+                            youtubeService.invalidateStreamCache(cacheKey)
+                        }
+                        loadAndPlayTrack(
+                            track = activeForWatchdog,
+                            useBackupExtractor = stallRecoveryCount >= 2 && activeForWatchdog.sourceType == TrackSource.PIPED,
+                            resumePositionMs = resumePos,
+                            preserveRecoveryCounters = true
+                        )
+                    }
+                } else {
+                    stallStartElapsedMs = 0L
+                    stallLastBufferedMs = -1L
+                }
+
                 // v2.9 real listening session timer (counts only while actively playing)
                 val activeTrack = _state.value.currentTrack
                 val nowWallMs = System.currentTimeMillis()
@@ -991,7 +1095,8 @@ class AuraPlayerController(
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val dataSourceFactory = AuraMediaCache.buildCacheDataSourceFactory(appContext)
+        // Read-only SimpleCache avoids holding any write lock that could stall primary MediaSession ExoPlayer!
+        val dataSourceFactory = AuraMediaCache.buildReadOnlyCacheDataSourceFactory(appContext)
         val loadControl = AuraMediaCache.buildFastLoadControl()
 
         val renderersFactory = object : DefaultRenderersFactory(appContext) {
@@ -1666,7 +1771,7 @@ class AuraPlayerController(
                 if (freshRelated.isNotEmpty()) {
                     prefetchUpcomingQueueStreams()
                     if (showRefreshToast) {
-                        onToast("Đã làm mới ${freshRelated.size} bài gợi ý cùng gu")
+                        onToast("Đã làm mới ${freshRelated.size} bài nhạc có liên quan")
                     }
                 } else if (showRefreshToast) {
                     onToast("Chưa tìm thấy thêm bài mới cùng thể loại")
@@ -1837,20 +1942,8 @@ class AuraPlayerController(
         val target = current.queue[index]
         recordSessionPlayed(target.id)
 
-        // If user skips into a track that was ALREADY preloaded during the 30s window, do an instant sync crossfade!
-        val readyDeck = preloadedDeck
-        if (!preferVideoPlayback && readyDeck != null && readyDeck.isReady && readyDeck.track.id == target.id &&
-            fadeTransitionEnabled && mediaController?.isPlaying == true && !isCrossfadingActive
-        ) {
-            preloadedDeck = null
-            preloadingTrackId = null
-            startSynchronizedCrossfade(
-                deck = readyDeck.copy(queueIndex = index),
-                crossfadeMs = fadeDurationMs.toLong().coerceIn(900L, 1800L)
-            )
-            return
-        }
-
+        // Manual skips always play cleanly on the primary MediaSession player (hitting pre-cached
+        // SimpleCache head bytes at ~0ms with zero dual-deck handoff seek/stutter!).
         val activeVideo = preferVideoPlayback && target.isYouTubeVideo
         AuraVideoSurfaceHost.resetVideoFrame()
         cancelActiveCrossfade()
@@ -2218,6 +2311,11 @@ class AuraPlayerController(
                 errorTrackingTrackId = track.id
                 transientRetryCount = 0
                 urlRefreshRetryCount = 0
+                prematureEofRetryTrackId = null
+                stallRecoveryCount = 0
+                stallTrackId = track.id
+                stallStartElapsedMs = 0L
+                stallLastBufferedMs = -1L
             }
         }
         if (!forceDemoFallback && !useBackupExtractor && overrideUri == null && resumePositionMs == 0L) {
@@ -2311,7 +2409,6 @@ class AuraPlayerController(
                     controller.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
                     controller.playWhenReady = true
                     controller.prepare()
-                    controller.play()
                 }
                 // Warm upcoming queue stream URLs quietly after active playback buffer settles.
                 // Note: ExoPlayer streams through CacheDataSource + SimpleCache (256 MB) directly, so

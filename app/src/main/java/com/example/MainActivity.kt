@@ -973,6 +973,7 @@ private fun AuraMusicAppShell(
                                             onAddToPlaylist = { trackForPlaylistModal = it },
                                             isKaraokeMode = isKaraokeMode,
                                             onSelectKaraokeSearchSource = viewModel::setKaraokeSearchSource,
+                                            onSelectSearchFilter = viewModel::setSearchFilter,
                                             modifier = Modifier.statusBarsPadding()
                                         )
                                     }

@@ -65,6 +65,7 @@ import com.example.data.MusicRegion
 import com.example.data.SeasonalTrendEngine
 import com.example.model.DownloadStatus
 import com.example.model.KaraokeSearchSource
+import com.example.model.SearchFilterTab
 import com.example.model.SearchHistoryEntry
 import com.example.model.Track
 import com.example.ui.components.GlassShimmerRow
@@ -108,6 +109,7 @@ fun SearchScreen(
     onPrioritizeKtvSong: (Track) -> Unit = {},
     isKaraokeMode: Boolean = false,
     onSelectKaraokeSearchSource: (KaraokeSearchSource) -> Unit = {},
+    onSelectSearchFilter: (SearchFilterTab) -> Unit = {},
     onToggleBeatPriority: () -> Unit = {},
     onAddToPlaylist: (Track) -> Unit,
     modifier: Modifier = Modifier
@@ -408,6 +410,64 @@ fun SearchScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        } else {
+            // SoundCloud-style horizontal search filter bar: All / Tracks / Artists / SoundCloud / Remix-Live / Mixset
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .testTag("search_filter_bar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val filterOptions = listOf(
+                    SearchFilterTab.ALL to R.string.search_filter_all,
+                    SearchFilterTab.TRACKS to R.string.search_filter_tracks,
+                    SearchFilterTab.ARTISTS to R.string.search_filter_artists,
+                    SearchFilterTab.SOUNDCLOUD to R.string.search_filter_soundcloud,
+                    SearchFilterTab.REMIX_LIVE to R.string.search_filter_remix_live,
+                    SearchFilterTab.LONG_MIX to R.string.search_filter_long_mix
+                )
+                filterOptions.forEach { (tab, labelRes) ->
+                    val selected = searchState.searchFilter == tab
+                    val activeTint = if (tab == SearchFilterTab.SOUNDCLOUD) Color(0xFFFF5500) else accentColor
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (selected) activeTint.copy(alpha = 0.24f)
+                                else Color.White.copy(alpha = 0.07f)
+                            )
+                            .border(
+                                width = 0.9.dp,
+                                color = if (selected) activeTint.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(50)
+                            )
+                            .tactilePressScale(
+                                pressedScale = 0.95f,
+                                enableHaptic = true,
+                                onClick = { onSelectSearchFilter(tab) }
+                            )
+                            .padding(horizontal = 13.dp)
+                            .testTag("search_filter_${tab.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = stringResource(labelRes),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) Color.White else InkSecondary,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))

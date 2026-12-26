@@ -36,6 +36,15 @@ enum class KaraokeSearchSource {
     YOUTUBE_VIDEO    // All YouTube Videos (MVs, live stages, covers, lyric videos & karaoke videos)
 }
 
+enum class SearchFilterTab {
+    ALL,        // Tất cả (YouTube + SoundCloud ranked by relevance, popularity & seasonal event)
+    TRACKS,     // Bài hát (Clean studio songs, <= 12 min, filters out non-songs & long sets)
+    ARTISTS,    // Nghệ sĩ (Prioritizes tracks matching the searched artist name)
+    SOUNDCLOUD, // SoundCloud (Dedicated SoundCloud catalog: remixes, underground, lofi, DJ sets)
+    REMIX_LIVE, // Remix / Live (Remix, Mashup, Acoustic, Sped Up, Live versions)
+    LONG_MIX    // Mixset dài (>= 7 min DJ sets, nonstop, mashup, full mixes)
+}
+
 enum class MoodCategory(
     val label: String,
     val searchQuery: String,

@@ -6,6 +6,7 @@ import android.util.Log
 import com.example.model.AudioQuality
 import com.example.model.CuratedSoundCloudPlaylist
 import com.example.model.MoodCategory
+import com.example.model.SearchFilterTab
 import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.isKaraokeBeat
@@ -1355,11 +1356,86 @@ class YouTubeMusicService(
         }
     }
 
+    internal fun applySearchFilter(
+        tracks: List<Track>,
+        query: String,
+        filter: SearchFilterTab
+    ): List<Track> {
+        if (tracks.isEmpty() || filter == SearchFilterTab.ALL) return tracks
+        val normQuery = normalizeSearchText(query)
+        val queryTokens = normQuery.split(' ').filter { it.isNotEmpty() }
+
+        return when (filter) {
+            SearchFilterTab.ALL -> tracks
+            SearchFilterTab.TRACKS -> {
+                val filtered = tracks.filter { t ->
+                    val normTitle = normalizeSearchText(t.title)
+                    val tooLong = t.durationSec > 720
+                    val isNonSong = NON_SONG_MODIFIERS.any { mod ->
+                        normTitle.contains(mod) && !normQuery.contains(mod)
+                    }
+                    !tooLong && !isNonSong
+                }
+                filtered.ifEmpty { tracks }
+            }
+            SearchFilterTab.ARTISTS -> {
+                tracks.mapIndexed { idx, t ->
+                    val normArtist = normalizeSearchText(t.artist)
+                    val artistTokens = normArtist.split(' ').filter { it.isNotEmpty() }
+                    var boost = (24 - idx.coerceAtMost(24)).toDouble()
+                    if (normQuery.isNotEmpty()) {
+                        when {
+                            normArtist == normQuery -> boost += 200.0
+                            normArtist.startsWith("$normQuery ") || normArtist.startsWith(normQuery) -> boost += 140.0
+                            normArtist.contains(normQuery) -> boost += 95.0
+                            else -> {
+                                val matched = queryTokens.count { qt ->
+                                    artistTokens.any { it == qt || it.startsWith(qt) }
+                                }
+                                if (matched > 0) boost += (matched.toDouble() / queryTokens.size.coerceAtLeast(1)) * 75.0
+                            }
+                        }
+                    }
+                    if (t.isOfficialChannel) boost += 15.0
+                    t to boost
+                }.sortedByDescending { it.second }.map { it.first }
+            }
+            SearchFilterTab.SOUNDCLOUD -> {
+                tracks.filter { it.sourceType == TrackSource.SOUNDCLOUD }.ifEmpty { tracks }
+            }
+            SearchFilterTab.REMIX_LIVE -> {
+                val markers = listOf("remix", "live", "mashup", "acoustic", "sped up", "slowed", "lofi", "lo fi", "vinahouse", "cover", "dj")
+                val matched = tracks.filter { t ->
+                    val normText = normalizeSearchText("${t.title} ${t.artist}")
+                    markers.any { normText.contains(it) }
+                }
+                if (matched.isNotEmpty()) {
+                    matched + tracks.filterNot { it in matched }
+                } else {
+                    tracks
+                }
+            }
+            SearchFilterTab.LONG_MIX -> {
+                val mixMarkers = listOf("mix", "mixset", "nonstop", "mashup", "1 hour", "full album", "playlist", "dj set", "continuous", "megamix")
+                val matched = tracks.filter { t ->
+                    val normTitle = normalizeSearchText(t.title)
+                    t.durationSec >= 420 || mixMarkers.any { normTitle.contains(it) }
+                }
+                if (matched.isNotEmpty()) {
+                    matched.sortedByDescending { it.durationSec >= 420 }
+                } else {
+                    tracks.sortedByDescending { it.durationSec }
+                }
+            }
+        }
+    }
+
     suspend fun searchMusic(
         query: String,
         region: MusicRegion = activeRegion,
         prioritizeKaraokeBeat: Boolean = false,
         youtubeVideoMode: Boolean = false,
+        searchFilter: SearchFilterTab = SearchFilterTab.ALL,
         onPartialResult: ((DiscoveryResult) -> Unit)? = null
     ): DiscoveryResult = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
@@ -1368,9 +1444,20 @@ class YouTubeMusicService(
         }
 
         val isYoutubeOnlyVideoSearch = prioritizeKaraokeBeat || youtubeVideoMode
-        val effectiveQuery = if (prioritizeKaraokeBeat) ensureKaraokeBeatQuery(trimmed) else trimmed
+        val isSoundCloudOnly = !isYoutubeOnlyVideoSearch && searchFilter == SearchFilterTab.SOUNDCLOUD
+        val normTrimmed = normalizeSearchText(trimmed)
+        val effectiveQuery = when {
+            prioritizeKaraokeBeat -> ensureKaraokeBeatQuery(trimmed)
+            !isYoutubeOnlyVideoSearch && searchFilter == SearchFilterTab.REMIX_LIVE &&
+                listOf("remix", "live", "mashup", "acoustic", "lofi", "vinahouse", "sped up", "slowed").none { normTrimmed.contains(it) } ->
+                "$trimmed remix"
+            !isYoutubeOnlyVideoSearch && searchFilter == SearchFilterTab.LONG_MIX &&
+                listOf("mix", "nonstop", "mashup", "1 hour", "set").none { normTrimmed.contains(it) } ->
+                "$trimmed mixset nonstop"
+            else -> trimmed
+        }
         val eventCacheTag = SeasonalTrendEngine.activeEventCacheTag()
-        val cacheKey = "${effectiveQuery.lowercase()}|$prioritizeKaraokeBeat|$youtubeVideoMode|${region.code}|$eventCacheTag|${customInstanceUrl.trim()}"
+        val cacheKey = "${effectiveQuery.lowercase()}|$prioritizeKaraokeBeat|$youtubeVideoMode|${searchFilter.name}|${region.code}|$eventCacheTag|${customInstanceUrl.trim()}"
         searchCache[cacheKey]?.let { cached ->
             if (System.currentTimeMillis() - cached.cachedAtMs <= SEARCH_CACHE_TTL_MS) {
                 return@withContext cached.result
@@ -1381,7 +1468,7 @@ class YouTubeMusicService(
         val hasCustomInstance = custom.startsWith("http://") || custom.startsWith("https://")
         val isoRegion = if (region.code == "GLOBAL") "US" else region.code
         val langCode = region.languageCode
-        val topSeasonalSpotlight = if (!isYoutubeOnlyVideoSearch && !hasCustomInstance) {
+        val topSeasonalSpotlight = if (!isYoutubeOnlyVideoSearch && !hasCustomInstance && searchFilter == SearchFilterTab.ALL) {
             SeasonalTrendEngine.matchingSeasonalSpotlights(trimmed, region).firstOrNull()
         } else {
             null
@@ -1393,7 +1480,8 @@ class YouTubeMusicService(
                     // YouTube Karaoke / Video search focuses strictly on playable YouTube videos
                     emptyList()
                 } else {
-                    withTimeoutOrNull(SOUNDCLOUD_DISCOVERY_BUDGET_MS) {
+                    val scBudgetMs = if (isSoundCloudOnly) 4_800L else SOUNDCLOUD_DISCOVERY_BUDGET_MS
+                    withTimeoutOrNull(scBudgetMs) {
                         runCatching { searchSoundCloudWithNewPipe(effectiveQuery) }
                             .onFailure { Log.w(TAG, "SoundCloud search failed for '$effectiveQuery': ${it.message}") }
                             .getOrDefault(emptyList())
@@ -1421,7 +1509,7 @@ class YouTubeMusicService(
             // Query standard YouTube video catalog directly so ALL YouTube videos (Karaoke videos with
             // burned-in lyrics, Beat videos, MVs, Live stages, Covers) appear with full thumbnails!
             val ytStandardVideoDeferred = async {
-                if (isYoutubeOnlyVideoSearch && !hasCustomInstance) {
+                if (!isSoundCloudOnly && (isYoutubeOnlyVideoSearch || searchFilter == SearchFilterTab.LONG_MIX) && !hasCustomInstance) {
                     withTimeoutOrNull(3_600L) {
                         runCatching {
                             searchInnerTubeStandard(
@@ -1438,27 +1526,33 @@ class YouTubeMusicService(
             }
 
             val ytDeferred = async {
-                fetchYouTubeTracksFast(
-                    query = effectiveQuery,
-                    isoRegion = isoRegion,
-                    hlCode = langCode,
-                    isTrending = false,
-                    hasCustomInstance = hasCustomInstance
-                )
+                if (isSoundCloudOnly) {
+                    emptyList<Track>() to null
+                } else {
+                    fetchYouTubeTracksFast(
+                        query = effectiveQuery,
+                        isoRegion = isoRegion,
+                        hlCode = langCode,
+                        isTrending = false,
+                        hasCustomInstance = hasCustomInstance
+                    )
+                }
             }
 
             val ytStandard = ytStandardVideoDeferred.await()
             val spotlightTracks = seasonalSpotlightDeferred.await()
             val (yt, ytSource) = ytDeferred.await()
             var mergedYt = when {
-                isYoutubeOnlyVideoSearch && ytStandard.isNotEmpty() -> (ytStandard + yt).distinctBy { it.id }
+                isSoundCloudOnly -> emptyList()
+                (isYoutubeOnlyVideoSearch || searchFilter == SearchFilterTab.LONG_MIX) && ytStandard.isNotEmpty() ->
+                    (ytStandard + yt).distinctBy { it.id }
                 spotlightTracks.isNotEmpty() -> (spotlightTracks + yt).distinctBy { it.id }
                 else -> yt
             }
 
             // If YouTube Music's strict "Songs" filter didn't return a close text match (common for
             // Vietnamese indie, underground, covers, or YouTube-only uploads), supplement with standard YouTube.
-            if (!isYoutubeOnlyVideoSearch && !hasCustomInstance) {
+            if (!isSoundCloudOnly && !isYoutubeOnlyVideoSearch && !hasCustomInstance) {
                 val bestTextScore = mergedYt.take(6).mapIndexed { idx, track ->
                     scoreTrackRelevance(track, trimmed, idx, region, prioritizeKaraokeBeat).second
                 }.maxOrNull() ?: 0.0
@@ -1479,12 +1573,16 @@ class YouTubeMusicService(
                 }
             }
 
-            val prioritizedYt = rankSearchTracks(
-                primaryTracks = mergedYt,
-                secondaryTracks = emptyList(),
+            val prioritizedYt = applySearchFilter(
+                tracks = rankSearchTracks(
+                    primaryTracks = mergedYt,
+                    secondaryTracks = emptyList(),
+                    query = trimmed,
+                    region = region,
+                    prioritizeKaraokeBeat = prioritizeKaraokeBeat
+                ),
                 query = trimmed,
-                region = region,
-                prioritizeKaraokeBeat = prioritizeKaraokeBeat
+                filter = searchFilter
             )
             if (prioritizedYt.isNotEmpty() && !scDeferred.isCompleted) {
                 onPartialResult?.invoke(
@@ -1502,6 +1600,7 @@ class YouTubeMusicService(
 
             val sc = scDeferred.await()
             val label = when {
+                isSoundCloudOnly && sc.isNotEmpty() -> ENGINE_SOUNDCLOUD
                 youtubeVideoMode && prioritizedYt.isNotEmpty() -> "YouTube Video"
                 prioritizeKaraokeBeat && prioritizedYt.isNotEmpty() -> "YouTube Karaoke"
                 prioritizedYt.isNotEmpty() && sc.isNotEmpty() -> ENGINE_DIRECT
@@ -1512,12 +1611,16 @@ class YouTubeMusicService(
             Triple(mergedYt, sc, label)
         }
 
-        val combined = rankSearchTracks(
-            primaryTracks = ytTracks,
-            secondaryTracks = scTracks,
+        val combined = applySearchFilter(
+            tracks = rankSearchTracks(
+                primaryTracks = ytTracks,
+                secondaryTracks = scTracks,
+                query = trimmed,
+                region = region,
+                prioritizeKaraokeBeat = prioritizeKaraokeBeat
+            ),
             query = trimmed,
-            region = region,
-            prioritizeKaraokeBeat = prioritizeKaraokeBeat
+            filter = searchFilter
         )
         if (combined.isNotEmpty()) {
             lastHealthyInstance = activeLabel
@@ -2117,15 +2220,17 @@ class YouTubeMusicService(
     }
 
     /**
-     * Races ALL fast InnerTube player clients concurrently with a tight 2.4s budget.
-     * Whichever returns a valid direct audio URL first wins immediately (~150-350 ms).
+     * Races ALL fast InnerTube player clients concurrently at t=0ms (~150-350 ms for normal tracks),
+     * and automatically hedges NewPipeExtractor at t=900ms if InnerTube is slow/blocked so tail
+     * load latency never waits a full 3.6s before starting ciphered-stream extraction.
      */
     private suspend fun extractFastInnerTubeRace(
         videoId: String,
         quality: AudioQuality
     ): StreamExtractionResult? {
-        return raceFirstNonNull(timeoutMs = 3_600L, tasks = innerTubeProfiles.map { profile ->
-            suspend {
+        val tasks = mutableListOf<suspend () -> StreamExtractionResult?>()
+        innerTubeProfiles.forEach { profile ->
+            tasks.add {
                 val urls = extractAllWithInnerTube(videoId, profile, quality)
                 if (urls.isNotEmpty()) {
                     urls.forEach { AuraMediaCache.registerStreamUserAgent(it, profile.userAgent) }
@@ -2139,7 +2244,23 @@ class YouTubeMusicService(
                     null
                 }
             }
-        })
+        }
+        // Hedged NewPipe fallback after 900ms — cancelled automatically with zero work when InnerTube wins fast!
+        tasks.add {
+            delay(900L)
+            val urls = extractWithNewPipe(videoId, quality)
+            if (urls.isNotEmpty()) {
+                Log.d(TAG, "Hedged NewPipe HIT for $videoId (${urls.size} candidates)")
+                StreamExtractionResult(
+                    streamUrl = urls.first(),
+                    instanceUsed = ENGINE_NEWPIPE,
+                    fallbackUrls = urls.drop(1)
+                )
+            } else {
+                null
+            }
+        }
+        return raceFirstNonNull(timeoutMs = 3_800L, tasks = tasks)
     }
 
     /**
