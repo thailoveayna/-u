@@ -31,7 +31,8 @@ class AppPreferences(context: Context) {
         VisualEffectsPrefs(
             snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, true),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
-            glassTransparency = prefs.getFloat(KEY_GLASS_TRANSPARENCY, 0.55f).coerceIn(0f, 1f),
+            glassTransparency = prefs.getFloat(KEY_GLASS_TRANSPARENCY, 0.55f)
+                .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.55f },
             fadeTransitionEnabled = prefs.getBoolean(KEY_FADE_ENABLED, true),
             fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 3000).coerceIn(600, 12_000),
             aiCrossfadeEnabled = prefs.getBoolean(KEY_AI_CROSSFADE_ENABLED, true),
@@ -107,7 +108,7 @@ class AppPreferences(context: Context) {
     }
 
     fun setGlassTransparency(transparency: Float) {
-        val clamped = transparency.coerceIn(0f, 1f)
+        val clamped = if (transparency.isFinite()) transparency.coerceIn(0f, 1f) else 0.55f
         prefs.edit().putFloat(KEY_GLASS_TRANSPARENCY, clamped).apply()
         _visualEffects.update { it.copy(glassTransparency = clamped) }
     }

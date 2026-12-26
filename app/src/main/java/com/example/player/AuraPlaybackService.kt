@@ -54,6 +54,8 @@ class AuraPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var rawExoPlayer: ExoPlayer? = null
+    @Volatile
+    private var isDspPlaybackReady: Boolean = false
 
     private fun buildLikeCommandButton(isLiked: Boolean): CommandButton {
         return CommandButton.Builder()
@@ -146,7 +148,7 @@ class AuraPlaybackService : MediaSessionService() {
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioProcessors(
                         arrayOf(
-                            AuraEqualizerAudioProcessor(),
+                            AuraEqualizerAudioProcessor(isPlaybackReady = { isDspPlaybackReady }),
                             ResonanceAudioProcessor()
                         )
                     )
@@ -174,7 +176,7 @@ class AuraPlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                AuraDspLifecycleGate.setReady(playbackState == Player.STATE_READY)
+                isDspPlaybackReady = playbackState == Player.STATE_READY
                 if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                     AudioSpectrumBus.reset()
                 }
@@ -245,6 +247,7 @@ class AuraPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         if (activeInstance === this) activeInstance = null
+        isDspPlaybackReady = false
         AudioSpectrumBus.reset()
         rawExoPlayer?.let { AuraVideoSurfaceHost.detachPlayer(it) }
         mediaSession?.run {

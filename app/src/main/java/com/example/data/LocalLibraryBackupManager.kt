@@ -199,7 +199,9 @@ object LocalLibraryBackupManager {
             hiResDspEnabled = prefsObj?.optBoolean("hiResDspEnabled", true) ?: true,
             hiResDspMode = com.example.player.AiLosslessMode.fromName(prefsObj?.optString("hiResDspMode", null)),
             liquidGlassEnabled = prefsObj?.optBoolean("liquidGlassEnabled", true) ?: true,
-            glassTransparency = (prefsObj?.optDouble("glassTransparency", 0.55) ?: 0.55).toFloat().coerceIn(0f, 1f),
+            glassTransparency = (prefsObj?.optDouble("glassTransparency", 0.55) ?: 0.55)
+                .toFloat()
+                .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.55f },
             snowfallEnabled = prefsObj?.optBoolean("snowfallEnabled", true) ?: true
         )
 

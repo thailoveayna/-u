@@ -63,20 +63,6 @@ data class EqualizerSettings(
 }
 
 /**
- * Lifecycle gate ensuring DSP effects only engage after ExoPlayer reaches STATE_READY,
- * avoiding audio glitches during buffering/re-preparation while keeping unit tests active by default.
- */
-object AuraDspLifecycleGate {
-    @Volatile
-    var isPlaybackReady: Boolean = true
-        private set
-
-    fun setReady(ready: Boolean) {
-        isPlaybackReady = ready
-    }
-}
-
-/**
  * In-process live EQ state bus consumed by BOTH AuraPlaybackService and crossfade decks
  * with zero latency and zero AudioEffect hardware compatibility failures.
  */
@@ -196,7 +182,9 @@ object KaraokeVocalRemoverBus {
  * Works identically on every Android device, Bluetooth speaker, and playback deck with zero latency.
  */
 @UnstableApi
-class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
+class AuraEqualizerAudioProcessor(
+    private val isPlaybackReady: () -> Boolean = { true }
+) : BaseAudioProcessor() {
 
     private class BiquadFilter {
         var b0 = 1.0
@@ -502,7 +490,7 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        val dspReady = AuraDspLifecycleGate.isPlaybackReady
+        val dspReady = isPlaybackReady()
         val eqSettings = if (dspReady) AuraEqualizerBus.current else EqualizerSettings()
         val vocalSettings = if (dspReady) KaraokeVocalRemoverBus.current else VocalRemoverSettings()
         val losslessSettings = if (dspReady) AiLosslessUpscalerBus.current else AiLosslessUpscalerSettings(enabled = false)

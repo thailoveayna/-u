@@ -3299,12 +3299,18 @@ class AuraMusicViewModel(
             youtubeService.customInstanceUrl = prefs.customInstanceUrl
             libraryRepo.saveUserSettings(prefs.customInstanceUrl, prefs.preferredQuality)
 
-            if (prefs.regionCode.isNotBlank()) {
+            val regionChanged = if (prefs.regionCode.isNotBlank()) {
                 val restoredRegion = RegionCatalog.fromCode(prefs.regionCode)
                 if (restoredRegion.code != _activeRegion.value.code) {
                     selectRegion(restoredRegion)
+                    true
+                } else {
+                    false
                 }
             } else {
+                false
+            }
+            if (!regionChanged) {
                 // Rebuild personalized Quick Picks with restored history immediately
                 _homeState.update { current ->
                     val rebuilt = buildPersonalizedQuickPicks(current.selectedMood, current.trendingTracks)
