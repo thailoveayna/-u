@@ -47,6 +47,11 @@
     <string name="ai_crossfade_toggle_subtitle">AI 自动分析节奏 BPM、跳过开头静音并匹配最顺滑的过渡曲线</string>
     <string name="upcoming_next_track_notice">即将切换 (%1$d秒) • %2$s</string>
     <string name="upcoming_crossfading_notice">正在混音过渡 • %1$s</string>
+    <string name="ai_lossless_toggle_title">AI 无损音质增强 (Lossless)</string>
+    <string name="ai_lossless_toggle_subtitle">64位 AI 谐波高频修复、瞬态细节还原与 24-bit/96–192kHz 母带抖动</string>
+    <string name="ai_lossless_mode_studio">无损 24/96</string>
+    <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
+    <string name="ai_lossless_mode_vocal">人声通透</string>
     <string name="region_section_title">K 歌地区</string>
     <string name="location_prompt_title">为你推荐本地热门 K 歌</string>
     <string name="location_prompt_body">允许大致位置权限，AuraKaraoke 将推荐你所在地区的热门伴奏与 KTV 榜单。你也可以随时手动切换。</string>

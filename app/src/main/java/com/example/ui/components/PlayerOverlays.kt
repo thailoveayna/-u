@@ -382,6 +382,8 @@ fun ServerSettingsModal(
     onToggleFadeTransition: (Boolean) -> Unit,
     onSelectFadeDurationMs: (Int) -> Unit,
     onToggleAiCrossfade: (Boolean) -> Unit = {},
+    onToggleAiLosslessUpscale: (Boolean) -> Unit = {},
+    onSelectAiLosslessMode: (com.example.player.AiLosslessMode) -> Unit = {},
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onCheckUpdatesNow: (String) -> Unit,
     onSaveGithubRepo: (String) -> Unit,
@@ -761,6 +763,84 @@ fun ServerSettingsModal(
                                     ),
                                     modifier = Modifier.testTag("ai_crossfade_toggle_switch")
                                 )
+                            }
+                        }
+
+                        HorizontalDivider(color = GlassBorderSubtle)
+
+                        // AI Audio Upscaler -> Lossless 24-bit Studio Mastering DSP
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = Color(0xFFF5D08A),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.ai_lossless_toggle_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkPrimary
+                                )
+                                Text(
+                                    text = stringResource(R.string.ai_lossless_toggle_subtitle),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary
+                                )
+                            }
+                            Switch(
+                                checked = visualEffects.aiLosslessUpscaleEnabled,
+                                onCheckedChange = onToggleAiLosslessUpscale,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFFD4A24C)
+                                ),
+                                modifier = Modifier.testTag("ai_lossless_toggle_switch")
+                            )
+                        }
+
+                        if (visualEffects.aiLosslessUpscaleEnabled) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 30.dp, top = 2.dp, bottom = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val losslessModes = listOf(
+                                    com.example.player.AiLosslessMode.STUDIO_LOSSLESS to stringResource(R.string.ai_lossless_mode_studio),
+                                    com.example.player.AiLosslessMode.HI_RES_MASTER to stringResource(R.string.ai_lossless_mode_hires),
+                                    com.example.player.AiLosslessMode.VOCAL_CRYSTAL to stringResource(R.string.ai_lossless_mode_vocal)
+                                )
+                                losslessModes.forEach { (mode, label) ->
+                                    val selected = visualEffects.aiLosslessMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (selected) Color(0xFFF5D08A).copy(alpha = 0.24f) else GlassFillDark
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (selected) Color(0xFFF5D08A) else GlassBorderSubtle,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable { onSelectAiLosslessMode(mode) }
+                                            .padding(horizontal = 6.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) Color(0xFFF5D08A) else InkSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
 

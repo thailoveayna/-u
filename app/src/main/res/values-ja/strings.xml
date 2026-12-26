@@ -47,6 +47,11 @@
     <string name="ai_crossfade_toggle_subtitle">AIがBPMを分析し、無音イントロをスキップして最適にミックスします</string>
     <string name="upcoming_next_track_notice">まもなく次の曲 (%1$d秒) • %2$s</string>
     <string name="upcoming_crossfading_notice">ミックス中 • %1$s</string>
+    <string name="ai_lossless_toggle_title">AI ロスレス高音質アップスケール</string>
+    <string name="ai_lossless_toggle_subtitle">64bit AI高域補完・トランジェント復元・24bit/96–192kHz スタジオ処理</string>
+    <string name="ai_lossless_mode_studio">Lossless 24/96</string>
+    <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
+    <string name="ai_lossless_mode_vocal">ボーカル透明</string>
     <string name="region_section_title">カラオケ地域</string>
     <string name="location_prompt_title">お住まいの地域のカラオケ人気曲</string>
     <string name="location_prompt_body">おおよその位置情報を許可すると、あなたの国で人気のカラオケ伴奏やチャートをおすすめします。手動でいつでも変更できます。</string>

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
@@ -46,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -321,33 +323,43 @@ fun AudioSpecTelemetryBadge(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val specText = remember(bitrateKbps, sampleRateHz, isOffline) {
-        val kbpsPart = bitrateKbps?.let { "$it kbps" }
-        val khzPart = sampleRateHz?.let { hz ->
-            if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format("%.1f kHz", hz / 1000f)
-        }
-        val core = listOfNotNull(kbpsPart, khzPart).joinToString(" · ")
-        when {
-            isOffline && core.isNotBlank() -> "Offline · $core"
-            core.isNotBlank() -> core
-            isOffline -> "Offline HD"
-            else -> "HQ Audio"
+    val losslessState by com.example.player.AiLosslessUpscalerBus.settings.collectAsState()
+    val specText = remember(bitrateKbps, sampleRateHz, isOffline, losslessState) {
+        if (losslessState.enabled) {
+            val prefix = if (isOffline) "Offline · AI Lossless" else "AI Lossless"
+            "$prefix · ${losslessState.mode.badgeSpec}"
+        } else {
+            val kbpsPart = bitrateKbps?.let { "$it kbps" }
+            val khzPart = sampleRateHz?.let { hz ->
+                if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format("%.1f kHz", hz / 1000f)
+            }
+            val core = listOfNotNull(kbpsPart, khzPart).joinToString(" · ")
+            when {
+                isOffline && core.isNotBlank() -> "Offline · $core"
+                core.isNotBlank() -> core
+                isOffline -> "Offline HD"
+                else -> "HQ Audio"
+            }
         }
     }
+    val badgeTint = if (losslessState.enabled) Color(0xFFF5D08A) else Color.White.copy(alpha = 0.76f)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .clip(RoundedCornerShape(50))
+            .background(
+                if (losslessState.enabled) Color(0xFFF5D08A).copy(alpha = 0.14f) else Color.Transparent
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .testTag("audio_spec_telemetry_badge")
     ) {
         Icon(
-            imageVector = Icons.Default.Headphones,
+            imageVector = if (losslessState.enabled) Icons.Default.AutoAwesome else Icons.Default.Headphones,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.72f),
+            tint = badgeTint,
             modifier = Modifier.size(13.dp)
         )
         Spacer(modifier = Modifier.width(4.dp))
@@ -355,9 +367,9 @@ fun AudioSpecTelemetryBadge(
             text = specText,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = if (losslessState.enabled) FontWeight.SemiBold else FontWeight.Medium
             ),
-            color = Color.White.copy(alpha = 0.76f),
+            color = badgeTint,
             maxLines = 1
         )
     }

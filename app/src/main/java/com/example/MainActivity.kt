@@ -1406,6 +1406,8 @@ private fun AuraMusicAppShell(
                     onToggleFadeTransition = viewModel::setFadeTransitionEnabled,
                     onSelectFadeDurationMs = viewModel::setFadeDurationMs,
                     onToggleAiCrossfade = viewModel::setAiCrossfadeEnabled,
+                    onToggleAiLosslessUpscale = viewModel::setAiLosslessUpscaleEnabled,
+                    onSelectAiLosslessMode = viewModel::setAiLosslessMode,
                     onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
                     onCheckUpdatesNow = { repo -> viewModel.checkForAppUpdate(manual = true, repoOverride = repo) },
                     onSaveGithubRepo = { repo -> viewModel.saveGithubUpdateRepo(repo, checkNow = false) },

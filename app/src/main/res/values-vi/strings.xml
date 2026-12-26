@@ -47,6 +47,11 @@
     <string name="ai_crossfade_toggle_subtitle">AI tự phân tích BPM, bỏ đoạn im lặng đầu bài và chọn đường trộn mượt nhất</string>
     <string name="upcoming_next_track_notice">Sắp chuyển (%1$ds) • %2$s</string>
     <string name="upcoming_crossfading_notice">Đang nối bài • %1$s</string>
+    <string name="ai_lossless_toggle_title">AI Nâng cấp Lossless Audio</string>
+    <string name="ai_lossless_toggle_subtitle">AI 64-bit phục hồi dải cao bị nén, tái tạo độ nảy chi tiết &amp; chuẩn 24-bit/96–192kHz</string>
+    <string name="ai_lossless_mode_studio">Lossless 24/96</string>
+    <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
+    <string name="ai_lossless_mode_vocal">Vocal Trong</string>
     <string name="region_section_title">Khu vực Karaoke</string>
     <string name="location_prompt_title">Bảng xếp hạng Karaoke theo quốc gia</string>
     <string name="location_prompt_body">Cho phép vị trí gần đúng để AuraKaraoke gợi ý các bài hát Karaoke và Beat thịnh hành tại quốc gia của bạn. Bạn luôn có thể đổi thủ công bất cứ lúc nào.</string>

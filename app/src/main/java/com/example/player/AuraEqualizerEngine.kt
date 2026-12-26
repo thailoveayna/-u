@@ -403,6 +403,9 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
     private var soundCheckRmsSq = 0.04
     private var soundCheckGain = 1.0
 
+    private val aiLosslessUpscaler = AiLosslessUpscalerDsp()
+    private val upscalerOut = DoubleArray(2)
+
     private var appliedSettings: EqualizerSettings? = null
     private var sampleRateHz = 44100.0
     private var channelCount = 2
@@ -446,6 +449,9 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             // Natural Bauer-style headphone crossfeed low-pass (<700 Hz)
             crossfeedLowPass.setLowPass(sampleRateHz, freqHz = 700.0, q = 0.70710678)
 
+            // Configure real-time 64-bit AI Lossless Audio Upscaler DSP
+            aiLosslessUpscaler.configure(sampleRateHz)
+
             appliedSettings = null
             inputAudioFormat
         } else {
@@ -484,13 +490,15 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
 
         val eqSettings = AuraEqualizerBus.current
         val vocalSettings = KaraokeVocalRemoverBus.current
+        val losslessSettings = AiLosslessUpscalerBus.current
         val targetVocalStrength = if (vocalSettings.enabled) vocalSettings.strength.toDouble().coerceIn(0.0, 1.0) else 0.0
         val vocalMode = vocalSettings.mode
         val vocalRemoverActive = targetVocalStrength > 0.005 || smoothedVocalStrength > 0.005
+        val losslessActive = losslessSettings.enabled || aiLosslessUpscaler.smoothedMix > 0.0005
 
         val outputBuffer = replaceOutputBuffer(remaining)
 
-        if (!eqSettings.enabled && !vocalRemoverActive) {
+        if (!eqSettings.enabled && !vocalRemoverActive && !losslessActive) {
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
             return
@@ -513,6 +521,7 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
             ))
         val useStereoPipeline = channels == 2 && (
             vocalRemoverActive ||
+                losslessActive ||
                 (eqSettings.enabled && eqSettings.virtualizer > 0.01f) ||
                 hasAdvancedFx
             )
@@ -772,6 +781,13 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
                     }
                 }
 
+                // 3) Real-Time 64-bit AI Lossless Audio Upscaler (Harmonic Restoration + Transient + TPDF Dither)
+                if (losslessActive) {
+                    aiLosslessUpscaler.processStereoFrame(left, right, losslessSettings, upscalerOut)
+                    left = upscalerOut[0]
+                    right = upscalerOut[1]
+                }
+
                 outputBuffer.putShort(softLimitToShort(left))
                 outputBuffer.putShort(softLimitToShort(right))
             }
@@ -826,6 +842,7 @@ class AuraEqualizerAudioProcessor : BaseAudioProcessor() {
         sideFormantDuckerLow.resetState()
         sideFormantDuckerHigh.resetState()
         crossfeedLowPass.resetState()
+        aiLosslessUpscaler.reset()
         chorusBufL.fill(0.0)
         chorusBufR.fill(0.0)
         flangerBufL.fill(0.0)

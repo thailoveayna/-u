@@ -47,6 +47,11 @@
     <string name="ai_crossfade_toggle_subtitle">AI analyzes BPM, skips silent intros, and picks the smoothest DJ blend curve</string>
     <string name="upcoming_next_track_notice">Up next (%1$ds) • %2$s</string>
     <string name="upcoming_crossfading_notice">Mixing into • %1$s</string>
+    <string name="ai_lossless_toggle_title">AI Lossless Audio Upscaler</string>
+    <string name="ai_lossless_toggle_subtitle">64-bit AI harmonic restoration, transient recovery &amp; 24-bit/96–192kHz studio dither</string>
+    <string name="ai_lossless_mode_studio">Lossless 24/96</string>
+    <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
+    <string name="ai_lossless_mode_vocal">Vocal Crystal</string>
     <string name="region_section_title">Karaoke Region</string>
     <string name="location_prompt_title">Karaoke Charts For Your Country</string>
     <string name="location_prompt_body">Allow approximate location so AuraKaraoke can recommend top karaoke beats and charts in your country. You can also choose any country manually.</string>

@@ -384,6 +384,16 @@ class AuraMusicViewModel(
         playerController.aiCrossfadeEnabled = enabled
     }
 
+    fun setAiLosslessUpscaleEnabled(enabled: Boolean) {
+        appPreferences.setAiLosslessUpscaleEnabled(enabled)
+        com.example.player.AiLosslessUpscalerBus.setEnabled(enabled)
+    }
+
+    fun setAiLosslessMode(mode: com.example.player.AiLosslessMode) {
+        appPreferences.setAiLosslessMode(mode)
+        com.example.player.AiLosslessUpscalerBus.setMode(mode)
+    }
+
     fun setUiInForeground(inForeground: Boolean) {
         playerController.setUiInForeground(inForeground)
         if (inForeground) {
@@ -710,8 +720,14 @@ class AuraMusicViewModel(
         playerController.aiCrossfadeEnabled = initialVisual.aiCrossfadeEnabled
         youtubeService.activeRegion = _activeRegion.value
 
-        // Hydrate saved Studio Equalizer settings immediately into the live DSP bus
+        // Hydrate saved Studio Equalizer & AI Lossless Audio Upscaler settings immediately into live DSP buses
         AuraEqualizerBus.update(appPreferences.loadEqualizerSettings())
+        com.example.player.AiLosslessUpscalerBus.update(
+            com.example.player.AiLosslessUpscalerSettings(
+                enabled = initialVisual.aiLosslessUpscaleEnabled,
+                mode = initialVisual.aiLosslessMode
+            )
+        )
 
         // Hydrate SimpMusic v2.9 Secure DNS, Granular Quality, Auto-Skip & Listening Analytics
         val initialNet = v29Preferences.networkPrefs.value

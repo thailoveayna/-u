@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.model.AppLanguage
+import com.example.player.AiLosslessMode
 import com.example.player.EqualizerPreset
 import com.example.player.EqualizerSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,7 +15,9 @@ data class VisualEffectsPrefs(
     val liquidGlassEnabled: Boolean = true,
     val fadeTransitionEnabled: Boolean = true,
     val fadeDurationMs: Int = 3000,
-    val aiCrossfadeEnabled: Boolean = true
+    val aiCrossfadeEnabled: Boolean = true,
+    val aiLosslessUpscaleEnabled: Boolean = true,
+    val aiLosslessMode: AiLosslessMode = AiLosslessMode.STUDIO_LOSSLESS
 )
 
 class AppPreferences(context: Context) {
@@ -29,7 +32,9 @@ class AppPreferences(context: Context) {
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
             fadeTransitionEnabled = prefs.getBoolean(KEY_FADE_ENABLED, true),
             fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 3000).coerceIn(600, 12_000),
-            aiCrossfadeEnabled = prefs.getBoolean(KEY_AI_CROSSFADE_ENABLED, true)
+            aiCrossfadeEnabled = prefs.getBoolean(KEY_AI_CROSSFADE_ENABLED, true),
+            aiLosslessUpscaleEnabled = prefs.getBoolean(KEY_AI_LOSSLESS_ENABLED, true),
+            aiLosslessMode = AiLosslessMode.fromName(prefs.getString(KEY_AI_LOSSLESS_MODE, null))
         )
     )
     val visualEffects: StateFlow<VisualEffectsPrefs> = _visualEffects.asStateFlow()
@@ -113,6 +118,19 @@ class AppPreferences(context: Context) {
     fun setAiCrossfadeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AI_CROSSFADE_ENABLED, enabled).apply()
         _visualEffects.update { it.copy(aiCrossfadeEnabled = enabled) }
+    }
+
+    fun setAiLosslessUpscaleEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AI_LOSSLESS_ENABLED, enabled).apply()
+        _visualEffects.update { it.copy(aiLosslessUpscaleEnabled = enabled) }
+    }
+
+    fun setAiLosslessMode(mode: AiLosslessMode) {
+        prefs.edit()
+            .putBoolean(KEY_AI_LOSSLESS_ENABLED, true)
+            .putString(KEY_AI_LOSSLESS_MODE, mode.name)
+            .apply()
+        _visualEffects.update { it.copy(aiLosslessUpscaleEnabled = true, aiLosslessMode = mode) }
     }
 
     fun setSelectedRegionCode(code: String) {
@@ -427,6 +445,8 @@ class AppPreferences(context: Context) {
         private const val KEY_FADE_ENABLED = "fade_transition_enabled"
         private const val KEY_FADE_DURATION_MS = "fade_duration_ms"
         private const val KEY_AI_CROSSFADE_ENABLED = "ai_crossfade_enabled"
+        private const val KEY_AI_LOSSLESS_ENABLED = "ai_lossless_upscale_enabled_v1"
+        private const val KEY_AI_LOSSLESS_MODE = "ai_lossless_upscale_mode_v1"
         private const val KEY_REGION_CODE = "selected_region_code"
         private const val KEY_HOME_CACHE_PREFIX = "home_feed_cache_"
         private const val KEY_GITHUB_UPDATE_REPO = "github_update_repo"

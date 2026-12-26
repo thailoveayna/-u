@@ -195,6 +195,7 @@ import com.example.ui.components.rememberLiquidBackdropState
 import com.example.ui.components.tactilePressScale
 import com.example.viewmodel.AiDjUiState
 import com.example.viewmodel.KaraokeStageState
+import com.example.ui.theme.AuraChampagne
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.AuraRose
 import com.example.ui.theme.GlassBorderSubtle
