@@ -36,8 +36,8 @@
     <string name="empty_queue">已点歌单为空，快去点几首歌吧！</string>
     <string name="empty_liked">点击红心收藏你的拿手好歌。</string>
     <string name="empty_playlists">创建你的第一个 K 歌歌单（如聚会必点、情歌对唱）。</string>
-    <string name="snowfall_toggle_title">舞台飘雪特效</string>
-    <string name="snowfall_toggle_subtitle">在玻璃舞台上轻柔飘落的氛围雪花</string>
+    <string name="snowfall_toggle_title">春节红包雨与新年主题</string>
+    <string name="snowfall_toggle_subtitle">在玻璃舞台上飘落的喜庆红包与金色梅花花瓣</string>
     <string name="liquid_glass_toggle_title">液态玻璃折射</string>
     <string name="liquid_glass_toggle_subtitle">GPU 光学折射与棱镜边缘光泽</string>
     <string name="audio_output_label">音箱 / 音频输出</string>
@@ -45,6 +45,8 @@
     <string name="fade_toggle_subtitle">剩余 30 秒预加载下一首伴奏并平滑衔接</string>
     <string name="ai_crossfade_toggle_title">AI 智能混音切歌 (AutoMix)</string>
     <string name="ai_crossfade_toggle_subtitle">AI 自动分析节奏 BPM、跳过开头静音并匹配最顺滑的过渡曲线</string>
+    <string name="upcoming_next_track_notice">即将切换 (%1$d秒) • %2$s</string>
+    <string name="upcoming_crossfading_notice">正在混音过渡 • %1$s</string>
     <string name="region_section_title">K 歌地区</string>
     <string name="location_prompt_title">为你推荐本地热门 K 歌</string>
     <string name="location_prompt_body">允许大致位置权限，AuraKaraoke 将推荐你所在地区的热门伴奏与 KTV 榜单。你也可以随时手动切换。</string>
@@ -90,7 +92,7 @@
     <string name="diverse_mix_title">多曲风伴奏精选</string>
     <string name="diverse_mix_refresh_cd">刷新多元伴奏推荐</string>
     <string name="christmas_toggle_cd">开启或关闭舞台装饰</string>
-    <string name="christmas_badge_short">节日</string>
+    <string name="christmas_badge_short">新春 🧧</string>
     <string name="search_predictions_title">搜索建议</string>
     <string name="search_instant_tracks_title">相关音乐</string>
     <string name="search_fill_prediction_cd">将歌名填入搜索框</string>
@@ -228,7 +230,7 @@
     <string name="sc_playlists_close_cd">关闭歌单</string>
 
     <!-- Obsidian Aurora Editorial & Google Cloud Account -->
-    <string name="auth_winter_badge">圣诞限定版</string>
+    <string name="auth_winter_badge">🧧 2027 新春限定版</string>
     <string name="auth_feature_streaming">高保真 YouTube、SoundCloud 热门歌单与本地无损音频</string>
     <string name="auth_feature_karaoke">AuraKaraoke 霓虹舞台、实时消原唱与精准歌词同步</string>
     <string name="auth_feature_cloud">通过 Google 云端实时同步收藏、歌单与搜索记录</string>

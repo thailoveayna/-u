@@ -1449,6 +1449,101 @@ private fun AppleMinimalPlayerContent(
                 )
             }
 
+            // 4b. Upcoming Track Transition Notification Banner right below the waveform seek bar
+            val upcomingNextTrack = remember(
+                playerState.queue,
+                playerState.currentIndex,
+                playerState.repeatMode
+            ) {
+                if (playerState.repeatMode == RepeatMode.ONE || playerState.queue.isEmpty()) {
+                    null
+                } else {
+                    val nextIdx = playerState.currentIndex + 1
+                    when {
+                        nextIdx in playerState.queue.indices -> playerState.queue[nextIdx]
+                        playerState.repeatMode == RepeatMode.ALL && playerState.queue.isNotEmpty() -> playerState.queue.first()
+                        else -> null
+                    }
+                }
+            }
+            val upcomingRemainingSec = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+            val showUpcomingBanner = playerState.isCrossfading ||
+                (durationMs > 15_000L && remainingMs in 1L..25_000L &&
+                    (upcomingNextTrack != null || !playerState.preloadedNextTrackTitle.isNullOrBlank()))
+            val upcomingDisplayTitle = upcomingNextTrack?.title
+                ?: playerState.preloadedNextTrackTitle.orEmpty()
+            val upcomingDisplayArtist = upcomingNextTrack?.artist.orEmpty()
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showUpcomingBanner && upcomingDisplayTitle.isNotBlank(),
+                enter = fadeIn(tween(260)) + androidx.compose.animation.expandVertically(tween(260)),
+                exit = fadeOut(tween(200)) + androidx.compose.animation.shrinkVertically(tween(200)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
+                val bannerText = when {
+                    playerState.isCrossfading && !playerState.activeAiMixBadge.isNullOrBlank() ->
+                        "${playerState.activeAiMixBadge} • $upcomingDisplayTitle"
+                    playerState.isCrossfading ->
+                        stringResource(R.string.upcoming_crossfading_notice, upcomingDisplayTitle)
+                    else ->
+                        stringResource(R.string.upcoming_next_track_notice, upcomingRemainingSec, upcomingDisplayTitle)
+                }
+                val badgeTint = if (playerState.isCrossfading) Color(0xFFFFD54F) else AuraChampagne
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFFD91E2A).copy(alpha = if (playerState.isCrossfading) 0.28f else 0.18f))
+                        .border(
+                            width = 0.85.dp,
+                            color = badgeTint.copy(alpha = if (playerState.isCrossfading) 0.72f else 0.42f),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable {
+                            onSwipeDirectionChange(1)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSkipNext()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .testTag("upcoming_track_transition_banner")
+                ) {
+                    Icon(
+                        imageVector = if (playerState.isCrossfading) Icons.Default.AutoAwesome else Icons.Default.SkipNext,
+                        contentDescription = null,
+                        tint = badgeTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (upcomingDisplayArtist.isNotBlank()) {
+                            Text(
+                                text = upcomingDisplayArtist,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Default.SkipNext,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             // 5. Bold Airy Flat Transport Row (3-State Smart Shuffle • Prev • Large Flat Play/Pause • Next • Repeat)

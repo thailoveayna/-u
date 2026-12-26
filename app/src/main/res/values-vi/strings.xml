@@ -36,8 +36,8 @@
     <string name="empty_queue">Hàng đợi KTV đang trống. Hãy bấm Chọn bài để lên danh sách hát nhé!</string>
     <string name="empty_liked">Chạm biểu tượng tim để lưu những bài tủ hay hát nhất.</string>
     <string name="empty_playlists">Tạo tuyển tập đi hát đầu tiên (ví dụ: Tủ Bolero, Nhạc Quẩy).</string>
-    <string name="snowfall_toggle_title">Hiệu ứng tuyết sân khấu</string>
-    <string name="snowfall_toggle_subtitle">Hiệu ứng tuyết rơi nhẹ nhàng trên mặt kính sân khấu</string>
+    <string name="snowfall_toggle_title">Hiệu ứng Lì Xì bay &amp; Giao diện Tết</string>
+    <string name="snowfall_toggle_subtitle">Bao lì xì đỏ và hoa mai vàng bay nhẹ trên sân khấu đón Tết</string>
     <string name="liquid_glass_toggle_title">Khúc xạ Kính Lỏng</string>
     <string name="liquid_glass_toggle_subtitle">Hiệu ứng quang học GPU &amp; viền lăng kính</string>
     <string name="audio_output_label">Loa / Đầu ra âm thanh</string>
@@ -45,6 +45,8 @@
     <string name="fade_toggle_subtitle">Tải trước beat kế tiếp ở 30s cuối để qua bài êm ái</string>
     <string name="ai_crossfade_toggle_title">Nối bài bằng AI (AutoMix)</string>
     <string name="ai_crossfade_toggle_subtitle">AI tự phân tích BPM, bỏ đoạn im lặng đầu bài và chọn đường trộn mượt nhất</string>
+    <string name="upcoming_next_track_notice">Sắp chuyển (%1$ds) • %2$s</string>
+    <string name="upcoming_crossfading_notice">Đang nối bài • %1$s</string>
     <string name="region_section_title">Khu vực Karaoke</string>
     <string name="location_prompt_title">Bảng xếp hạng Karaoke theo quốc gia</string>
     <string name="location_prompt_body">Cho phép vị trí gần đúng để AuraKaraoke gợi ý các bài hát Karaoke và Beat thịnh hành tại quốc gia của bạn. Bạn luôn có thể đổi thủ công bất cứ lúc nào.</string>
@@ -90,7 +92,7 @@
     <string name="diverse_mix_title">Tuyển tập Beat đa thể loại</string>
     <string name="diverse_mix_refresh_cd">Làm mới gợi ý Beat Karaoke</string>
     <string name="christmas_toggle_cd">Bật hoặc tắt hiệu ứng sân khấu</string>
-    <string name="christmas_badge_short">Lễ Hội</string>
+    <string name="christmas_badge_short">Tết 🧧</string>
     <string name="search_predictions_title">Gợi ý tìm kiếm</string>
     <string name="search_instant_tracks_title">Nhạc có liên quan</string>
     <string name="search_fill_prediction_cd">Điền tên bài vào ô tìm kiếm</string>
@@ -228,7 +230,7 @@
     <string name="sc_playlists_close_cd">Đóng playlist</string>
 
     <!-- Obsidian Aurora Editorial & Google Cloud Account -->
-    <string name="auth_winter_badge">PHIÊN BẢN GIÁNG SINH</string>
+    <string name="auth_winter_badge">🧧 PHIÊN BẢN TẾT 2027</string>
     <string name="auth_feature_streaming">Nhạc YouTube, playlist SoundCloud &amp; nhạc ngoại tuyến chất lượng cao</string>
     <string name="auth_feature_karaoke">Sân khấu AuraKaraoke Neon, tách giọng ca sĩ &amp; khớp lời chuẩn</string>
     <string name="auth_feature_cloud">Đồng bộ bài yêu thích, playlist &amp; lịch sử qua Google Cloud</string>

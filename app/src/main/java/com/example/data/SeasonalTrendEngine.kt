@@ -66,11 +66,11 @@ object SeasonalTrendEngine {
         val topStreamEvent = buildTopStreamsEvent(region)
 
         return when {
-            // November 15 – December 28: Christmas Countdown + Early Tết Prep + Top Streams
-            (month == 11 && day >= 15) || (month == 12 && day <= 28) -> {
+            // November 15 – December 25: Christmas Countdown + Early Tết Prep + Top Streams
+            (month == 11 && day >= 15) || (month == 12 && day <= 25) -> {
                 listOf(xmasEvent, tetEvent, topStreamEvent)
             }
-            // Dec 29 – Feb 20: Lunar New Year peak + Top Streams + Valentine/Winter
+            // Dec 26 – Feb 20: Lunar New Year (Tết) peak + Top Streams + Valentine
             month == 12 || month == 1 || (month == 2 && day <= 20) -> {
                 listOf(tetEvent, topStreamEvent, buildValentineEvent(region))
             }
@@ -794,7 +794,7 @@ object SeasonalTrendEngine {
         val month = now.get(Calendar.MONTH) + 1
         val day = now.get(Calendar.DAY_OF_MONTH)
         return when {
-            (month == 11 && day >= 15) || (month == 12 && day <= 28) -> SeasonalEventType.CHRISTMAS
+            (month == 11 && day >= 15) || (month == 12 && day <= 25) -> SeasonalEventType.CHRISTMAS
             month == 12 || month == 1 || (month == 2 && day <= 20) -> {
                 if (month == 2 && day in 10..16) SeasonalEventType.VALENTINE
                 else SeasonalEventType.LUNAR_NEW_YEAR
@@ -813,7 +813,7 @@ object SeasonalTrendEngine {
         val month = now.get(Calendar.MONTH) + 1
         val day = now.get(Calendar.DAY_OF_MONTH)
         return when {
-            (month == 11 && day >= 15) || (month == 12 && day <= 28) -> CHRISTMAS_SPOTLIGHTS
+            (month == 11 && day >= 15) || (month == 12 && day <= 25) -> CHRISTMAS_SPOTLIGHTS
             month == 12 || month == 1 || (month == 2 && day <= 20) -> {
                 if (month == 2 && day in 10..16) VALENTINE_SPOTLIGHTS + TET_SPOTLIGHTS
                 else TET_SPOTLIGHTS + (if (month == 2 && day >= 1) VALENTINE_SPOTLIGHTS else emptyList())

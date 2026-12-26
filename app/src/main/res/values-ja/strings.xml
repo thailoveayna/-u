@@ -36,8 +36,8 @@
     <string name="empty_queue">予約リストは空です。曲を選んで予約しましょう！</string>
     <string name="empty_liked">ハートをタップして十八番の曲を保存しましょう。</string>
     <string name="empty_playlists">最初のカラオケリストを作成しましょう。</string>
-    <string name="snowfall_toggle_title">ステージ降雪演出</string>
-    <string name="snowfall_toggle_subtitle">ステージガラス越しに舞う幻想的な雪エフェクト</string>
+    <string name="snowfall_toggle_title">旧正月・お年玉エフェクト</string>
+    <string name="snowfall_toggle_subtitle">ステージガラス越しに舞う赤いお年玉袋と梅の花びら演出</string>
     <string name="liquid_glass_toggle_title">リキッドグラス屈折</string>
     <string name="liquid_glass_toggle_subtitle">GPU 光学屈折とプリズムエッジの輝き</string>
     <string name="audio_output_label">スピーカー / 出力先</string>
@@ -45,6 +45,8 @@
     <string name="fade_toggle_subtitle">残り30秒で次の伴奏を先読みし滑らかに切替</string>
     <string name="ai_crossfade_toggle_title">AI オートミックス切替</string>
     <string name="ai_crossfade_toggle_subtitle">AIがBPMを分析し、無音イントロをスキップして最適にミックスします</string>
+    <string name="upcoming_next_track_notice">まもなく次の曲 (%1$d秒) • %2$s</string>
+    <string name="upcoming_crossfading_notice">ミックス中 • %1$s</string>
     <string name="region_section_title">カラオケ地域</string>
     <string name="location_prompt_title">お住まいの地域のカラオケ人気曲</string>
     <string name="location_prompt_body">おおよその位置情報を許可すると、あなたの国で人気のカラオケ伴奏やチャートをおすすめします。手動でいつでも変更できます。</string>
@@ -90,7 +92,7 @@
     <string name="diverse_mix_title">ジャンル別カラオケ伴奏</string>
     <string name="diverse_mix_refresh_cd">おすすめ伴奏を更新</string>
     <string name="christmas_toggle_cd">ステージ演出を切り替え</string>
-    <string name="christmas_badge_short">フェス</string>
+    <string name="christmas_badge_short">旧正月 🧧</string>
     <string name="search_predictions_title">検索候補</string>
     <string name="search_instant_tracks_title">関連する音楽</string>
     <string name="search_fill_prediction_cd">検索バーに曲名を入力</string>
@@ -228,7 +230,7 @@
     <string name="sc_playlists_close_cd">プレイリストを閉じる</string>
 
     <!-- Obsidian Aurora Editorial & Google Cloud Account -->
-    <string name="auth_winter_badge">ウィンターエディション</string>
+    <string name="auth_winter_badge">🧧 旧正月エディション 2027</string>
     <string name="auth_feature_streaming">高音質 YouTube・SoundCloud プレイリスト・ローカル音源</string>
     <string name="auth_feature_karaoke">AuraKaraoke ネオンステージ・リアルタイムボーカルカット</string>
     <string name="auth_feature_cloud">Google クラウドでお気に入り・プレイリストを即時同期</string>

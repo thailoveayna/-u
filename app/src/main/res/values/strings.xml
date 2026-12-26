@@ -36,8 +36,8 @@
     <string name="empty_queue">KTV Queue is empty. Select songs to line up your session!</string>
     <string name="empty_liked">Tap the heart on any karaoke song to save your go-to hits.</string>
     <string name="empty_playlists">Create your first singing list (e.g., Party Hits, Ballads).</string>
-    <string name="snowfall_toggle_title">Stage Snowfall FX</string>
-    <string name="snowfall_toggle_subtitle">Gentle ambient snow drifting across the KTV stage</string>
+    <string name="snowfall_toggle_title">Flying Red Envelopes &amp; Tết Theme</string>
+    <string name="snowfall_toggle_subtitle">Lucky red envelopes and golden apricot blossoms drifting across the stage</string>
     <string name="liquid_glass_toggle_title">Liquid Glass Refraction</string>
     <string name="liquid_glass_toggle_subtitle">GPU optical distortion &amp; prism lens edges</string>
     <string name="audio_output_label">Speaker / Audio Output</string>
@@ -45,6 +45,8 @@
     <string name="fade_toggle_subtitle">Preload next KTV beat at 30s left for seamless transitions</string>
     <string name="ai_crossfade_toggle_title">AI AutoMix Crossfade</string>
     <string name="ai_crossfade_toggle_subtitle">AI analyzes BPM, skips silent intros, and picks the smoothest DJ blend curve</string>
+    <string name="upcoming_next_track_notice">Up next (%1$ds) • %2$s</string>
+    <string name="upcoming_crossfading_notice">Mixing into • %1$s</string>
     <string name="region_section_title">Karaoke Region</string>
     <string name="location_prompt_title">Karaoke Charts For Your Country</string>
     <string name="location_prompt_body">Allow approximate location so AuraKaraoke can recommend top karaoke beats and charts in your country. You can also choose any country manually.</string>
@@ -90,7 +92,7 @@
     <string name="diverse_mix_title">Karaoke Genres Mix</string>
     <string name="diverse_mix_refresh_cd">Refresh karaoke beat recommendations</string>
     <string name="christmas_toggle_cd">Toggle stage snowfall decorations</string>
-    <string name="christmas_badge_short">Festive</string>
+    <string name="christmas_badge_short">Tết 🧧</string>
     <string name="search_predictions_title">Search Suggestions</string>
     <string name="search_instant_tracks_title">Related Music</string>
     <string name="search_fill_prediction_cd">Fill song title into search bar</string>
@@ -228,7 +230,7 @@
     <string name="sc_playlists_close_cd">Close playlist</string>
 
     <!-- Obsidian Aurora Editorial & Google Cloud Account -->
-    <string name="auth_winter_badge">WINTER EDITION</string>
+    <string name="auth_winter_badge">🧧 LUNAR NEW YEAR 2027</string>
     <string name="auth_feature_streaming">Hi-Fi YouTube, SoundCloud playlists &amp; local lossless audio</string>
     <string name="auth_feature_karaoke">AuraKaraoke Neon Stage with live vocal cut &amp; synced lyrics</string>
     <string name="auth_feature_cloud">Instant Google Cloud sync for favorites, playlists &amp; history</string>

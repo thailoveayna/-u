@@ -321,8 +321,8 @@ fun HandDrawnChristmasTreeCanvas(
 }
 
 /**
- * Draws a crisp 6-arm dendritic geometric crystalline snowflake directly in a DrawScope.
- * Zero allocations — pure trigonometric line segments & diamond crystal facets.
+ * Draws a crisp 5-petal golden Tết Apricot Blossom (Hoa Mai vàng) with warm glowing stamens.
+ * Keeps `drawCrystallineSnowflake` symbol for drop-in compatibility across all screens.
  */
 fun DrawScope.drawCrystallineSnowflake(
     center: Offset,
@@ -330,100 +330,78 @@ fun DrawScope.drawCrystallineSnowflake(
     color: Color,
     strokeWidth: Float = (radius * 0.095f).coerceIn(1.1f, 3.0f)
 ) {
-    val mainStroke = strokeWidth
-    val barbStroke = (strokeWidth * 0.78f).coerceAtLeast(0.9f)
+    val tetGold = Color(0xFFFFD54F).copy(alpha = color.alpha.coerceIn(0.2f, 0.96f))
+    val tetAmber = Color(0xFFFFA000).copy(alpha = color.alpha.coerceIn(0.25f, 0.98f))
+    val tetCrimson = Color(0xFFD91E2A).copy(alpha = color.alpha.coerceIn(0.25f, 0.92f))
 
-    // Soft frost halo at center
+    // Warm golden aura halo
     drawCircle(
-        color = color.copy(alpha = color.alpha * 0.26f),
-        radius = radius * 0.42f,
+        color = tetGold.copy(alpha = tetGold.alpha * 0.24f),
+        radius = radius * 1.05f,
         center = center
     )
 
-    // 6 symmetric primary arms + 2 pairs of angled dendritic branches per arm
-    for (i in 0 until 6) {
-        val angleRad = (i * 60.0) * PI / 180.0
-        val dx = cos(angleRad).toFloat()
-        val dy = sin(angleRad).toFloat()
-
-        val tip = Offset(center.x + dx * radius, center.y + dy * radius)
-        drawLine(
-            color = color,
-            start = center,
-            end = tip,
-            strokeWidth = mainStroke,
-            cap = StrokeCap.Round
-        )
-
-        // Inner & outer V-barbs along each arm
-        val barbPositions = floatArrayOf(0.46f, 0.74f)
-        val barbLengths = floatArrayOf(0.32f, 0.24f)
-        for (b in 0..1) {
-            val origin = Offset(
-                center.x + dx * (radius * barbPositions[b]),
-                center.y + dy * (radius * barbPositions[b])
-            )
-            val bLen = radius * barbLengths[b]
-            val leftAngle = angleRad + (48.0 * PI / 180.0)
-            val rightAngle = angleRad - (48.0 * PI / 180.0)
-
-            drawLine(
-                color = color.copy(alpha = color.alpha * 0.90f),
-                start = origin,
-                end = Offset(
-                    origin.x + cos(leftAngle).toFloat() * bLen,
-                    origin.y + sin(leftAngle).toFloat() * bLen
-                ),
-                strokeWidth = barbStroke,
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = color.copy(alpha = color.alpha * 0.90f),
-                start = origin,
-                end = Offset(
-                    origin.x + cos(rightAngle).toFloat() * bLen,
-                    origin.y + sin(rightAngle).toFloat() * bLen
-                ),
-                strokeWidth = barbStroke,
-                cap = StrokeCap.Round
-            )
-        }
-
-        // Tiny glowing crystal dot at every arm tip
+    // 5 rounded golden apricot blossom petals
+    val petalDist = radius * 0.46f
+    val petalR = radius * 0.40f
+    for (i in 0 until 5) {
+        val angleRad = (i * 72.0 - 90.0) * PI / 180.0
+        val px = center.x + cos(angleRad).toFloat() * petalDist
+        val py = center.y + sin(angleRad).toFloat() * petalDist
         drawCircle(
-            color = color,
-            radius = mainStroke * 0.85f,
-            center = tip
+            color = tetGold,
+            radius = petalR,
+            center = Offset(px, py)
+        )
+        drawCircle(
+            color = Color(0xFFFFF59D).copy(alpha = tetGold.alpha * 0.65f),
+            radius = petalR * 0.48f,
+            center = Offset(px, py)
         )
     }
 
-    // Inner hexagonal crystal bridge ring
-    val innerR = radius * 0.28f
-    for (i in 0 until 6) {
-        val a1 = (i * 60.0) * PI / 180.0
-        val a2 = ((i + 1) * 60.0) * PI / 180.0
+    // Crimson & amber blossom center with delicate stamens
+    drawCircle(
+        color = tetCrimson,
+        radius = radius * 0.22f,
+        center = center
+    )
+    drawCircle(
+        color = tetAmber,
+        radius = radius * 0.14f,
+        center = center
+    )
+    for (i in 0 until 5) {
+        val angleRad = (i * 72.0 - 54.0) * PI / 180.0
+        val sx = center.x + cos(angleRad).toFloat() * (radius * 0.34f)
+        val sy = center.y + sin(angleRad).toFloat() * (radius * 0.34f)
         drawLine(
-            color = color.copy(alpha = color.alpha * 0.72f),
-            start = Offset(center.x + cos(a1).toFloat() * innerR, center.y + sin(a1).toFloat() * innerR),
-            end = Offset(center.x + cos(a2).toFloat() * innerR, center.y + sin(a2).toFloat() * innerR),
-            strokeWidth = barbStroke,
+            color = tetAmber,
+            start = center,
+            end = Offset(sx, sy),
+            strokeWidth = (strokeWidth * 0.65f).coerceAtLeast(0.8f),
             cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = Color(0xFFFFF8E1).copy(alpha = tetGold.alpha),
+            radius = (strokeWidth * 0.65f).coerceAtLeast(1.0f),
+            center = Offset(sx, sy)
         )
     }
 }
 
 /**
- * Single gently rotating hand-drawn 6-arm crystalline snowflake emblem.
+ * Single gently rotating hand-drawn golden Tết Apricot Blossom (Hoa Mai) emblem.
  */
 @Composable
 fun HandDrawnSnowflakeEmblem(
     modifier: Modifier = Modifier,
     size: Dp = 36.dp,
-    tint: Color = AuraGlacier,
+    tint: Color = Color(0xFFFFD54F),
     animate: Boolean = true
 ) {
     val rotationDeg = if (animate) {
-        val transition = rememberInfiniteTransition(label = "snowflake_emblem_spin")
+        val transition = rememberInfiniteTransition(label = "tet_blossom_emblem_spin")
         val value by transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
@@ -431,7 +409,7 @@ fun HandDrawnSnowflakeEmblem(
                 animation = tween(durationMillis = 28000, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "snowflake_deg"
+            label = "tet_blossom_deg"
         )
         value
     } else {
@@ -453,8 +431,8 @@ fun HandDrawnSnowflakeEmblem(
 }
 
 /**
- * Decorative cluster of gently rotating geometric crystalline snowflakes for framing
- * selection screens (AuthScreen, Home Winter Hero, Language & Region Selection Modals).
+ * Decorative Tết cluster of golden Hoa Mai blossoms & miniature crimson-gold Lì Xì envelopes
+ * framing AuthScreen, Home Hero, and Selection Modals.
  */
 @Composable
 fun FestiveSnowflakeClusterCanvas(
@@ -463,7 +441,7 @@ fun FestiveSnowflakeClusterCanvas(
     intensity: Float = 1f
 ) {
     val baseRotation = if (animate) {
-        val transition = rememberInfiniteTransition(label = "snowflake_cluster_spin")
+        val transition = rememberInfiniteTransition(label = "tet_cluster_spin")
         val value by transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
@@ -471,21 +449,21 @@ fun FestiveSnowflakeClusterCanvas(
                 animation = tween(durationMillis = 36000, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "cluster_deg"
+            label = "tet_cluster_deg"
         )
         value
     } else {
         15f
     }
 
-    val flakes = remember {
+    val blossoms = remember {
         listOf(
-            SnowflakeSpec(0.11f, 0.18f, 18f, 0.42f, 1.0f, AuraGlacier),
-            SnowflakeSpec(0.24f, 0.78f, 12f, 0.30f, -1.3f, Color.White),
-            SnowflakeSpec(0.84f, 0.16f, 22f, 0.38f, -0.8f, AuraChampagne),
-            SnowflakeSpec(0.91f, 0.64f, 15f, 0.34f, 1.2f, AuraGlacier),
-            SnowflakeSpec(0.52f, 0.12f, 10f, 0.26f, 1.5f, Color.White),
-            SnowflakeSpec(0.73f, 0.84f, 11f, 0.28f, -1.1f, AuraGlacier)
+            SnowflakeSpec(0.11f, 0.18f, 18f, 0.52f, 1.0f, Color(0xFFFFD54F)),
+            SnowflakeSpec(0.24f, 0.78f, 13f, 0.38f, -1.2f, Color(0xFFFF8A9B)),
+            SnowflakeSpec(0.84f, 0.16f, 22f, 0.48f, -0.8f, Color(0xFFFFD54F)),
+            SnowflakeSpec(0.91f, 0.64f, 15f, 0.42f, 1.1f, Color(0xFFFFB300)),
+            SnowflakeSpec(0.52f, 0.12f, 11f, 0.34f, 1.4f, Color(0xFFFFE082)),
+            SnowflakeSpec(0.73f, 0.84f, 12f, 0.36f, -1.0f, Color(0xFFFFD54F))
         )
     }
 
@@ -493,16 +471,16 @@ fun FestiveSnowflakeClusterCanvas(
         val w = size.width
         val h = size.height
         if (w <= 2f || h <= 2f) return@Canvas
-        flakes.forEach { flake ->
-            val cx = w * flake.normX
-            val cy = h * flake.normY
-            val radiusPx = flake.radiusDp.dp.toPx()
-            val alpha = (flake.alpha * intensity).coerceIn(0.08f, 0.85f)
-            rotate(degrees = baseRotation * flake.speedMultiplier, pivot = Offset(cx, cy)) {
+        blossoms.forEach { b ->
+            val cx = w * b.normX
+            val cy = h * b.normY
+            val radiusPx = b.radiusDp.dp.toPx()
+            val alpha = (b.alpha * intensity).coerceIn(0.12f, 0.88f)
+            rotate(degrees = baseRotation * b.speedMultiplier, pivot = Offset(cx, cy)) {
                 drawCrystallineSnowflake(
                     center = Offset(cx, cy),
                     radius = radiusPx,
-                    color = flake.tint.copy(alpha = alpha)
+                    color = b.tint.copy(alpha = alpha)
                 )
             }
         }

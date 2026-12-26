@@ -26,7 +26,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -36,6 +38,7 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -440,47 +443,51 @@ private data class SnowflakeParticle(
     val swayFrequency: Float,
     val phaseOffset: Float,
     val baseAlpha: Float,
-    val isCrystalStar: Boolean,
-    val isWarmGoldSparkle: Boolean
+    val isRedEnvelope: Boolean,
+    val isGoldenBlossom: Boolean
 )
 
 /**
- * Zero-allocation multi-depth Christmas snowfall & subtle champagne-gold bokeh overlay.
+ * Zero-allocation multi-depth Tết Flying Red Envelopes (Lì Xì bay) + golden Mai & pink Đào blossom
+ * petals overlay. Keeps the `ChristmasSnowfallOverlay` symbol for seamless drop-in compatibility.
  * Engineered to stay locked at 60–120fps even during rapid LazyColumn flings.
  */
 @Composable
 fun ChristmasSnowfallOverlay(
     visible: Boolean,
     modifier: Modifier = Modifier,
-    flakeCount: Int = 44
+    flakeCount: Int = 34
 ) {
     val particles = remember(flakeCount) {
-        val rng = Random(20261225)
+        val rng = Random(20270206)
         List(flakeCount) { index ->
-            val depthLayer = index % 3 // 0 = far, 1 = mid, 2 = foreground bokeh
+            val depthLayer = index % 3 // 0 = far gold sparkles/petals, 1 = mid petals & small lì xì, 2 = foreground lì xì
+            val isEnvelope = (depthLayer == 2) || (depthLayer == 1 && index % 4 == 1)
+            val isBlossom = !isEnvelope && (index % 2 == 0)
             SnowflakeParticle(
                 xFraction = rng.nextFloat(),
                 yFraction = rng.nextFloat(),
-                radiusDp = when (depthLayer) {
-                    0 -> 1.25f + rng.nextFloat() * 0.9f
-                    1 -> 2.0f + rng.nextFloat() * 1.1f
-                    else -> 2.9f + rng.nextFloat() * 1.6f
+                radiusDp = when {
+                    isEnvelope && depthLayer == 2 -> 8.5f + rng.nextFloat() * 4.5f
+                    isEnvelope -> 6.0f + rng.nextFloat() * 3.0f
+                    isBlossom -> 3.0f + rng.nextFloat() * 2.2f
+                    else -> 2.0f + rng.nextFloat() * 1.4f
                 },
                 speedPerSec = when (depthLayer) {
-                    0 -> 0.020f + rng.nextFloat() * 0.014f
+                    0 -> 0.022f + rng.nextFloat() * 0.014f
                     1 -> 0.034f + rng.nextFloat() * 0.018f
-                    else -> 0.048f + rng.nextFloat() * 0.024f
+                    else -> 0.044f + rng.nextFloat() * 0.022f
                 },
-                swayAmplitude = 0.012f + rng.nextFloat() * 0.020f,
-                swayFrequency = 0.6f + rng.nextFloat() * 1.0f,
+                swayAmplitude = 0.018f + rng.nextFloat() * 0.026f,
+                swayFrequency = 0.7f + rng.nextFloat() * 1.1f,
                 phaseOffset = rng.nextFloat() * (2.0 * PI).toFloat(),
-                baseAlpha = when (depthLayer) {
-                    0 -> 0.22f + rng.nextFloat() * 0.14f
-                    1 -> 0.36f + rng.nextFloat() * 0.18f
-                    else -> 0.50f + rng.nextFloat() * 0.20f
+                baseAlpha = when {
+                    isEnvelope && depthLayer == 2 -> 0.78f + rng.nextFloat() * 0.16f
+                    isEnvelope -> 0.54f + rng.nextFloat() * 0.18f
+                    else -> 0.42f + rng.nextFloat() * 0.24f
                 },
-                isCrystalStar = depthLayer == 2 && index % 6 == 2,
-                isWarmGoldSparkle = depthLayer == 1 && index % 9 == 1
+                isRedEnvelope = isEnvelope,
+                isGoldenBlossom = isBlossom
             )
         }
     }
@@ -495,11 +502,11 @@ fun ChristmasSnowfallOverlay(
                 if (lastNanos != 0L) {
                     val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                     elapsedSec += dt
-                    for (flake in particles) {
-                        flake.yFraction += flake.speedPerSec * dt
-                        if (flake.yFraction > 1.04f) {
-                            flake.yFraction = -0.04f
-                            flake.xFraction = (flake.xFraction + 0.37f) % 1.0f
+                    for (p in particles) {
+                        p.yFraction += p.speedPerSec * dt
+                        if (p.yFraction > 1.06f) {
+                            p.yFraction = -0.06f
+                            p.xFraction = (p.xFraction + 0.37f) % 1.0f
                         }
                     }
                 }
@@ -514,8 +521,11 @@ fun ChristmasSnowfallOverlay(
         exit = fadeOut(tween(400)),
         modifier = modifier
     ) {
-        val snowHaloTint = Color(0xFFC8E9FF)
-        val goldHaloTint = Color(0xFFFFD68A)
+        val crimsonRed = Color(0xFFD91E2A)
+        val deepCrimson = Color(0xFFA6111C)
+        val imperialGold = Color(0xFFFFD54F)
+        val warmGold = Color(0xFFFFB300)
+        val peachPink = Color(0xFFFF8A9B)
 
         Canvas(modifier = Modifier.fillMaxSize()) {
             val t = elapsedSec
@@ -523,43 +533,100 @@ fun ChristmasSnowfallOverlay(
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
 
-            for (flake in particles) {
-                val swayX = sin(t * flake.swayFrequency + flake.phaseOffset) * flake.swayAmplitude
-                val cx = ((flake.xFraction + swayX + 1f) % 1f) * w
-                val cy = flake.yFraction * h
-                val rPx = flake.radiusDp * density
-                val twinkle = 0.78f + 0.22f * cos(t * 1.8f + flake.phaseOffset)
-                val alpha = (flake.baseAlpha * twinkle).coerceIn(0.08f, 0.82f)
+            for (p in particles) {
+                val swayX = sin(t * p.swayFrequency + p.phaseOffset) * p.swayAmplitude
+                val cx = ((p.xFraction + swayX + 1f) % 1f) * w
+                val cy = p.yFraction * h
+                val sizePx = p.radiusDp * density
+                val twinkle = 0.84f + 0.16f * cos(t * 2.0f + p.phaseOffset)
+                val alpha = (p.baseAlpha * twinkle).coerceIn(0.12f, 0.94f)
                 val center = Offset(cx, cy)
 
-                // Fast flat halo + core circles (zero Brush allocation per frame)
-                val haloTint = if (flake.isWarmGoldSparkle) goldHaloTint else snowHaloTint
-                drawCircle(
-                    color = haloTint.copy(alpha = alpha * 0.24f),
-                    radius = rPx * 2.1f,
-                    center = center
-                )
-                drawCircle(
-                    color = (if (flake.isWarmGoldSparkle) goldHaloTint else Color.White)
-                        .copy(alpha = (alpha * 1.05f).coerceAtMost(0.90f)),
-                    radius = rPx * 0.60f,
-                    center = center
-                )
+                if (p.isRedEnvelope) {
+                    // Flying Tết Red Envelope (Bao Lì Xì đỏ viền vàng + đồng xu vàng giữa)
+                    val envW = sizePx * 1.12f
+                    val envH = sizePx * 1.54f
+                    val tiltDeg = sin(t * (p.swayFrequency * 1.3f) + p.phaseOffset) * 22f
+                    val topLeft = Offset(cx - envW * 0.5f, cy - envH * 0.5f)
+                    val corner = CornerRadius(sizePx * 0.18f, sizePx * 0.18f)
 
-                if (flake.isCrystalStar) {
-                    val arm = rPx * 1.45f
-                    val starColor = Color.White.copy(alpha = alpha * 0.65f)
-                    for (k in 0 until 3) {
-                        val angle = (k * PI / 3.0) + t * 0.25 + flake.phaseOffset
-                        val dx = (cos(angle) * arm).toFloat()
-                        val dy = (sin(angle) * arm).toFloat()
+                    rotate(degrees = tiltDeg, pivot = center) {
+                        // Subtle warm golden aura behind envelope
+                        drawCircle(
+                            color = imperialGold.copy(alpha = alpha * 0.16f),
+                            radius = envH * 0.72f,
+                            center = center
+                        )
+                        // Red envelope body
+                        drawRoundRect(
+                            color = crimsonRed.copy(alpha = alpha),
+                            topLeft = topLeft,
+                            size = Size(envW, envH),
+                            cornerRadius = corner
+                        )
+                        // Top crimson flap accent
+                        drawRoundRect(
+                            color = deepCrimson.copy(alpha = alpha * 0.9f),
+                            topLeft = topLeft,
+                            size = Size(envW, envH * 0.30f),
+                            cornerRadius = corner
+                        )
+                        // Golden rim border
+                        drawRoundRect(
+                            color = imperialGold.copy(alpha = alpha * 0.92f),
+                            topLeft = topLeft,
+                            size = Size(envW, envH),
+                            cornerRadius = corner,
+                            style = Stroke(width = (1.1f * density).coerceAtLeast(1f))
+                        )
+                        // Golden flap divider line
+                        val flapY = topLeft.y + envH * 0.30f
                         drawLine(
-                            color = starColor,
-                            start = Offset(cx - dx, cy - dy),
-                            end = Offset(cx + dx, cy + dy),
-                            strokeWidth = 1.0f * density
+                            color = imperialGold.copy(alpha = alpha * 0.85f),
+                            start = Offset(topLeft.x + envW * 0.08f, flapY),
+                            end = Offset(topLeft.x + envW * 0.92f, flapY),
+                            strokeWidth = (0.95f * density).coerceAtLeast(1f)
+                        )
+                        // Center lucky golden coin seal
+                        drawCircle(
+                            color = imperialGold.copy(alpha = alpha),
+                            radius = envW * 0.22f,
+                            center = Offset(cx, topLeft.y + envH * 0.54f)
+                        )
+                        drawCircle(
+                            color = crimsonRed.copy(alpha = alpha * 0.95f),
+                            radius = envW * 0.08f,
+                            center = Offset(cx, topLeft.y + envH * 0.54f)
                         )
                     }
+                } else if (p.isGoldenBlossom) {
+                    // Drifting golden Hoa Mai petal / sparkle
+                    val petalTint = if ((p.phaseOffset * 10f).toInt() % 3 == 0) peachPink else imperialGold
+                    val spinDeg = (t * 36f + p.phaseOffset * 57f) % 360f
+                    rotate(degrees = spinDeg, pivot = center) {
+                        drawOval(
+                            color = petalTint.copy(alpha = alpha * 0.88f),
+                            topLeft = Offset(cx - sizePx * 0.75f, cy - sizePx * 0.42f),
+                            size = Size(sizePx * 1.5f, sizePx * 0.84f)
+                        )
+                        drawCircle(
+                            color = warmGold.copy(alpha = alpha * 0.95f),
+                            radius = sizePx * 0.24f,
+                            center = center
+                        )
+                    }
+                } else {
+                    // Warm golden Tết bokeh sparkle
+                    drawCircle(
+                        color = imperialGold.copy(alpha = alpha * 0.28f),
+                        radius = sizePx * 2.0f,
+                        center = center
+                    )
+                    drawCircle(
+                        color = imperialGold.copy(alpha = (alpha * 0.95f).coerceAtMost(0.92f)),
+                        radius = sizePx * 0.65f,
+                        center = center
+                    )
                 }
             }
         }

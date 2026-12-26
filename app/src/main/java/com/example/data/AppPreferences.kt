@@ -25,7 +25,7 @@ class AppPreferences(context: Context) {
 
     private val _visualEffects = MutableStateFlow(
         VisualEffectsPrefs(
-            snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, false),
+            snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, true),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
             fadeTransitionEnabled = prefs.getBoolean(KEY_FADE_ENABLED, true),
             fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 3000).coerceIn(600, 12_000),
@@ -422,7 +422,7 @@ class AppPreferences(context: Context) {
         private const val PREFS_NAME = "aura_app_prefs"
         private const val KEY_FIRST_LAUNCH_DONE = "has_completed_first_launch"
         private const val KEY_LOCATION_PROMPTED = "has_prompted_location"
-        private const val KEY_SNOWFALL = "snowfall_enabled"
+        private const val KEY_SNOWFALL = "tet_festive_enabled_v1"
         private const val KEY_LIQUID_GLASS = "liquid_glass_enabled"
         private const val KEY_FADE_ENABLED = "fade_transition_enabled"
         private const val KEY_FADE_DURATION_MS = "fade_duration_ms"
