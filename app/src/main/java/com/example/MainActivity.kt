@@ -119,6 +119,7 @@ import com.example.ui.components.GlassNavigationRail
 import com.example.ui.components.ListeningAnalyticsModal
 import com.example.ui.components.SoundCloudPlaylistDetailModal
 import com.example.ui.components.LocalLiquidBackdropState
+import com.example.ui.components.LocalGlassTransparency
 import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.LocationPermissionPromptModal
 import com.example.ui.components.MainNavTab
@@ -558,6 +559,7 @@ private fun AuraMusicAppShell(
         LocalDensity provides scaledDensity,
         LocalAppLanguage provides activeLanguage,
         LocalLiquidGlassEnabled provides visualEffects.liquidGlassEnabled,
+        LocalGlassTransparency provides visualEffects.glassTransparency,
         LocalLiquidBackdropState provides shellBackdrop
     ) {
         AuraMusicTheme(accentColor = accentColor) {
@@ -1403,6 +1405,7 @@ private fun AuraMusicAppShell(
                     onSelectLanguage = viewModel::selectLanguage,
                     onToggleSnowfall = viewModel::setSnowfallEnabled,
                     onToggleLiquidGlass = viewModel::setLiquidGlassEnabled,
+                    onGlassTransparencyChange = viewModel::setGlassTransparency,
                     onToggleFadeTransition = viewModel::setFadeTransitionEnabled,
                     onSelectFadeDurationMs = viewModel::setFadeDurationMs,
                     onToggleAiCrossfade = viewModel::setAiCrossfadeEnabled,

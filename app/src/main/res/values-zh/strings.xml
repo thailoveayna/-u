@@ -52,6 +52,13 @@
     <string name="ai_lossless_mode_studio">无损 24/96</string>
     <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
     <string name="ai_lossless_mode_vocal">人声通透</string>
+    <string name="settings_group_appearance">外观与液态玻璃</string>
+    <string name="settings_group_audio">音频与 AI 工作室</string>
+    <string name="settings_group_system">系统、存储与服务器</string>
+    <string name="glass_transparency_title">玻璃透明度调节</string>
+    <string name="glass_transparency_subtitle">实时调节液态玻璃界面的通透度与磨砂质感</string>
+    <string name="glass_transparency_frosted">磨砂厚重</string>
+    <string name="glass_transparency_clear">晶莹通透</string>
     <string name="region_section_title">K 歌地区</string>
     <string name="location_prompt_title">为你推荐本地热门 K 歌</string>
     <string name="location_prompt_body">允许大致位置权限，AuraKaraoke 将推荐你所在地区的热门伴奏与 KTV 榜单。你也可以随时手动切换。</string>

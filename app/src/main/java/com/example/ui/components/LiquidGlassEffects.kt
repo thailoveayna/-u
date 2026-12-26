@@ -61,6 +61,12 @@ import kotlin.random.Random
 val LocalLiquidGlassEnabled = compositionLocalOf { true }
 
 /**
+ * Global Liquid Glass transparency (0f = deeply frosted/opaque, 1f = crystal clear),
+ * controlled live from Settings so every glass surface updates in real time.
+ */
+val LocalGlassTransparency = compositionLocalOf { 0.55f }
+
+/**
  * Shared sibling backdrop state for AuraMusic optical Liquid Glass chrome.
  * Floating glass chrome reads the recorded background layer without ever distorting its own text/icons
  * and without creating render-feedback loops.
@@ -229,6 +235,16 @@ fun Modifier.liquidBackdropGlass(
     overscanMargin: Dp = 18.dp
 ): Modifier = composed {
     val liquidEnabled = LocalLiquidGlassEnabled.current
+    val glassTransparency = LocalGlassTransparency.current.coerceIn(0f, 1f)
+    // 0f = frosted opaque (1.45x tint/blur), 0.55f = balanced, 1f = crystal clear (0.28x tint, crisp refraction)
+    val opacityFactor = (1.45f - glassTransparency * 1.17f).coerceIn(0.28f, 1.48f)
+    val blurScale = (1.35f - glassTransparency * 0.72f).coerceIn(0.55f, 1.38f)
+    val effectiveSurfaceTint = surfaceTint.copy(
+        alpha = (surfaceTint.alpha * opacityFactor).coerceIn(0.03f, 0.74f)
+    )
+    val effectiveFallbackColor = fallbackColor.copy(
+        alpha = (fallbackColor.alpha * opacityFactor).coerceIn(0.20f, 0.94f)
+    )
     val resolvedBackdrop = backdropState ?: LocalLiquidBackdropState.current
     val glassLayer = rememberGraphicsLayer()
     var targetRootOffset by remember { mutableStateOf(Offset.Zero) }
@@ -348,7 +364,7 @@ fun Modifier.liquidBackdropGlass(
                 val dx = targetRootOffset.x - resolvedBackdrop.sourceRootOffset.x
                 val dy = targetRootOffset.y - resolvedBackdrop.sourceRootOffset.y
                 val overscanPx = overscanMargin.toPx().roundToInt().coerceIn(0, 96)
-                val blurPx = blurRadius.toPx().coerceAtLeast(1f)
+                val blurPx = (blurRadius.toPx() * blurScale).coerceAtLeast(1f)
                 val maxRadius = min(size.width, size.height) * 0.5f
                 val radiusPx = cornerRadius.toPx().coerceIn(1f, maxRadius.coerceAtLeast(1f))
                 val refractH = refractionHeight.toPx().coerceIn(6f, maxRadius.coerceAtLeast(6f))
@@ -409,7 +425,7 @@ fun Modifier.liquidBackdropGlass(
                     translate(left = -overscanPx.toFloat(), top = -overscanPx.toFloat()) {
                         drawLayer(glassLayer)
                     }
-                    drawRect(color = surfaceTint)
+                    drawRect(color = effectiveSurfaceTint)
                     drawRect(brush = topGlassGlossBrush)
                 }
             } else {
@@ -417,7 +433,7 @@ fun Modifier.liquidBackdropGlass(
                 renderCache.cachedH = h
                 renderCache.cachedDensity = density
                 clipPath(clipShapePath) {
-                    drawRect(color = fallbackColor)
+                    drawRect(color = effectiveFallbackColor)
                     drawRect(brush = fallbackGlossBrush)
                 }
             }

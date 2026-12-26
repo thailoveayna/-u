@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 data class VisualEffectsPrefs(
     val snowfallEnabled: Boolean = true,
     val liquidGlassEnabled: Boolean = true,
+    val glassTransparency: Float = 0.55f,
     val fadeTransitionEnabled: Boolean = true,
     val fadeDurationMs: Int = 3000,
     val aiCrossfadeEnabled: Boolean = true,
@@ -30,6 +31,7 @@ class AppPreferences(context: Context) {
         VisualEffectsPrefs(
             snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, true),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
+            glassTransparency = prefs.getFloat(KEY_GLASS_TRANSPARENCY, 0.55f).coerceIn(0f, 1f),
             fadeTransitionEnabled = prefs.getBoolean(KEY_FADE_ENABLED, true),
             fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 3000).coerceIn(600, 12_000),
             aiCrossfadeEnabled = prefs.getBoolean(KEY_AI_CROSSFADE_ENABLED, true),
@@ -102,6 +104,12 @@ class AppPreferences(context: Context) {
     fun setLiquidGlassEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_LIQUID_GLASS, enabled).apply()
         _visualEffects.update { it.copy(liquidGlassEnabled = enabled) }
+    }
+
+    fun setGlassTransparency(transparency: Float) {
+        val clamped = transparency.coerceIn(0f, 1f)
+        prefs.edit().putFloat(KEY_GLASS_TRANSPARENCY, clamped).apply()
+        _visualEffects.update { it.copy(glassTransparency = clamped) }
     }
 
     fun setFadeTransitionEnabled(enabled: Boolean) {
@@ -442,6 +450,7 @@ class AppPreferences(context: Context) {
         private const val KEY_LOCATION_PROMPTED = "has_prompted_location"
         private const val KEY_SNOWFALL = "tet_festive_enabled_v1"
         private const val KEY_LIQUID_GLASS = "liquid_glass_enabled"
+        private const val KEY_GLASS_TRANSPARENCY = "liquid_glass_transparency_v1"
         private const val KEY_FADE_ENABLED = "fade_transition_enabled"
         private const val KEY_FADE_DURATION_MS = "fade_duration_ms"
         private const val KEY_AI_CROSSFADE_ENABLED = "ai_crossfade_enabled"

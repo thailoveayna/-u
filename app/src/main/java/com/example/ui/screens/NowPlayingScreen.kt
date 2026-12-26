@@ -1497,19 +1497,29 @@ private fun AppleMinimalPlayerContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFFD91E2A).copy(alpha = if (playerState.isCrossfading) 0.28f else 0.18f))
-                        .border(
-                            width = 0.85.dp,
-                            color = badgeTint.copy(alpha = if (playerState.isCrossfading) 0.72f else 0.42f),
-                            shape = RoundedCornerShape(14.dp)
+                        .liquidBackdropGlass(
+                            shape = RoundedCornerShape(16.dp),
+                            cornerRadius = 16.dp,
+                            blurRadius = 6.dp,
+                            refractionHeight = 10.dp,
+                            refractionAmount = 18.dp,
+                            surfaceTint = if (playerState.isCrossfading) {
+                                Color(0x4AD91E2A)
+                            } else {
+                                Color(0x30101420)
+                            },
+                            fallbackColor = Color(0xCC161822),
+                            borderHighlightAlpha = if (playerState.isCrossfading) 0.70f else 0.52f,
+                            accentBorderTint = badgeTint,
+                            overscanMargin = 10.dp
                         )
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable {
                             onSwipeDirectionChange(1)
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSkipNext()
                         }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                         .testTag("upcoming_track_transition_banner")
                 ) {
                     Icon(
@@ -1530,7 +1540,7 @@ private fun AppleMinimalPlayerContent(
                             Text(
                                 text = upcomingDisplayArtist,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.72f),
+                                color = Color.White.copy(alpha = 0.76f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1539,7 +1549,7 @@ private fun AppleMinimalPlayerContent(
                     Icon(
                         imageVector = Icons.Default.SkipNext,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.72f),
+                        tint = badgeTint.copy(alpha = 0.90f),
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -1547,7 +1557,7 @@ private fun AppleMinimalPlayerContent(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 5. Bold Airy Flat Transport Row (3-State Smart Shuffle • Prev • Large Flat Play/Pause • Next • Repeat)
+            // 5. Liquid Glass Transport Row (3-State Smart Shuffle • Prev • Liquid Play/Pause • Next • Repeat)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1559,28 +1569,57 @@ private fun AppleMinimalPlayerContent(
                     onClick = onToggleShuffle
                 )
 
-                IconButton(
-                    onClick = {
-                        onSwipeDirectionChange(-1)
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSkipPrevious()
-                    },
+                Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .testTag("prev_button")
+                        .liquidBackdropGlass(
+                            shape = CircleShape,
+                            cornerRadius = 28.dp,
+                            blurRadius = 5.dp,
+                            refractionHeight = 11.dp,
+                            refractionAmount = 18.dp,
+                            surfaceTint = Color(0x28101420),
+                            fallbackColor = Color(0xB8141824),
+                            borderHighlightAlpha = 0.50f,
+                            accentBorderTint = Color.White,
+                            overscanMargin = 10.dp
+                        )
+                        .clip(CircleShape)
+                        .tactilePressScale(
+                            pressedScale = 0.88f,
+                            enableHaptic = true,
+                            onClick = {
+                                onSwipeDirectionChange(-1)
+                                onSkipPrevious()
+                            }
+                        )
+                        .testTag("prev_button"),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipPrevious,
                         contentDescription = "Previous track",
                         tint = Color.White,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(32.dp)
                     )
                 }
 
-                // Airy Bold Flat Play/Pause with subtle bass-reactive atmospheric glow (no heavy box)
+                // Luminous Liquid Glass Play/Pause Lens with bass-reactive atmospheric glow
                 Box(
                     modifier = Modifier
                         .size(78.dp)
+                        .liquidBackdropGlass(
+                            shape = CircleShape,
+                            cornerRadius = 39.dp,
+                            blurRadius = 6.dp,
+                            refractionHeight = 15.dp,
+                            refractionAmount = 24.dp,
+                            surfaceTint = accent.copy(alpha = 0.24f),
+                            fallbackColor = Color(0xCC181B28),
+                            borderHighlightAlpha = 0.68f,
+                            accentBorderTint = accent,
+                            overscanMargin = 14.dp
+                        )
                         .clip(CircleShape)
                         .tactilePressScale(
                             pressedScale = 0.86f,
@@ -1594,12 +1633,12 @@ private fun AppleMinimalPlayerContent(
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val energy = (liveBass * 0.65f + liveLevel * 0.35f).coerceIn(0f, 1f)
                         if (playerState.isPlaying || energy > 0.02f) {
-                            val glowRadius = 26.dp.toPx() + energy * 13.dp.toPx()
+                            val glowRadius = 24.dp.toPx() + energy * 12.dp.toPx()
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     colors = listOf(
                                         Color.White.copy(alpha = 0.16f + energy * 0.16f),
-                                        accent.copy(alpha = 0.10f + energy * 0.12f),
+                                        accent.copy(alpha = 0.12f + energy * 0.14f),
                                         Color.Transparent
                                     ),
                                     center = center,
@@ -1615,7 +1654,7 @@ private fun AppleMinimalPlayerContent(
                         CircularProgressIndicator(
                             color = Color.White,
                             strokeWidth = 2.6.dp,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                     } else {
                         AnimatedContent(
@@ -1631,7 +1670,7 @@ private fun AppleMinimalPlayerContent(
                                 contentDescription = if (playing) "Pause" else "Play",
                                 tint = Color.White,
                                 modifier = Modifier
-                                    .size(50.dp)
+                                    .size(44.dp)
                                     .graphicsLayer {
                                         val pulse = 1f + liveBass * 0.055f
                                         scaleX = pulse
@@ -1642,21 +1681,38 @@ private fun AppleMinimalPlayerContent(
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        onSwipeDirectionChange(1)
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSkipNext()
-                    },
+                Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .testTag("next_button")
+                        .liquidBackdropGlass(
+                            shape = CircleShape,
+                            cornerRadius = 28.dp,
+                            blurRadius = 5.dp,
+                            refractionHeight = 11.dp,
+                            refractionAmount = 18.dp,
+                            surfaceTint = Color(0x28101420),
+                            fallbackColor = Color(0xB8141824),
+                            borderHighlightAlpha = 0.50f,
+                            accentBorderTint = Color.White,
+                            overscanMargin = 10.dp
+                        )
+                        .clip(CircleShape)
+                        .tactilePressScale(
+                            pressedScale = 0.88f,
+                            enableHaptic = true,
+                            onClick = {
+                                onSwipeDirectionChange(1)
+                                onSkipNext()
+                            }
+                        )
+                        .testTag("next_button"),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipNext,
                         contentDescription = "Next track",
                         tint = Color.White,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(32.dp)
                     )
                 }
 
@@ -2177,7 +2233,24 @@ private fun QueueTabContent(
         label = "refresh_rotation"
     )
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .liquidBackdropGlass(
+                shape = RoundedCornerShape(24.dp),
+                cornerRadius = 24.dp,
+                blurRadius = 8.dp,
+                refractionHeight = 14.dp,
+                refractionAmount = 22.dp,
+                surfaceTint = Color(0x320B0E16),
+                fallbackColor = Color(0xC810131C),
+                borderHighlightAlpha = 0.52f,
+                accentBorderTint = accent,
+                overscanMargin = 12.dp
+            )
+            .clip(RoundedCornerShape(24.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

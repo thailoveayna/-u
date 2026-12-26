@@ -52,6 +52,13 @@
     <string name="ai_lossless_mode_studio">Lossless 24/96</string>
     <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
     <string name="ai_lossless_mode_vocal">ボーカル透明</string>
+    <string name="settings_group_appearance">外観・リキッドグラス</string>
+    <string name="settings_group_audio">オーディオ・AI スタジオ</string>
+    <string name="settings_group_system">システム・ストレージ・サーバー</string>
+    <string name="glass_transparency_title">ガラスの透明度</string>
+    <string name="glass_transparency_subtitle">リキッドグラス表面の透明感とすりガラス具合を調整</string>
+    <string name="glass_transparency_frosted">すりガラス</string>
+    <string name="glass_transparency_clear">クリア</string>
     <string name="region_section_title">カラオケ地域</string>
     <string name="location_prompt_title">お住まいの地域のカラオケ人気曲</string>
     <string name="location_prompt_body">おおよその位置情報を許可すると、あなたの国で人気のカラオケ伴奏やチャートをおすすめします。手動でいつでも変更できます。</string>

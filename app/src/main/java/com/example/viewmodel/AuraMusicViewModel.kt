@@ -394,6 +394,10 @@ class AuraMusicViewModel(
         com.example.player.AiLosslessUpscalerBus.setMode(mode)
     }
 
+    fun setGlassTransparency(transparency: Float) {
+        appPreferences.setGlassTransparency(transparency)
+    }
+
     fun setUiInForeground(inForeground: Boolean) {
         playerController.setUiInForeground(inForeground)
         if (inForeground) {

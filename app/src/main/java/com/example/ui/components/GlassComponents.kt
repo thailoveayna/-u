@@ -241,16 +241,22 @@ fun GlassSurface(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable () -> Unit
 ) {
+    val transparency = LocalGlassTransparency.current.coerceIn(0f, 1f)
+    // transparency 0f -> opaque/frosted (1.42x alpha), 0.55f -> balanced (~0.92x), 1f -> crystal clear (0.45x)
+    val alphaScale = (1.42f - transparency * 0.97f).coerceIn(0.45f, 1.45f)
+    val effectiveContainer = containerColor.copy(
+        alpha = (containerColor.alpha * alphaScale).coerceIn(0.06f, 0.95f)
+    )
     val brush = if (highlightTop) {
         Brush.verticalGradient(
             colors = listOf(
-                containerColor.copy(alpha = (containerColor.alpha + 0.06f).coerceAtMost(0.95f)),
-                containerColor,
-                containerColor.copy(alpha = (containerColor.alpha * 0.90f).coerceAtLeast(0.10f))
+                effectiveContainer.copy(alpha = (effectiveContainer.alpha + 0.06f).coerceAtMost(0.95f)),
+                effectiveContainer,
+                effectiveContainer.copy(alpha = (effectiveContainer.alpha * 0.88f).coerceAtLeast(0.05f))
             )
         )
     } else {
-        Brush.verticalGradient(listOf(containerColor, containerColor))
+        Brush.verticalGradient(listOf(effectiveContainer, effectiveContainer))
     }
 
     Box(

@@ -52,6 +52,13 @@
     <string name="ai_lossless_mode_studio">Lossless 24/96</string>
     <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
     <string name="ai_lossless_mode_vocal">Vocal Crystal</string>
+    <string name="settings_group_appearance">Appearance &amp; Liquid Glass</string>
+    <string name="settings_group_audio">Audio &amp; AI Studio</string>
+    <string name="settings_group_system">System, Storage &amp; Server</string>
+    <string name="glass_transparency_title">Glass Transparency</string>
+    <string name="glass_transparency_subtitle">Adjust how clear or frosted Liquid Glass panels appear</string>
+    <string name="glass_transparency_frosted">Frosted</string>
+    <string name="glass_transparency_clear">Crystal Clear</string>
     <string name="region_section_title">Karaoke Region</string>
     <string name="location_prompt_title">Karaoke Charts For Your Country</string>
     <string name="location_prompt_body">Allow approximate location so AuraKaraoke can recommend top karaoke beats and charts in your country. You can also choose any country manually.</string>
