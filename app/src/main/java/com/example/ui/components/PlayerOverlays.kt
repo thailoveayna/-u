@@ -773,6 +773,14 @@ fun ServerSettingsModal(
                                     }
                                 }
                             }
+                            Text(
+                                text = stringResource(R.string.hi_res_dsp_disclaimer),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkMuted,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 30.dp, top = 4.dp, bottom = 2.dp)
+                            )
                         }
 
                         HorizontalDivider(color = GlassBorderSubtle)

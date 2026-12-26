@@ -173,7 +173,7 @@ class AuraPlayerController(
         }
 
         internal fun isExpiredOrForbiddenHttpCode(code: Int?): Boolean =
-            code == 403 || code == 410 || code == 416
+            code == 403 || code == 404 || code == 410 || code == 416
 
         internal fun isTransientNetworkFailure(error: PlaybackException, httpCode: Int?): Boolean {
             if (httpCode == 429 || (httpCode != null && httpCode in 500..599)) return true

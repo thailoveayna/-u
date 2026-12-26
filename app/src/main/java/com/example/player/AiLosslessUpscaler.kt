@@ -12,8 +12,9 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * AI Lossless Audio Upscaler profiles modeled after studio mastering & DSEE-style
- * psychoacoustic bandwidth restoration.
+ * Hi-Res DSP Audio Enhancer profiles (64-bit float internal processing targeting 24-bit/96–192kHz
+ * mastering clarity). Actual hardware output depth/sample rate depends on source stream,
+ * Android AudioTrack mixer/resampler, and connected DAC/Bluetooth codec.
  */
 enum class AiLosslessMode(
     val badgeSpec: String,
@@ -25,7 +26,7 @@ enum class AiLosslessMode(
     val stageAirWidth: Double
 ) {
     STUDIO_LOSSLESS(
-        badgeSpec = "24-bit · 96 kHz",
+        badgeSpec = "24-bit/96kHz",
         harmonicDrive = 0.44,
         transientBoost = 0.30,
         airShelfDb = 2.4,
@@ -34,7 +35,7 @@ enum class AiLosslessMode(
         stageAirWidth = 1.12
     ),
     HI_RES_MASTER(
-        badgeSpec = "24-bit · 192 kHz",
+        badgeSpec = "24-bit/192kHz",
         harmonicDrive = 0.64,
         transientBoost = 0.44,
         airShelfDb = 3.5,
@@ -43,7 +44,7 @@ enum class AiLosslessMode(
         stageAirWidth = 1.20
     ),
     VOCAL_CRYSTAL(
-        badgeSpec = "24-bit · 96 kHz",
+        badgeSpec = "Vocal · 24/96",
         harmonicDrive = 0.36,
         transientBoost = 0.24,
         airShelfDb = 2.0,
@@ -292,7 +293,7 @@ class AiLosslessUpscalerDsp {
         val targetMix = if (settings.enabled) 1.0 else 0.0
         smoothedMix += (targetMix - smoothedMix) * 0.0035
         val mix = smoothedMix
-        if (mix <= 0.0005) {
+        if (mix <= 0.0005 || (abs(inLeft) < 1e-7 && abs(inRight) < 1e-7 && fastEnv < 1e-5)) {
             outPair[0] = inLeft
             outPair[1] = inRight
             return

@@ -47,11 +47,12 @@
     <string name="ai_crossfade_toggle_subtitle">AI 自动分析节奏 BPM、跳过开头静音并匹配最顺滑的过渡曲线</string>
     <string name="upcoming_next_track_notice">即将切换 (%1$d秒) • %2$s</string>
     <string name="upcoming_crossfading_notice">正在混音过渡 • %1$s</string>
-    <string name="ai_lossless_toggle_title">AI 无损音质增强 (Lossless)</string>
-    <string name="ai_lossless_toggle_subtitle">64位 AI 谐波高频修复、瞬态细节还原与 24-bit/96–192kHz 母带抖动</string>
-    <string name="ai_lossless_mode_studio">无损 24/96</string>
+    <string name="ai_lossless_toggle_title">Hi-Res DSP 音频增强器</string>
+    <string name="ai_lossless_toggle_subtitle">64位浮点 DSP 与过采样目标（24-bit/96–192kHz），谐波高频空气感与瞬态细节优化</string>
+    <string name="ai_lossless_mode_studio">Studio 24/96</string>
     <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
-    <string name="ai_lossless_mode_vocal">人声通透</string>
+    <string name="ai_lossless_mode_vocal">人声清晰</string>
+    <string name="hi_res_dsp_disclaimer">说明：实际输出位深和采样率取决于音源质量、Android 音频混音器/重采样器以及所连接的 DAC 或蓝牙编解码器。</string>
     <string name="settings_group_appearance">外观与液态玻璃</string>
     <string name="settings_group_audio">音频与 AI 工作室</string>
     <string name="settings_group_system">系统、存储与服务器</string>

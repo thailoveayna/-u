@@ -111,7 +111,7 @@ class AiLosslessUpscalerTest {
         AiLosslessUpscalerBus.setMode(AiLosslessMode.HI_RES_MASTER)
         assertTrue(AiLosslessUpscalerBus.current.enabled)
         assertEquals(AiLosslessMode.HI_RES_MASTER, AiLosslessUpscalerBus.current.mode)
-        assertEquals("24-bit · 192 kHz", AiLosslessUpscalerBus.current.mode.badgeSpec)
+        assertEquals("24-bit/192kHz", AiLosslessUpscalerBus.current.mode.badgeSpec)
 
         // Restore default
         AiLosslessUpscalerBus.update(AiLosslessUpscalerSettings(enabled = true, mode = AiLosslessMode.STUDIO_LOSSLESS))

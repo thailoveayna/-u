@@ -27,7 +27,13 @@ data class BackupPreferencesSnapshot(
     val preferredQuality: AudioQuality = AudioQuality.HIGH,
     val customInstanceUrl: String = "",
     val fadeTransitionEnabled: Boolean = true,
-    val fadeDurationMs: Int = 3000
+    val fadeDurationMs: Int = 3000,
+    val aiCrossfadeEnabled: Boolean = true,
+    val hiResDspEnabled: Boolean = true,
+    val hiResDspMode: com.example.player.AiLosslessMode = com.example.player.AiLosslessMode.STUDIO_LOSSLESS,
+    val liquidGlassEnabled: Boolean = true,
+    val glassTransparency: Float = 0.55f,
+    val snowfallEnabled: Boolean = true
 )
 
 data class ParsedLibraryBackup(
@@ -74,7 +80,13 @@ object LocalLibraryBackupManager {
                     put("preferredQuality", userSettings.preferredQuality.name)
                     put("customInstanceUrl", userSettings.customInstanceUrl.trim())
                     put("fadeTransitionEnabled", visualEffects.fadeTransitionEnabled)
-                    put("fadeDurationMs", visualEffects.fadeDurationMs.coerceIn(600, 6000))
+                    put("fadeDurationMs", visualEffects.fadeDurationMs.coerceIn(600, 12_000))
+                    put("aiCrossfadeEnabled", visualEffects.aiCrossfadeEnabled)
+                    put("hiResDspEnabled", visualEffects.aiLosslessUpscaleEnabled)
+                    put("hiResDspMode", visualEffects.aiLosslessMode.name)
+                    put("liquidGlassEnabled", visualEffects.liquidGlassEnabled)
+                    put("glassTransparency", visualEffects.glassTransparency.coerceIn(0f, 1f).toDouble())
+                    put("snowfallEnabled", visualEffects.snowfallEnabled)
                 }
             )
 
@@ -182,7 +194,13 @@ object LocalLibraryBackupManager {
             preferredQuality = AudioQuality.fromRaw(prefsObj?.optString("preferredQuality", AudioQuality.HIGH.name)),
             customInstanceUrl = prefsObj?.optString("customInstanceUrl", "")?.trim()?.take(300).orEmpty(),
             fadeTransitionEnabled = prefsObj?.optBoolean("fadeTransitionEnabled", true) ?: true,
-            fadeDurationMs = (prefsObj?.optInt("fadeDurationMs", 3000) ?: 3000).coerceIn(600, 6000)
+            fadeDurationMs = (prefsObj?.optInt("fadeDurationMs", 3000) ?: 3000).coerceIn(600, 12_000),
+            aiCrossfadeEnabled = prefsObj?.optBoolean("aiCrossfadeEnabled", true) ?: true,
+            hiResDspEnabled = prefsObj?.optBoolean("hiResDspEnabled", true) ?: true,
+            hiResDspMode = com.example.player.AiLosslessMode.fromName(prefsObj?.optString("hiResDspMode", null)),
+            liquidGlassEnabled = prefsObj?.optBoolean("liquidGlassEnabled", true) ?: true,
+            glassTransparency = (prefsObj?.optDouble("glassTransparency", 0.55) ?: 0.55).toFloat().coerceIn(0f, 1f),
+            snowfallEnabled = prefsObj?.optBoolean("snowfallEnabled", true) ?: true
         )
 
         val likedArr = root.optJSONArray("likedSongs") ?: JSONArray()

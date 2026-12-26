@@ -47,11 +47,12 @@
     <string name="ai_crossfade_toggle_subtitle">AI tự phân tích BPM, bỏ đoạn im lặng đầu bài và chọn đường trộn mượt nhất</string>
     <string name="upcoming_next_track_notice">Sắp chuyển (%1$ds) • %2$s</string>
     <string name="upcoming_crossfading_notice">Đang nối bài • %1$s</string>
-    <string name="ai_lossless_toggle_title">AI Nâng cấp Lossless Audio</string>
-    <string name="ai_lossless_toggle_subtitle">AI 64-bit phục hồi dải cao bị nén, tái tạo độ nảy chi tiết &amp; chuẩn 24-bit/96–192kHz</string>
-    <string name="ai_lossless_mode_studio">Lossless 24/96</string>
+    <string name="ai_lossless_toggle_title">Bộ nâng cao âm thanh Hi-Res DSP</string>
+    <string name="ai_lossless_toggle_subtitle">Xử lý DSP 64-bit đích 24-bit/96–192kHz, mở rộng dải cao &amp; tăng độ nảy chi tiết</string>
+    <string name="ai_lossless_mode_studio">Studio 24/96</string>
     <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
     <string name="ai_lossless_mode_vocal">Vocal Trong</string>
+    <string name="hi_res_dsp_disclaimer">Lưu ý: Độ sâu bit và tần số lấy mẫu đầu ra thực tế phụ thuộc vào chất lượng nguồn nhạc gốc, bộ trộn/resampler của Android và DAC hoặc codec Bluetooth đang kết nối.</string>
     <string name="settings_group_appearance">Giao diện &amp; Kính Lỏng</string>
     <string name="settings_group_audio">Âm thanh &amp; AI Studio</string>
     <string name="settings_group_system">Hệ thống, Lưu trữ &amp; Máy chủ</string>

@@ -47,11 +47,12 @@
     <string name="ai_crossfade_toggle_subtitle">AI analyzes BPM, skips silent intros, and picks the smoothest DJ blend curve</string>
     <string name="upcoming_next_track_notice">Up next (%1$ds) • %2$s</string>
     <string name="upcoming_crossfading_notice">Mixing into • %1$s</string>
-    <string name="ai_lossless_toggle_title">AI Lossless Audio Upscaler</string>
-    <string name="ai_lossless_toggle_subtitle">64-bit AI harmonic restoration, transient recovery &amp; 24-bit/96–192kHz studio dither</string>
-    <string name="ai_lossless_mode_studio">Lossless 24/96</string>
+    <string name="ai_lossless_toggle_title">Hi-Res DSP Audio Enhancer</string>
+    <string name="ai_lossless_toggle_subtitle">64-bit float DSP &amp; oversampling target (24-bit/96–192kHz), harmonic air &amp; micro-transient clarity</string>
+    <string name="ai_lossless_mode_studio">Studio 24/96</string>
     <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
-    <string name="ai_lossless_mode_vocal">Vocal Crystal</string>
+    <string name="ai_lossless_mode_vocal">Vocal Clarity</string>
+    <string name="hi_res_dsp_disclaimer">Note: Actual output bit depth and sample rate depend on the source stream quality, Android audio mixer/resampler, and your connected DAC or Bluetooth codec.</string>
     <string name="settings_group_appearance">Appearance &amp; Liquid Glass</string>
     <string name="settings_group_audio">Audio &amp; AI Studio</string>
     <string name="settings_group_system">System, Storage &amp; Server</string>

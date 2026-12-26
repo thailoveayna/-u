@@ -47,11 +47,12 @@
     <string name="ai_crossfade_toggle_subtitle">AIがBPMを分析し、無音イントロをスキップして最適にミックスします</string>
     <string name="upcoming_next_track_notice">まもなく次の曲 (%1$d秒) • %2$s</string>
     <string name="upcoming_crossfading_notice">ミックス中 • %1$s</string>
-    <string name="ai_lossless_toggle_title">AI ロスレス高音質アップスケール</string>
-    <string name="ai_lossless_toggle_subtitle">64bit AI高域補完・トランジェント復元・24bit/96–192kHz スタジオ処理</string>
-    <string name="ai_lossless_mode_studio">Lossless 24/96</string>
+    <string name="ai_lossless_toggle_title">Hi-Res DSP オーディオエンハンサー</string>
+    <string name="ai_lossless_toggle_subtitle">64bit浮動小数点DSP（24-bit/96–192kHz目標）・高域倍音補完＆トランジェント補正</string>
+    <string name="ai_lossless_mode_studio">Studio 24/96</string>
     <string name="ai_lossless_mode_hires">Hi-Res 24/192</string>
-    <string name="ai_lossless_mode_vocal">ボーカル透明</string>
+    <string name="ai_lossless_mode_vocal">ボーカル明瞭</string>
+    <string name="hi_res_dsp_disclaimer">注：実際の出力ビット深度とサンプルレートは、元の音源品質・Androidミキサー/リサンプラー・接続中のDACやBluetoothコーデックに依存します。</string>
     <string name="settings_group_appearance">外観・リキッドグラス</string>
     <string name="settings_group_audio">オーディオ・AI スタジオ</string>
     <string name="settings_group_system">システム・ストレージ・サーバー</string>

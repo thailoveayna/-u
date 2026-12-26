@@ -3276,12 +3276,25 @@ class AuraMusicViewModel(
             _listeningHistory.value = updatedHistory
             appPreferences.saveListeningHistory(updatedHistory)
 
-            // 3. Restore Preferences (Region, Audio Quality/Bitrate, Custom Instance, Crossfade)
+            // 3. Restore Preferences (Region, Audio Quality/Bitrate, Custom Instance, Crossfade, Hi-Res DSP, Glass)
             val prefs = backup.preferences
             appPreferences.setFadeTransitionEnabled(prefs.fadeTransitionEnabled)
             appPreferences.setFadeDurationMs(prefs.fadeDurationMs)
+            appPreferences.setAiCrossfadeEnabled(prefs.aiCrossfadeEnabled)
+            appPreferences.setAiLosslessMode(prefs.hiResDspMode)
+            appPreferences.setAiLosslessUpscaleEnabled(prefs.hiResDspEnabled)
+            appPreferences.setLiquidGlassEnabled(prefs.liquidGlassEnabled)
+            appPreferences.setGlassTransparency(prefs.glassTransparency)
+            appPreferences.setSnowfallEnabled(prefs.snowfallEnabled)
             playerController.fadeTransitionEnabled = prefs.fadeTransitionEnabled
             playerController.fadeDurationMs = prefs.fadeDurationMs
+            playerController.aiCrossfadeEnabled = prefs.aiCrossfadeEnabled
+            com.example.player.AiLosslessUpscalerBus.update(
+                com.example.player.AiLosslessUpscalerSettings(
+                    enabled = prefs.hiResDspEnabled,
+                    mode = prefs.hiResDspMode
+                )
+            )
             playerController.audioQuality = prefs.preferredQuality
             youtubeService.customInstanceUrl = prefs.customInstanceUrl
             libraryRepo.saveUserSettings(prefs.customInstanceUrl, prefs.preferredQuality)

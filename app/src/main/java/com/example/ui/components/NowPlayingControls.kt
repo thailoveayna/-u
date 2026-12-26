@@ -326,7 +326,7 @@ fun AudioSpecTelemetryBadge(
     val losslessState by com.example.player.AiLosslessUpscalerBus.settings.collectAsState()
     val specText = remember(bitrateKbps, sampleRateHz, isOffline, losslessState) {
         if (losslessState.enabled) {
-            val prefix = if (isOffline) "Offline · AI Lossless" else "AI Lossless"
+            val prefix = if (isOffline) "Offline · Hi-Res DSP" else "Hi-Res DSP"
             "$prefix · ${losslessState.mode.badgeSpec}"
         } else {
             val kbpsPart = bitrateKbps?.let { "$it kbps" }
