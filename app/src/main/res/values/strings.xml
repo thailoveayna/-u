@@ -43,6 +43,8 @@
     <string name="audio_output_label">Speaker / Audio Output</string>
     <string name="fade_toggle_title">Smooth Song Crossfade</string>
     <string name="fade_toggle_subtitle">Preload next KTV beat at 30s left for seamless transitions</string>
+    <string name="ai_crossfade_toggle_title">AI AutoMix Crossfade</string>
+    <string name="ai_crossfade_toggle_subtitle">AI analyzes BPM, skips silent intros, and picks the smoothest DJ blend curve</string>
     <string name="region_section_title">Karaoke Region</string>
     <string name="location_prompt_title">Karaoke Charts For Your Country</string>
     <string name="location_prompt_body">Allow approximate location so AuraKaraoke can recommend top karaoke beats and charts in your country. You can also choose any country manually.</string>

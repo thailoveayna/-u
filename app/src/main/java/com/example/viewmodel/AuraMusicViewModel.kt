@@ -379,6 +379,11 @@ class AuraMusicViewModel(
         playerController.fadeDurationMs = durationMs
     }
 
+    fun setAiCrossfadeEnabled(enabled: Boolean) {
+        appPreferences.setAiCrossfadeEnabled(enabled)
+        playerController.aiCrossfadeEnabled = enabled
+    }
+
     fun setUiInForeground(inForeground: Boolean) {
         playerController.setUiInForeground(inForeground)
         if (inForeground) {
@@ -702,6 +707,7 @@ class AuraMusicViewModel(
         val initialVisual = appPreferences.visualEffects.value
         playerController.fadeTransitionEnabled = initialVisual.fadeTransitionEnabled
         playerController.fadeDurationMs = initialVisual.fadeDurationMs
+        playerController.aiCrossfadeEnabled = initialVisual.aiCrossfadeEnabled
         youtubeService.activeRegion = _activeRegion.value
 
         // Hydrate saved Studio Equalizer settings immediately into the live DSP bus

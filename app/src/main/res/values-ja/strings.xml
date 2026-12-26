@@ -43,6 +43,8 @@
     <string name="audio_output_label">スピーカー / 出力先</string>
     <string name="fade_toggle_title">スムーズ曲間フェード</string>
     <string name="fade_toggle_subtitle">残り30秒で次の伴奏を先読みし滑らかに切替</string>
+    <string name="ai_crossfade_toggle_title">AI オートミックス切替</string>
+    <string name="ai_crossfade_toggle_subtitle">AIがBPMを分析し、無音イントロをスキップして最適にミックスします</string>
     <string name="region_section_title">カラオケ地域</string>
     <string name="location_prompt_title">お住まいの地域のカラオケ人気曲</string>
     <string name="location_prompt_body">おおよその位置情報を許可すると、あなたの国で人気のカラオケ伴奏やチャートをおすすめします。手動でいつでも変更できます。</string>

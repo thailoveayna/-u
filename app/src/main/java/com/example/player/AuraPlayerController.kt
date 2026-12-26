@@ -107,6 +107,7 @@ data class PlayerState(
     val ambientPalette: AmbientPalette = AmbientPalette(),
     val preloadedNextTrackTitle: String? = null,
     val isCrossfading: Boolean = false,
+    val activeAiMixBadge: String? = null,
     val audioBitrateKbps: Int? = null,
     val audioSampleRateHz: Int? = null,
     val audioCodecLabel: String? = null,
@@ -251,6 +252,11 @@ class AuraPlayerController(
     private var videoAudioFallbackTrackId: String? = null
     private var remainingCandidateUrls: ArrayDeque<String> = ArrayDeque()
 
+    private val aiCrossfadeEngine = com.example.ai.AiCrossfadeEngine()
+    private var aiCrossfadePlanJob: Job? = null
+    @Volatile private var activeAiCrossfadePlan: com.example.ai.AiCrossfadePlan? = null
+    @Volatile private var aiPlanningPairKey: String? = null
+
     @Volatile
     var audioQuality: AudioQuality = AudioQuality.HIGH
 
@@ -262,6 +268,9 @@ class AuraPlayerController(
 
     @Volatile
     var fadeDurationMs: Int = 3000
+
+    @Volatile
+    var aiCrossfadeEnabled: Boolean = true
 
     /**
      * Tracks whether the Activity UI is visible in foreground.
@@ -862,16 +871,31 @@ class AuraPlayerController(
                         val inFinalLeadWindow = remaining in 1L..PRELOAD_LEAD_TIME_MS
 
                         // Stage 1 Preload (Foreground + Background): once the active song reaches 70%
-                        // or <= 20s remaining (and is not rebuffering), resolve next track's stream URL
-                        // and preload its first 512 KB (~28s audio) directly into Media3 SimpleCache!
+                        // or <= 20s remaining (and is not rebuffering), resolve next track's stream URL,
+                        // preload its first 512 KB (~28s audio) into SimpleCache, and ask AI AutoMix to plan the blend!
                         if (!currentState.isBuffering && (reached70Percent || inFinalLeadWindow)) {
                             maybePrewarmNextTrackInCache(currentState)
+                            if (fadeTransitionEnabled && aiCrossfadeEnabled) {
+                                maybePlanAiCrossfade(currentState)
+                            }
                         }
 
                         // Stage 2 Foreground Crossfade Deck: spin up secondary ExoPlayer shortly before
                         // crossfade window (reads straight from already-warmed SimpleCache in <30ms!).
                         if (foreground) {
-                            val crossfadeWindowMs = fadeDurationMs.toLong().coerceIn(1200L, 12_000L)
+                            val nextIdxForPlan = peekNextQueueIndex(currentState)
+                            val nextTrackForPlan = nextIdxForPlan?.let { currentState.queue.getOrNull(it) }
+                            val matchingAiPlan = if (aiCrossfadeEnabled && currentState.currentTrack != null && nextTrackForPlan != null) {
+                                activeAiCrossfadePlan?.takeIf {
+                                    it.fromTrackId == currentState.currentTrack.id && it.toTrackId == nextTrackForPlan.id
+                                }
+                            } else {
+                                null
+                            }
+                            val crossfadeWindowMs = (matchingAiPlan?.outroLeadMs ?: fadeDurationMs.toLong())
+                                .coerceIn(1_200L, 14_000L)
+                            val effectiveBlendMs = (matchingAiPlan?.crossfadeDurationMs ?: crossfadeWindowMs)
+                                .coerceIn(1_200L, 10_000L)
                             val deckLeadWindowMs = (crossfadeWindowMs + 10_000L).coerceIn(12_000L, PRELOAD_LEAD_TIME_MS)
                             if (fadeTransitionEnabled && remaining in 1L..deckLeadWindowMs) {
                                 maybePreloadNextTrack(currentState)
@@ -884,9 +908,11 @@ class AuraPlayerController(
                                 if (readyDeck != null && readyDeck.isReady) {
                                     preloadedDeck = null
                                     preloadingTrackId = null
+                                    val aiPlanForDeck = matchingAiPlan?.takeIf { it.toTrackId == readyDeck.track.id }
                                     startSynchronizedCrossfade(
                                         deck = readyDeck,
-                                        crossfadeMs = remaining.coerceIn(900L, crossfadeWindowMs)
+                                        crossfadeMs = minOf(remaining, effectiveBlendMs).coerceIn(1_200L, 10_000L),
+                                        aiPlan = aiPlanForDeck
                                     )
                                 } else {
                                     val linear = (remaining.toFloat() / crossfadeWindowMs.toFloat()).coerceIn(0f, 1f)
@@ -1194,16 +1220,66 @@ class AuraPlayerController(
     }
 
     /**
-     * AuraMusic dual-deck synchronized equal-power crossfade:
-     * 1. Plays the pre-buffered incoming deck simultaneously alongside the outgoing MediaSession deck.
-     * 2. Applies an equal-power cos/sin gain law so total perceived loudness stays steady through the mix.
-     * 3. Flips Now Playing metadata smoothly at the midpoint (45%).
-     * 4. Seamlessly hands off playback to AuraPlaybackService's MediaSession with a 120ms micro-blend
-     *    so Lock Screen controls & live ResonanceAudioProcessor stay uninterrupted.
+     * Asynchronously asks [AiCrossfadeEngine] (Gemini 3.5 Flash Lite with instant acoustic/genre
+     * fallback) to compute the ideal outro lead, dead-intro skip offset, BPM tempo-glide ratio, and
+     * gain curve for `(currentTrack -> nextTrack)` well before the crossfade window opens.
+     */
+    private fun maybePlanAiCrossfade(currentState: PlayerState) {
+        if (preferVideoPlayback || !aiCrossfadeEnabled) return
+        val outgoing = currentState.currentTrack ?: return
+        val nextIndex = peekNextQueueIndex(currentState) ?: return
+        val incoming = currentState.queue.getOrNull(nextIndex) ?: return
+        if (outgoing.id == incoming.id) return
+
+        val pairKey = "${outgoing.id}->${incoming.id}"
+        val cached = aiCrossfadeEngine.getCachedPlan(outgoing.id, incoming.id)
+        if (cached != null) {
+            activeAiCrossfadePlan = cached
+            return
+        }
+        if (aiPlanningPairKey == pairKey && aiCrossfadePlanJob?.isActive == true) return
+
+        aiPlanningPairKey = pairKey
+        aiCrossfadePlanJob?.cancel()
+        aiCrossfadePlanJob = scope.launch(Dispatchers.IO) {
+            try {
+                val plan = aiCrossfadeEngine.planTransition(
+                    outgoing = outgoing,
+                    incoming = incoming,
+                    fallbackDurationMs = fadeDurationMs
+                )
+                if (isActive && _state.value.currentTrack?.id == outgoing.id) {
+                    activeAiCrossfadePlan = plan
+                    Log.d(
+                        TAG,
+                        "AI AutoMix ready (${if (plan.isGeminiPlanned) "Gemini" else "Local"}): " +
+                            "${outgoing.title} -> ${incoming.title} | ${plan.transitionBadge} " +
+                            "(entry=+${plan.incomingEntryOffsetMs}ms, lead=${plan.outroLeadMs}ms, curve=${plan.curveStyle})"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "AI AutoMix plan error: ${e.message}")
+            } finally {
+                if (aiPlanningPairKey == pairKey) {
+                    aiPlanningPairKey = null
+                }
+            }
+        }
+    }
+
+    /**
+     * AuraMusic AI-powered dual-deck synchronized crossfade (AutoMix):
+     * 1. Plays the pre-buffered incoming deck from AI's [incomingEntryOffsetMs] (skipping dead intro).
+     * 2. Applies AI's selected gain curve (Equal-Power, Beat-Drop Cut, Silky S-Curve, or DJ Tempo-Glide).
+     * 3. Smoothly glides incoming playback speed back to 1.0x when BPM tempo-matching is active.
+     * 4. Flips Now Playing metadata smoothly at the midpoint (45%) and hands off cleanly to MediaSession.
      */
     private fun startSynchronizedCrossfade(
         deck: PreloadedDeck,
-        crossfadeMs: Long
+        crossfadeMs: Long,
+        aiPlan: com.example.ai.AiCrossfadePlan? = null
     ) {
         val ctrl = mediaController ?: run {
             deck.player.release()
@@ -1215,10 +1291,18 @@ class AuraPlayerController(
         isCrossfadingActive = true
         plannedShuffleNextIndex = null
 
+        val curveStyle = aiPlan?.curveStyle ?: com.example.ai.CrossfadeCurveStyle.EQUAL_POWER
+        val entryOffsetMs = (aiPlan?.incomingEntryOffsetMs ?: 0L).coerceIn(0L, 10_000L)
+        val startTempoRatio = (aiPlan?.incomingStartTempoRatio ?: 1.0f).coerceIn(0.96f, 1.04f)
+        val useTempoGlide = curveStyle == com.example.ai.CrossfadeCurveStyle.DJ_TEMPO_GLIDE &&
+            kotlin.math.abs(startTempoRatio - 1.0f) > 0.004f
+        val mixBadge = aiPlan?.transitionBadge
+
         _state.update {
             it.copy(
                 isCrossfading = true,
-                preloadedNextTrackTitle = deck.track.title
+                preloadedNextTrackTitle = deck.track.title,
+                activeAiMixBadge = mixBadge
             )
         }
 
@@ -1226,26 +1310,42 @@ class AuraPlayerController(
             val nextPlayer = deck.player
             var uiFlipped = false
             try {
-                val safeDurationMs = crossfadeMs.coerceIn(700L, 6000L)
+                val safeDurationMs = crossfadeMs.coerceIn(700L, 10_000L)
                 val stepMs = 25L
-                val steps = (safeDurationMs / stepMs).toInt().coerceIn(20, 240)
+                val steps = (safeDurationMs / stepMs).toInt().coerceIn(20, 400)
                 val initialOutVol = ctrl.volume.coerceIn(0.15f, 1.0f)
+                val baseSpeed = _state.value.playbackSpeed
 
                 nextPlayer.volume = 0f
-                nextPlayer.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
-                nextPlayer.seekTo(0L)
+                val initialIncomingSpeed = if (useTempoGlide) {
+                    com.example.ai.AiCrossfadeEngine.computeGlidedTempoSpeed(baseSpeed, startTempoRatio, 0f)
+                } else {
+                    baseSpeed
+                }
+                nextPlayer.playbackParameters = PlaybackParameters(initialIncomingSpeed)
+                nextPlayer.seekTo(entryOffsetMs)
                 nextPlayer.playWhenReady = true
                 nextPlayer.play()
 
                 for (i in 1..steps) {
                     if (!isActive || !isCrossfadingActive) return@launch
                     val t = i.toFloat() / steps.toFloat()
-                    // Equal-power trigonometric crossfade curve (prevents mid-transition dip)
-                    val outGain = (initialOutVol * cos(t * PI * 0.5).toFloat()).coerceIn(0f, 1f)
-                    val inGain = sin(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
+                    val (outGain, inGain) = com.example.ai.AiCrossfadeEngine.computeCurveGains(
+                        style = curveStyle,
+                        tRaw = t,
+                        initialOutVol = initialOutVol
+                    )
 
                     ctrl.volume = outGain
                     nextPlayer.volume = inGain
+                    if (useTempoGlide && (i % 4 == 0 || i == steps)) {
+                        val glidedSpeed = com.example.ai.AiCrossfadeEngine.computeGlidedTempoSpeed(
+                            baseSpeed = baseSpeed,
+                            startRatio = startTempoRatio,
+                            tRaw = t
+                        )
+                        nextPlayer.playbackParameters = PlaybackParameters(glidedSpeed)
+                    }
 
                     if (!uiFlipped && t >= 0.45f) {
                         uiFlipped = true
@@ -1351,10 +1451,12 @@ class AuraPlayerController(
                 } catch (_: Exception) {
                 }
                 isCrossfadingActive = false
+                activeAiCrossfadePlan = null
                 _state.update {
                     it.copy(
                         isCrossfading = false,
-                        preloadedNextTrackTitle = null
+                        preloadedNextTrackTitle = null,
+                        activeAiMixBadge = null
                     )
                 }
             }
@@ -1380,11 +1482,15 @@ class AuraPlayerController(
     }
 
     private fun cancelActiveCrossfade() {
+        aiCrossfadePlanJob?.cancel()
+        aiCrossfadePlanJob = null
+        aiPlanningPairKey = null
+        activeAiCrossfadePlan = null
         if (isCrossfadingActive || crossfadeJob?.isActive == true) {
             isCrossfadingActive = false
             crossfadeJob?.cancel()
             crossfadeJob = null
-            _state.update { it.copy(isCrossfading = false) }
+            _state.update { it.copy(isCrossfading = false, activeAiMixBadge = null) }
         }
     }
 

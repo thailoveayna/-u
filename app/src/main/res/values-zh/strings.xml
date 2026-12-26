@@ -43,6 +43,8 @@
     <string name="audio_output_label">音箱 / 音频输出</string>
     <string name="fade_toggle_title">平滑切歌过渡</string>
     <string name="fade_toggle_subtitle">剩余 30 秒预加载下一首伴奏并平滑衔接</string>
+    <string name="ai_crossfade_toggle_title">AI 智能混音切歌 (AutoMix)</string>
+    <string name="ai_crossfade_toggle_subtitle">AI 自动分析节奏 BPM、跳过开头静音并匹配最顺滑的过渡曲线</string>
     <string name="region_section_title">K 歌地区</string>
     <string name="location_prompt_title">为你推荐本地热门 K 歌</string>
     <string name="location_prompt_body">允许大致位置权限，AuraKaraoke 将推荐你所在地区的热门伴奏与 KTV 榜单。你也可以随时手动切换。</string>

@@ -381,6 +381,7 @@ fun ServerSettingsModal(
     onToggleLiquidGlass: (Boolean) -> Unit,
     onToggleFadeTransition: (Boolean) -> Unit,
     onSelectFadeDurationMs: (Int) -> Unit,
+    onToggleAiCrossfade: (Boolean) -> Unit = {},
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onCheckUpdatesNow: (String) -> Unit,
     onSaveGithubRepo: (String) -> Unit,
@@ -725,6 +726,41 @@ fun ServerSettingsModal(
                                         )
                                     }
                                 }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 30.dp, top = 6.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = AuraCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.ai_crossfade_toggle_title),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = InkPrimary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.ai_crossfade_toggle_subtitle),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = InkSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = visualEffects.aiCrossfadeEnabled,
+                                    onCheckedChange = onToggleAiCrossfade,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = AuraCyan
+                                    ),
+                                    modifier = Modifier.testTag("ai_crossfade_toggle_switch")
+                                )
                             }
                         }
 

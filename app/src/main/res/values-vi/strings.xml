@@ -43,6 +43,8 @@
     <string name="audio_output_label">Loa / Đầu ra âm thanh</string>
     <string name="fade_toggle_title">Chuyển bài mượt (Crossfade)</string>
     <string name="fade_toggle_subtitle">Tải trước beat kế tiếp ở 30s cuối để qua bài êm ái</string>
+    <string name="ai_crossfade_toggle_title">Nối bài bằng AI (AutoMix)</string>
+    <string name="ai_crossfade_toggle_subtitle">AI tự phân tích BPM, bỏ đoạn im lặng đầu bài và chọn đường trộn mượt nhất</string>
     <string name="region_section_title">Khu vực Karaoke</string>
     <string name="location_prompt_title">Bảng xếp hạng Karaoke theo quốc gia</string>
     <string name="location_prompt_body">Cho phép vị trí gần đúng để AuraKaraoke gợi ý các bài hát Karaoke và Beat thịnh hành tại quốc gia của bạn. Bạn luôn có thể đổi thủ công bất cứ lúc nào.</string>

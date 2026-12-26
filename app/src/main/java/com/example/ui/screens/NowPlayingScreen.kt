@@ -1015,7 +1015,7 @@ private fun AppleMinimalPlayerContent(
         ) {
             // Subtle Crossfade / 30s Preload Whisper Pill at top of artwork
             val statusLabel = when {
-                playerState.isCrossfading -> "Sync Crossfading…"
+                playerState.isCrossfading -> playerState.activeAiMixBadge ?: "✨ AI Crossfading…"
                 !playerState.preloadedNextTrackTitle.isNullOrBlank() -> "Up Next • ${playerState.preloadedNextTrackTitle}"
                 else -> null
             }

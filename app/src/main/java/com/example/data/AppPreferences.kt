@@ -13,7 +13,8 @@ data class VisualEffectsPrefs(
     val snowfallEnabled: Boolean = true,
     val liquidGlassEnabled: Boolean = true,
     val fadeTransitionEnabled: Boolean = true,
-    val fadeDurationMs: Int = 3000
+    val fadeDurationMs: Int = 3000,
+    val aiCrossfadeEnabled: Boolean = true
 )
 
 class AppPreferences(context: Context) {
@@ -27,7 +28,8 @@ class AppPreferences(context: Context) {
             snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, false),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
             fadeTransitionEnabled = prefs.getBoolean(KEY_FADE_ENABLED, true),
-            fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 3000).coerceIn(600, 12_000)
+            fadeDurationMs = prefs.getInt(KEY_FADE_DURATION_MS, 3000).coerceIn(600, 12_000),
+            aiCrossfadeEnabled = prefs.getBoolean(KEY_AI_CROSSFADE_ENABLED, true)
         )
     )
     val visualEffects: StateFlow<VisualEffectsPrefs> = _visualEffects.asStateFlow()
@@ -103,9 +105,14 @@ class AppPreferences(context: Context) {
     }
 
     fun setFadeDurationMs(durationMs: Int) {
-        val clamped = durationMs.coerceIn(600, 6000)
+        val clamped = durationMs.coerceIn(600, 12_000)
         prefs.edit().putInt(KEY_FADE_DURATION_MS, clamped).apply()
         _visualEffects.update { it.copy(fadeDurationMs = clamped) }
+    }
+
+    fun setAiCrossfadeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AI_CROSSFADE_ENABLED, enabled).apply()
+        _visualEffects.update { it.copy(aiCrossfadeEnabled = enabled) }
     }
 
     fun setSelectedRegionCode(code: String) {
@@ -419,6 +426,7 @@ class AppPreferences(context: Context) {
         private const val KEY_LIQUID_GLASS = "liquid_glass_enabled"
         private const val KEY_FADE_ENABLED = "fade_transition_enabled"
         private const val KEY_FADE_DURATION_MS = "fade_duration_ms"
+        private const val KEY_AI_CROSSFADE_ENABLED = "ai_crossfade_enabled"
         private const val KEY_REGION_CODE = "selected_region_code"
         private const val KEY_HOME_CACHE_PREFIX = "home_feed_cache_"
         private const val KEY_GITHUB_UPDATE_REPO = "github_update_repo"
