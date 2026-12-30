@@ -1506,10 +1506,11 @@ private fun AuraMusicAppShell(
             }
 
             trackForShareCardModal?.let { shareTrack ->
-                val suggestedLine = remember(lyricsState, playerState.positionMs) {
+                val suggestedLine = remember(shareTrack.id, lyricsState) {
+                    val livePosMs = viewModel.playbackProgress.value.positionMs
                     val synced = lyricsState as? com.example.model.LyricsState.Synced
                     if (synced != null && synced.lines.isNotEmpty()) {
-                        synced.lines.lastOrNull { it.timeMs <= playerState.positionMs }?.text
+                        synced.lines.lastOrNull { it.timeMs <= livePosMs }?.text
                             ?: synced.lines.firstOrNull()?.text
                     } else null
                 }

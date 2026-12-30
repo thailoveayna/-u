@@ -594,28 +594,10 @@ fun NowPlayingScreen(
 
                         if (activeTab == PlayerTab.LYRICS) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            val trackBgColor = Color.White.copy(alpha = 0.16f)
-                            val fillColor = Color.White.copy(alpha = 0.88f)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.5.dp)
-                                    .drawBehind {
-                                        val r = size.height / 2f
-                                        drawRoundRect(
-                                            color = trackBgColor,
-                                            cornerRadius = CornerRadius(r, r)
-                                        )
-                                        val progress = (playerState.positionMs.toFloat() / playerState.durationMs.coerceAtLeast(1L).toFloat())
-                                            .coerceIn(0f, 1f)
-                                        if (progress > 0f) {
-                                            drawRoundRect(
-                                                color = fillColor,
-                                                size = Size(width = size.width * progress, height = size.height),
-                                                cornerRadius = CornerRadius(r, r)
-                                            )
-                                        }
-                                    }
+                            IsolatedHeaderProgressBar(
+                                progressState = progressState,
+                                fallbackPositionMs = playerState.positionMs,
+                                fallbackDurationMs = playerState.durationMs
                             )
                         }
                     }
@@ -718,101 +700,28 @@ fun NowPlayingScreen(
                                 onPlayFromContextQueue = onPlayFromContextQueue
                             )
 
-                            PlayerTab.LYRICS -> {
-                                val singVocalLevel = if (vocalRemoverSettings.enabled) {
-                                    (1f - vocalRemoverSettings.strength).coerceIn(0f, 0.85f)
-                                } else {
-                                    1f
-                                }
-                                val showYouTubeVideoStage = isKaraokeMode &&
-                                    playerState.isVideoModeActive &&
-                                    track.isYouTubeVideo
-                                if (showYouTubeVideoStage) {
-                                    if (isVideoFullscreen) {
-                                        KaraokeVideoStageView(
-                                            track = track,
-                                            isPlaying = playerState.isPlaying,
-                                            isBuffering = playerState.isBuffering,
-                                            isLoadingVideoStream = playerState.isLoadingVideoStream,
-                                            positionMs = playerState.positionMs,
-                                            durationMs = playerState.durationMs,
-                                            isFullscreen = true,
-                                            onTogglePlayPause = onTogglePlayPause,
-                                            onSeekTo = onSeekTo,
-                                            onToggleFullscreen = { isVideoFullscreen = false },
-                                            onExitVideoMode = onToggleVideoMode,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Column(
-                                            modifier = Modifier.fillMaxSize(),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            KaraokeVideoStageView(
-                                                track = track,
-                                                isPlaying = playerState.isPlaying,
-                                                isBuffering = playerState.isBuffering,
-                                                isLoadingVideoStream = playerState.isLoadingVideoStream,
-                                                positionMs = playerState.positionMs,
-                                                durationMs = playerState.durationMs,
-                                                isFullscreen = false,
-                                                onTogglePlayPause = onTogglePlayPause,
-                                                onSeekTo = onSeekTo,
-                                                onToggleFullscreen = { isVideoFullscreen = true },
-                                                onExitVideoMode = onToggleVideoMode,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxWidth()
-                                            ) {
-                                                AppleMusicLyricsStage(
-                                                    track = track,
-                                                    lyricsState = lyricsState,
-                                                    positionMs = (playerState.positionMs + karaokeStageState.lyricOffsetMs).coerceAtLeast(0L),
-                                                    accent = accent,
-                                                    onSeekTo = onSeekTo,
-                                                    onRetry = onRetryLyrics,
-                                                    isPlaying = playerState.isPlaying,
-                                                    isBuffering = playerState.isBuffering,
-                                                    playbackSpeed = playerState.playbackSpeed,
-                                                    isTapSyncMode = karaokeStageState.isTapSyncMode,
-                                                    onSyncLineAt = onSyncLineAt,
-                                                    showRomanization = showRomanization,
-                                                    onToggleRomanization = onToggleRomanization,
-                                                    onFindOtherLyrics = onOpenFindOtherLyrics,
-                                                    singEnabled = vocalRemoverSettings.enabled,
-                                                    singVocalLevel = singVocalLevel,
-                                                    onToggleSing = onToggleVocalRemover,
-                                                    onSingVocalLevelChange = onSingVocalLevelChange
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    AppleMusicLyricsStage(
-                                        track = track,
-                                        lyricsState = lyricsState,
-                                        positionMs = (playerState.positionMs + if (isKaraokeMode) karaokeStageState.lyricOffsetMs else 0L).coerceAtLeast(0L),
-                                        accent = accent,
-                                        onSeekTo = onSeekTo,
-                                        onRetry = onRetryLyrics,
-                                        isPlaying = playerState.isPlaying,
-                                        isBuffering = playerState.isBuffering,
-                                        playbackSpeed = playerState.playbackSpeed,
-                                        isTapSyncMode = isKaraokeMode && karaokeStageState.isTapSyncMode,
-                                        onSyncLineAt = if (isKaraokeMode) onSyncLineAt else null,
-                                        showRomanization = showRomanization,
-                                        onToggleRomanization = onToggleRomanization,
-                                        onFindOtherLyrics = onOpenFindOtherLyrics,
-                                        singEnabled = vocalRemoverSettings.enabled,
-                                        singVocalLevel = singVocalLevel,
-                                        onToggleSing = onToggleVocalRemover,
-                                        onSingVocalLevelChange = onSingVocalLevelChange
-                                    )
-                                }
-                            }
+                            PlayerTab.LYRICS -> IsolatedLiveLyricsAndVideoStage(
+                                track = track,
+                                playerState = playerState,
+                                lyricsState = lyricsState,
+                                accent = accent,
+                                isKaraokeMode = isKaraokeMode,
+                                vocalRemoverSettings = vocalRemoverSettings,
+                                karaokeStageState = karaokeStageState,
+                                isVideoFullscreen = isVideoFullscreen,
+                                showRomanization = showRomanization,
+                                progressState = progressState,
+                                onTogglePlayPause = onTogglePlayPause,
+                                onSeekTo = onSeekTo,
+                                onRetryLyrics = onRetryLyrics,
+                                onToggleFullscreen = { isVideoFullscreen = it },
+                                onToggleVideoMode = onToggleVideoMode,
+                                onSyncLineAt = onSyncLineAt,
+                                onToggleRomanization = onToggleRomanization,
+                                onOpenFindOtherLyrics = onOpenFindOtherLyrics,
+                                onToggleVocalRemover = onToggleVocalRemover,
+                                onSingVocalLevelChange = onSingVocalLevelChange
+                            )
                         }
                     }
                 }
@@ -1359,12 +1268,13 @@ private fun AppleMinimalPlayerContent(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // 2. Single-Line Inline Live Synced Lyric Preview directly above seek bar (tap to open full lyrics)
-            InlineMinimalLyricLine(
+            // 2. Single-Line Inline Live Synced Lyric Preview directly above seek bar (isolated leaf)
+            IsolatedInlineMinimalLyricLine(
+                progressState = progressState,
+                fallbackPositionMs = playerState.positionMs,
                 lyricsState = lyricsState,
-                positionMs = displayedPosMs,
                 onExpandLyrics = onOpenLyrics,
-                isPlaying = playerState.isPlaying && !isDraggingSlider,
+                isPlaying = playerState.isPlaying,
                 isBuffering = playerState.isBuffering,
                 playbackSpeed = playerState.playbackSpeed,
                 accent = accent,
@@ -1390,110 +1300,23 @@ private fun AppleMinimalPlayerContent(
                 onOpenAudioOutput = onOpenAudioOutput
             )
 
-            // 4b. Upcoming Track Transition Notification Banner right below the waveform seek bar
-            val upcomingNextTrack = remember(
-                playerState.queue,
-                playerState.currentIndex,
-                playerState.repeatMode
-            ) {
-                if (playerState.repeatMode == RepeatMode.ONE || playerState.queue.isEmpty()) {
-                    null
-                } else {
-                    val nextIdx = playerState.currentIndex + 1
-                    when {
-                        nextIdx in playerState.queue.indices -> playerState.queue[nextIdx]
-                        playerState.repeatMode == RepeatMode.ALL && playerState.queue.isNotEmpty() -> playerState.queue.first()
-                        else -> null
-                    }
+            // 4b. Upcoming Track Transition Notification Banner (isolated leaf collecting progressState)
+            IsolatedUpcomingTrackBanner(
+                progressState = progressState,
+                fallbackPositionMs = playerState.positionMs,
+                fallbackDurationMs = durationMs,
+                queue = playerState.queue,
+                currentIndex = playerState.currentIndex,
+                repeatMode = playerState.repeatMode,
+                isCrossfading = playerState.isCrossfading,
+                activeAiMixBadge = playerState.activeAiMixBadge,
+                preloadedNextTrackTitle = playerState.preloadedNextTrackTitle,
+                onSkipNext = {
+                    onSwipeDirectionChange(1)
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSkipNext()
                 }
-            }
-            val upcomingRemainingSec = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
-            val showUpcomingBanner = playerState.isCrossfading ||
-                (durationMs > 15_000L && remainingMs in 1L..25_000L &&
-                    (upcomingNextTrack != null || !playerState.preloadedNextTrackTitle.isNullOrBlank()))
-            val upcomingDisplayTitle = upcomingNextTrack?.title
-                ?: playerState.preloadedNextTrackTitle.orEmpty()
-            val upcomingDisplayArtist = upcomingNextTrack?.artist.orEmpty()
-
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showUpcomingBanner && upcomingDisplayTitle.isNotBlank(),
-                enter = fadeIn(tween(260)) + androidx.compose.animation.expandVertically(tween(260)),
-                exit = fadeOut(tween(200)) + androidx.compose.animation.shrinkVertically(tween(200)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp)
-            ) {
-                val bannerText = when {
-                    playerState.isCrossfading && !playerState.activeAiMixBadge.isNullOrBlank() ->
-                        "${playerState.activeAiMixBadge} • $upcomingDisplayTitle"
-                    playerState.isCrossfading ->
-                        stringResource(R.string.upcoming_crossfading_notice, upcomingDisplayTitle)
-                    else ->
-                        stringResource(R.string.upcoming_next_track_notice, upcomingRemainingSec, upcomingDisplayTitle)
-                }
-                val badgeTint = if (playerState.isCrossfading) Color(0xFFFFD54F) else AuraChampagne
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidBackdropGlass(
-                            shape = RoundedCornerShape(16.dp),
-                            cornerRadius = 16.dp,
-                            blurRadius = 6.dp,
-                            refractionHeight = 10.dp,
-                            refractionAmount = 18.dp,
-                            surfaceTint = if (playerState.isCrossfading) {
-                                Color(0x4AD91E2A)
-                            } else {
-                                Color(0x30101420)
-                            },
-                            fallbackColor = Color(0xCC161822),
-                            borderHighlightAlpha = if (playerState.isCrossfading) 0.70f else 0.52f,
-                            accentBorderTint = badgeTint,
-                            overscanMargin = 10.dp
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable {
-                            onSwipeDirectionChange(1)
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSkipNext()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("upcoming_track_transition_banner")
-                ) {
-                    Icon(
-                        imageVector = if (playerState.isCrossfading) Icons.Default.AutoAwesome else Icons.Default.SkipNext,
-                        contentDescription = null,
-                        tint = badgeTint,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = bannerText,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (upcomingDisplayArtist.isNotBlank()) {
-                            Text(
-                                text = upcomingDisplayArtist,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.76f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = null,
-                        tint = badgeTint.copy(alpha = 0.90f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -1875,6 +1698,302 @@ private fun DockMinimalCircleButton(
         contentAlignment = Alignment.Center
     ) {
         content()
+    }
+}
+
+@Composable
+private fun IsolatedHeaderProgressBar(
+    progressState: kotlinx.coroutines.flow.StateFlow<com.example.player.PlaybackProgress>?,
+    fallbackPositionMs: Long,
+    fallbackDurationMs: Long
+) {
+    val liveProgress = progressState?.collectAsStateWithLifecycle()?.value
+    val posMs = liveProgress?.positionMs ?: fallbackPositionMs
+    val durMs = (liveProgress?.durationMs?.takeIf { it > 0L } ?: fallbackDurationMs).coerceAtLeast(1L)
+    val trackBgColor = Color.White.copy(alpha = 0.16f)
+    val fillColor = Color.White.copy(alpha = 0.88f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.5.dp)
+            .drawBehind {
+                val r = size.height / 2f
+                drawRoundRect(
+                    color = trackBgColor,
+                    cornerRadius = CornerRadius(r, r)
+                )
+                val progress = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                if (progress > 0f) {
+                    drawRoundRect(
+                        color = fillColor,
+                        size = Size(width = size.width * progress, height = size.height),
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                }
+            }
+    )
+}
+
+@Composable
+private fun IsolatedLiveLyricsAndVideoStage(
+    track: Track,
+    playerState: PlayerState,
+    lyricsState: LyricsState,
+    accent: Color,
+    isKaraokeMode: Boolean,
+    vocalRemoverSettings: VocalRemoverSettings,
+    karaokeStageState: KaraokeStageState,
+    isVideoFullscreen: Boolean,
+    showRomanization: Boolean,
+    progressState: kotlinx.coroutines.flow.StateFlow<com.example.player.PlaybackProgress>?,
+    onTogglePlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onRetryLyrics: () -> Unit,
+    onToggleFullscreen: (Boolean) -> Unit,
+    onToggleVideoMode: () -> Unit,
+    onSyncLineAt: (Long) -> Unit,
+    onToggleRomanization: (Boolean) -> Unit,
+    onOpenFindOtherLyrics: () -> Unit,
+    onToggleVocalRemover: () -> Unit,
+    onSingVocalLevelChange: (Float) -> Unit
+) {
+    val liveProgress = progressState?.collectAsStateWithLifecycle()?.value
+    val livePositionMs = liveProgress?.positionMs ?: playerState.positionMs
+    val liveDurationMs = (liveProgress?.durationMs?.takeIf { it > 0L } ?: playerState.durationMs).coerceAtLeast(0L)
+
+    val singVocalLevel = if (vocalRemoverSettings.enabled) {
+        (1f - vocalRemoverSettings.strength).coerceIn(0f, 0.85f)
+    } else {
+        1f
+    }
+    val showYouTubeVideoStage = isKaraokeMode &&
+        playerState.isVideoModeActive &&
+        track.isYouTubeVideo
+    if (showYouTubeVideoStage) {
+        if (isVideoFullscreen) {
+            KaraokeVideoStageView(
+                track = track,
+                isPlaying = playerState.isPlaying,
+                isBuffering = playerState.isBuffering,
+                isLoadingVideoStream = playerState.isLoadingVideoStream,
+                positionMs = livePositionMs,
+                durationMs = liveDurationMs,
+                isFullscreen = true,
+                onTogglePlayPause = onTogglePlayPause,
+                onSeekTo = onSeekTo,
+                onToggleFullscreen = { onToggleFullscreen(false) },
+                onExitVideoMode = onToggleVideoMode,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                KaraokeVideoStageView(
+                    track = track,
+                    isPlaying = playerState.isPlaying,
+                    isBuffering = playerState.isBuffering,
+                    isLoadingVideoStream = playerState.isLoadingVideoStream,
+                    positionMs = livePositionMs,
+                    durationMs = liveDurationMs,
+                    isFullscreen = false,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSeekTo = onSeekTo,
+                    onToggleFullscreen = { onToggleFullscreen(true) },
+                    onExitVideoMode = onToggleVideoMode,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    AppleMusicLyricsStage(
+                        track = track,
+                        lyricsState = lyricsState,
+                        positionMs = (livePositionMs + karaokeStageState.lyricOffsetMs).coerceAtLeast(0L),
+                        accent = accent,
+                        onSeekTo = onSeekTo,
+                        onRetry = onRetryLyrics,
+                        isPlaying = playerState.isPlaying,
+                        isBuffering = playerState.isBuffering,
+                        playbackSpeed = playerState.playbackSpeed,
+                        isTapSyncMode = karaokeStageState.isTapSyncMode,
+                        onSyncLineAt = onSyncLineAt,
+                        showRomanization = showRomanization,
+                        onToggleRomanization = onToggleRomanization,
+                        onFindOtherLyrics = onOpenFindOtherLyrics,
+                        singEnabled = vocalRemoverSettings.enabled,
+                        singVocalLevel = singVocalLevel,
+                        onToggleSing = onToggleVocalRemover,
+                        onSingVocalLevelChange = onSingVocalLevelChange
+                    )
+                }
+            }
+        }
+    } else {
+        AppleMusicLyricsStage(
+            track = track,
+            lyricsState = lyricsState,
+            positionMs = (livePositionMs + if (isKaraokeMode) karaokeStageState.lyricOffsetMs else 0L).coerceAtLeast(0L),
+            accent = accent,
+            onSeekTo = onSeekTo,
+            onRetry = onRetryLyrics,
+            isPlaying = playerState.isPlaying,
+            isBuffering = playerState.isBuffering,
+            playbackSpeed = playerState.playbackSpeed,
+            isTapSyncMode = isKaraokeMode && karaokeStageState.isTapSyncMode,
+            onSyncLineAt = if (isKaraokeMode) onSyncLineAt else null,
+            showRomanization = showRomanization,
+            onToggleRomanization = onToggleRomanization,
+            onFindOtherLyrics = onOpenFindOtherLyrics,
+            singEnabled = vocalRemoverSettings.enabled,
+            singVocalLevel = singVocalLevel,
+            onToggleSing = onToggleVocalRemover,
+            onSingVocalLevelChange = onSingVocalLevelChange
+        )
+    }
+}
+
+@Composable
+private fun IsolatedInlineMinimalLyricLine(
+    progressState: kotlinx.coroutines.flow.StateFlow<com.example.player.PlaybackProgress>?,
+    fallbackPositionMs: Long,
+    lyricsState: LyricsState,
+    onExpandLyrics: () -> Unit,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    playbackSpeed: Float,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    val liveProgress = progressState?.collectAsStateWithLifecycle()?.value
+    val livePositionMs = liveProgress?.positionMs ?: fallbackPositionMs
+    InlineMinimalLyricLine(
+        lyricsState = lyricsState,
+        positionMs = livePositionMs,
+        onExpandLyrics = onExpandLyrics,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+        playbackSpeed = playbackSpeed,
+        accent = accent,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun IsolatedUpcomingTrackBanner(
+    progressState: kotlinx.coroutines.flow.StateFlow<com.example.player.PlaybackProgress>?,
+    fallbackPositionMs: Long,
+    fallbackDurationMs: Long,
+    queue: List<Track>,
+    currentIndex: Int,
+    repeatMode: RepeatMode,
+    isCrossfading: Boolean,
+    activeAiMixBadge: String?,
+    preloadedNextTrackTitle: String?,
+    onSkipNext: () -> Unit
+) {
+    val liveProgress = progressState?.collectAsStateWithLifecycle()?.value
+    val durationMs = (liveProgress?.durationMs?.takeIf { it > 0L } ?: fallbackDurationMs).coerceAtLeast(1L)
+    val posMs = (liveProgress?.positionMs ?: fallbackPositionMs).coerceIn(0L, durationMs)
+    val remainingMs = (durationMs - posMs).coerceAtLeast(0L)
+
+    val upcomingNextTrack = remember(queue, currentIndex, repeatMode) {
+        if (repeatMode == RepeatMode.ONE || queue.isEmpty()) {
+            null
+        } else {
+            val nextIdx = currentIndex + 1
+            when {
+                nextIdx in queue.indices -> queue[nextIdx]
+                repeatMode == RepeatMode.ALL && queue.isNotEmpty() -> queue.first()
+                else -> null
+            }
+        }
+    }
+    val upcomingRemainingSec = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+    val showUpcomingBanner = isCrossfading ||
+        (durationMs > 15_000L && remainingMs in 1L..25_000L &&
+            (upcomingNextTrack != null || !preloadedNextTrackTitle.isNullOrBlank()))
+    val upcomingDisplayTitle = upcomingNextTrack?.title
+        ?: preloadedNextTrackTitle.orEmpty()
+    val upcomingDisplayArtist = upcomingNextTrack?.artist.orEmpty()
+
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showUpcomingBanner && upcomingDisplayTitle.isNotBlank(),
+        enter = fadeIn(tween(260)) + androidx.compose.animation.expandVertically(tween(260)),
+        exit = fadeOut(tween(200)) + androidx.compose.animation.shrinkVertically(tween(200)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+    ) {
+        val bannerText = when {
+            isCrossfading && !activeAiMixBadge.isNullOrBlank() ->
+                "$activeAiMixBadge • $upcomingDisplayTitle"
+            isCrossfading ->
+                stringResource(R.string.upcoming_crossfading_notice, upcomingDisplayTitle)
+            else ->
+                stringResource(R.string.upcoming_next_track_notice, upcomingRemainingSec, upcomingDisplayTitle)
+        }
+        val badgeTint = if (isCrossfading) Color(0xFFFFD54F) else AuraChampagne
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidBackdropGlass(
+                    shape = RoundedCornerShape(16.dp),
+                    cornerRadius = 16.dp,
+                    blurRadius = 6.dp,
+                    refractionHeight = 10.dp,
+                    refractionAmount = 18.dp,
+                    surfaceTint = if (isCrossfading) {
+                        Color(0x4AD91E2A)
+                    } else {
+                        Color(0x30101420)
+                    },
+                    fallbackColor = Color(0xCC161822),
+                    borderHighlightAlpha = if (isCrossfading) 0.70f else 0.52f,
+                    accentBorderTint = badgeTint,
+                    overscanMargin = 10.dp
+                )
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onSkipNext)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("upcoming_track_transition_banner")
+        ) {
+            Icon(
+                imageVector = if (isCrossfading) Icons.Default.AutoAwesome else Icons.Default.SkipNext,
+                contentDescription = null,
+                tint = badgeTint,
+                modifier = Modifier.size(16.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = bannerText,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (upcomingDisplayArtist.isNotBlank()) {
+                    Text(
+                        text = upcomingDisplayArtist,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.76f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Default.SkipNext,
+                contentDescription = null,
+                tint = badgeTint.copy(alpha = 0.90f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 
