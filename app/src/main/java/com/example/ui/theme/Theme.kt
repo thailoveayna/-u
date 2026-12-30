@@ -26,16 +26,16 @@ private val AuraDarkColorScheme = darkColorScheme(
     surfaceVariant = ObsidianSurface,
     onSurfaceVariant = InkSecondary,
     outline = GlassBorderSubtle,
-    outlineVariant = Color(0x18F5D08A),
+    outlineVariant = Color(0x14FFFFFF),
     error = AuraCoral,
     onError = Color.White
 )
 
 private val AuraShapes = Shapes(
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(22.dp),
-    large = RoundedCornerShape(28.dp),
-    extraLarge = RoundedCornerShape(34.dp)
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable

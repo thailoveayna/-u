@@ -1,8 +1,12 @@
 package com.example.data
 
+import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
+import androidx.compose.runtime.Immutable
 import com.example.model.AppLanguage
 import com.example.player.AiLosslessMode
+import com.example.player.AudioSpectrumBus
 import com.example.player.EqualizerPreset
 import com.example.player.EqualizerSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,9 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+@Immutable
 data class VisualEffectsPrefs(
-    val snowfallEnabled: Boolean = true,
-    val liquidGlassEnabled: Boolean = true,
+    val snowfallEnabled: Boolean = false,
+    val liquidGlassEnabled: Boolean = false,
     val glassTransparency: Float = 0.55f,
     val fadeTransitionEnabled: Boolean = true,
     val fadeDurationMs: Int = 3000,
@@ -27,10 +32,17 @@ class AppPreferences(context: Context) {
         Context.MODE_PRIVATE
     )
 
+    val isLowEndDevice: Boolean = Companion.initializeDeviceTier(context)
+    private val defaultLiquidGlassEnabled: Boolean = !isLowEndDevice
+
     private val _visualEffects = MutableStateFlow(
         VisualEffectsPrefs(
-            snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, true),
-            liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true),
+            snowfallEnabled = prefs.getBoolean(KEY_SNOWFALL, false),
+            liquidGlassEnabled = if (prefs.contains(KEY_LIQUID_GLASS)) {
+                prefs.getBoolean(KEY_LIQUID_GLASS, defaultLiquidGlassEnabled)
+            } else {
+                defaultLiquidGlassEnabled
+            },
             glassTransparency = prefs.getFloat(KEY_GLASS_TRANSPARENCY, 0.55f)
                 .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.55f },
             fadeTransitionEnabled = prefs.getBoolean(KEY_FADE_ENABLED, true),
@@ -446,6 +458,55 @@ class AppPreferences(context: Context) {
     }
 
     companion object {
+        const val LOW_END_MEMORY_CLASS_MB = 256
+        const val LOW_END_CPU_CORE_THRESHOLD = 4
+
+        @Volatile
+        var isLowEndDeviceCached: Boolean = false
+            private set
+
+        /**
+         * Evaluates hardware tier using RAM class, low-RAM flag, API level (AGSL requires API 33+),
+         * and CPU core count. Pure function exposed for deterministic unit testing.
+         */
+        fun evaluateLowEndDevice(
+            isLowRamDevice: Boolean,
+            memoryClassMb: Int,
+            sdkInt: Int,
+            cpuCores: Int
+        ): Boolean {
+            return isLowRamDevice ||
+                memoryClassMb <= LOW_END_MEMORY_CLASS_MB ||
+                sdkInt < Build.VERSION_CODES.TIRAMISU ||
+                cpuCores <= LOW_END_CPU_CORE_THRESHOLD
+        }
+
+        /**
+         * Detects whether this device should default to flat zero-overdraw performance mode.
+         */
+        fun isLowEndDevice(context: Context): Boolean {
+            val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val isLowRam = am?.isLowRamDevice ?: false
+            val memoryClassMb = am?.memoryClass ?: LOW_END_MEMORY_CLASS_MB
+            val cpuCores = Runtime.getRuntime().availableProcessors()
+            return evaluateLowEndDevice(
+                isLowRamDevice = isLowRam,
+                memoryClassMb = memoryClassMb,
+                sdkInt = Build.VERSION.SDK_INT,
+                cpuCores = cpuCores
+            )
+        }
+
+        /**
+         * Computes and caches device tier once and synchronizes [AudioSpectrumBus.isLowEndDevice].
+         */
+        fun initializeDeviceTier(context: Context): Boolean {
+            val lowEnd = isLowEndDevice(context)
+            isLowEndDeviceCached = lowEnd
+            AudioSpectrumBus.isLowEndDevice = lowEnd
+            return lowEnd
+        }
+
         private const val PREFS_NAME = "aura_app_prefs"
         private const val KEY_FIRST_LAUNCH_DONE = "has_completed_first_launch"
         private const val KEY_LOCATION_PROMPTED = "has_prompted_location"

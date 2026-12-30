@@ -484,108 +484,73 @@ fun ServerSettingsModal(
                             )
                         }
 
-                        HorizontalDivider(color = GlassBorderSubtle)
+                        if (visualEffects.liquidGlassEnabled) {
+                            HorizontalDivider(color = GlassBorderSubtle)
 
-                        // Glass Transparency Fine-Tuning Slider (0% Frosted -> 100% Crystal Clear)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.glass_transparency_title),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = InkPrimary
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.glass_transparency_subtitle),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = InkSecondary
-                                    )
-                                }
-                                Text(
-                                    text = "${(visualEffects.glassTransparency * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AuraCyan,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(AuraCyan.copy(alpha = 0.16f))
-                                        .padding(horizontal = 9.dp, vertical = 3.dp)
-                                )
-                            }
-                            androidx.compose.material3.Slider(
-                                value = visualEffects.glassTransparency,
-                                onValueChange = onGlassTransparencyChange,
-                                valueRange = 0f..1f,
-                                colors = androidx.compose.material3.SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = AuraCyan,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.18f)
-                                ),
+                            // Glass Transparency Fine-Tuning Slider (0% Frosted -> 100% Crystal Clear)
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("glass_transparency_slider")
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(vertical = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text(
-                                    text = stringResource(R.string.glass_transparency_frosted),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = InkMuted
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.glass_transparency_title),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = InkPrimary
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.glass_transparency_subtitle),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = InkSecondary
+                                        )
+                                    }
+                                    Text(
+                                        text = "${(visualEffects.glassTransparency * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AuraCyan,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(AuraCyan.copy(alpha = 0.16f))
+                                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+                                androidx.compose.material3.Slider(
+                                    value = visualEffects.glassTransparency,
+                                    onValueChange = onGlassTransparencyChange,
+                                    valueRange = 0f..1f,
+                                    colors = androidx.compose.material3.SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = AuraCyan,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.18f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("glass_transparency_slider")
                                 )
-                                Text(
-                                    text = stringResource(R.string.glass_transparency_clear),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = InkMuted
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.glass_transparency_frosted),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = InkMuted
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.glass_transparency_clear),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = InkMuted
+                                    )
+                                }
                             }
-                        }
-
-                        HorizontalDivider(color = GlassBorderSubtle)
-
-                        // Tết Flying Red Envelopes Toggle
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AcUnit,
-                                contentDescription = null,
-                                tint = Color(0xFFFFD54F),
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.snowfall_toggle_title),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = InkPrimary
-                                )
-                                Text(
-                                    text = stringResource(R.string.snowfall_toggle_subtitle),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = InkSecondary
-                                )
-                            }
-                            Switch(
-                                checked = visualEffects.snowfallEnabled,
-                                onCheckedChange = onToggleSnowfall,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = accentColor
-                                ),
-                                modifier = Modifier.testTag("snowfall_toggle_switch")
-                            )
                         }
                     }
                 }

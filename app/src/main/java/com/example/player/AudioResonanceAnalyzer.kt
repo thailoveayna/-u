@@ -1,14 +1,19 @@
 package com.example.player
 
 import android.os.SystemClock
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -17,6 +22,7 @@ import kotlin.math.sqrt
  * Real-time audio spectrum energy frame computed directly from ExoPlayer's decoded PCM audio
  * stream — requires zero microphone or RECORD_AUDIO permissions.
  */
+@Immutable
 data class AudioSpectrumFrame(
     val level: Float = 0f,
     val bass: Float = 0f,
@@ -32,27 +38,81 @@ data class AudioSpectrumFrame(
 
 /**
  * In-process reactive bus streaming real-time audio energy from AuraPlaybackService to the UI.
+ * Analysis is strictly gated behind [shouldAnalyze] so the ExoPlayer audio thread executes
+ * zero PCM analysis when no live visualizer collector is attached or on low-end devices.
  */
 object AudioSpectrumBus {
     private val _spectrum = MutableStateFlow(AudioSpectrumFrame.SILENT)
     val spectrum: StateFlow<AudioSpectrumFrame> = _spectrum.asStateFlow()
 
-    /** True only while NowPlayingScreen is visibly mounted so audio thread does 0 extra work otherwise. */
+    private val activeCollectorCount = AtomicInteger(0)
+
+    /** True on low-RAM / older / quad-core devices where real-time PCM analysis is bypassed. */
+    @Volatile
+    var isLowEndDevice: Boolean = false
+
+    /** True only while an on-screen visualizer has explicitly registered an active collector. */
+    val hasActiveCollectors: Boolean
+        get() = activeCollectorCount.get() > 0
+
+    /**
+     * Legacy visibility flag preserved for backward compatibility. Even when set to true,
+     * PCM analysis only runs if [hasActiveCollectors] or a live [spectrum] collector exists
+     * on a non-low-end device.
+     */
     @Volatile
     var isVisualizerObserved: Boolean = false
+        set(value) {
+            field = value
+            if (!value && activeCollectorCount.get() <= 0) {
+                reset()
+            }
+        }
+
+    /** Single authoritative gate consulted by [ResonanceAudioProcessor] on every PCM buffer. */
+    val shouldAnalyze: Boolean
+        get() = !isLowEndDevice && (
+            activeCollectorCount.get() > 0 ||
+                (isVisualizerObserved && _spectrum.subscriptionCount.value > 0)
+            )
+
+    fun registerCollector() {
+        activeCollectorCount.incrementAndGet()
+    }
+
+    fun unregisterCollector() {
+        val remaining = activeCollectorCount.updateAndGet { current ->
+            if (current > 0) current - 1 else 0
+        }
+        if (remaining == 0 && !isVisualizerObserved) {
+            reset()
+        }
+    }
+
+    /**
+     * Lifecycle-safe collector flow that increments [hasActiveCollectors] only while actively
+     * collected on screen and resets to silence when collection ends.
+     */
+    fun observeSpectrum(): Flow<AudioSpectrumFrame> =
+        spectrum
+            .onStart { registerCollector() }
+            .onCompletion { unregisterCollector() }
 
     fun update(frame: AudioSpectrumFrame) {
+        if (!shouldAnalyze) return
         _spectrum.value = frame
     }
 
     fun reset() {
-        _spectrum.value = AudioSpectrumFrame.SILENT
+        if (_spectrum.value !== AudioSpectrumFrame.SILENT) {
+            _spectrum.value = AudioSpectrumFrame.SILENT
+        }
     }
 }
 
 /**
  * Pass-through ExoPlayer AudioProcessor that analyzes 16-bit PCM audio frames in real time
- * to drive resonant seek-bar waveforms, pulsing play halos, and liquid-glass artwork ripples.
+ * ONLY when [AudioSpectrumBus.shouldAnalyze] is true (live visualizer subscribed on a capable device).
  */
 @UnstableApi
 class ResonanceAudioProcessor : BaseAudioProcessor() {
@@ -64,6 +124,7 @@ class ResonanceAudioProcessor : BaseAudioProcessor() {
     private var smoothBass = 0f
     private var smoothMid = 0f
     private var smoothHigh = 0f
+    private var hadRecentAnalysis = false
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         return if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) {
@@ -77,17 +138,31 @@ class ResonanceAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        if (AudioSpectrumBus.isVisualizerObserved) {
+        if (AudioSpectrumBus.shouldAnalyze) {
             val now = SystemClock.elapsedRealtime()
             if (now - lastEmitTimeMs >= 42L) {
                 lastEmitTimeMs = now
+                hadRecentAnalysis = true
                 analyzePcm16(inputBuffer)
             }
+        } else if (hadRecentAnalysis) {
+            hadRecentAnalysis = false
+            resetFilterState()
+            AudioSpectrumBus.reset()
         }
 
         val outputBuffer = replaceOutputBuffer(remaining)
         outputBuffer.put(inputBuffer)
         outputBuffer.flip()
+    }
+
+    private fun resetFilterState() {
+        lpLow = 0f
+        lpMid = 0f
+        smoothLevel = 0f
+        smoothBass = 0f
+        smoothMid = 0f
+        smoothHigh = 0f
     }
 
     private fun analyzePcm16(buffer: ByteBuffer) {
@@ -170,12 +245,8 @@ class ResonanceAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        lpLow = 0f
-        lpMid = 0f
-        smoothLevel = 0f
-        smoothBass = 0f
-        smoothMid = 0f
-        smoothHigh = 0f
+        hadRecentAnalysis = false
+        resetFilterState()
         AudioSpectrumBus.reset()
     }
 

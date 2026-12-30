@@ -2,23 +2,23 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Obsidian Aurora Editorial Canvas — Warm Velvet Midnight Plum-Black (Distinct from cold slate themes)
-val ObsidianBase = Color(0xFF07050B)
-val ObsidianElevated = Color(0xFF110E19)
-val ObsidianSurface = Color(0xFF191525)
+// Spotify-Inspired Crisp Dark Base Surfaces
+val ObsidianBase = Color(0xFF121212)
+val ObsidianElevated = Color(0xFF181818)
+val ObsidianSurface = Color(0xFF282828)
 
-// Sculpted Editorial Card Surfaces & Gilded Hairline Glass Tokens
-val GlassFillLight = Color(0xD4141020)      // Warm plum-obsidian translucent card
-val GlassFillMedium = Color(0xE61D172B)     // Elevated velvet editorial surface
-val GlassFillDark = Color(0xD40A0812)       // Deep midnight sculpted chrome
-val GlassBorderSubtle = Color(0x22F5D08A)   // Delicate champagne-gold hairline border
-val GlassBorderBright = Color(0x4DF5D08A)   // Luminous gilded rim highlight
-val GlassSpecularTop = Color(0x22FFF6E5)    // Warm ivory top rim sheen
+// Flat / Optional Glass Card Surfaces & Hairline Borders
+val GlassFillLight = Color(0xFF181818)      // Elevated flat card surface
+val GlassFillMedium = Color(0xFF282828)     // Prominent elevated control surface
+val GlassFillDark = Color(0xE6121212)       // Dark dock / chrome backing
+val GlassBorderSubtle = Color(0x14FFFFFF)   // Delicate neutral hairline border
+val GlassBorderBright = Color(0x2EFFFFFF)   // Subtle rim highlight
+val GlassSpecularTop = Color(0x14FFFFFF)    // Subtle top rim sheen
 
-// Editorial Ink & Text Hierarchy
-val InkPrimary = Color(0xFFFBF8F3)          // Warm pearl ivory
-val InkSecondary = Color(0xFFB8B0C6)        // Soft lavender-stone
-val InkMuted = Color(0xFF7D758E)            // Muted twilight plum
+// Clean Neutral Ink & Text Hierarchy
+val InkPrimary = Color(0xFFFFFFFF)          // Crisp white primary text
+val InkSecondary = Color(0xFFB3B3B3)        // Spotify secondary gray
+val InkMuted = Color(0xFF7A7A7A)            // Muted tertiary gray
 
 // Signature Obsidian Aurora Editorial Accents
 val AuraChampagne = Color(0xFFF5D08A)       // Signature champagne gold highlight

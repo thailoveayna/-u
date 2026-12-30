@@ -107,7 +107,6 @@ import com.example.ui.components.AuraAiDjModal
 import com.example.ui.components.AuraMotion
 import com.example.ui.components.BackupImportConfirmModal
 import com.example.ui.components.ChristmasFairyLightsBar
-import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.DaylistDetailModal
 import com.example.ui.components.EqualizerModal
 import com.example.ui.components.FindOtherLyricsModal
@@ -768,16 +767,11 @@ private fun AuraMusicAppShell(
                             shape = RoundedCornerShape(shellCornerRadius)
                             clip = p > 0.01f
                         }
-                        .liquidBackdropSource(shellBackdrop)
+                        .then(if (visualEffects.liquidGlassEnabled) Modifier.liquidBackdropSource(shellBackdrop) else Modifier)
                 ) {
                     AmbientGlowBackground(
                         palette = playerState.ambientPalette,
                         intensity = 0.85f
-                    )
-
-                    ChristmasSnowfallOverlay(
-                        visible = visualEffects.snowfallEnabled && !isNowPlayingMostlyOpen,
-                        modifier = Modifier.fillMaxSize()
                     )
 
                     Row(modifier = Modifier.fillMaxSize()) {
@@ -1054,6 +1048,7 @@ private fun AuraMusicAppShell(
                                     onToggleLike = { playerState.currentTrack?.let(viewModel::toggleLike) },
                                     onSkipNext = viewModel::skipNext,
                                     onSkipPrevious = viewModel::skipPrevious,
+                                    progressState = viewModel.playbackProgress,
                                     modifier = Modifier
                                         .padding(horizontal = 16.dp)
                                         .then(
@@ -1214,6 +1209,14 @@ private fun AuraMusicAppShell(
                                     context.getString(R.string.autoplay_off_toast)
                                 )
                             },
+                            progressState = viewModel.playbackProgress,
+                            onClearUserQueue = viewModel::clearUserQueue,
+                            onRemoveFromUserQueue = viewModel::removeFromUserQueue,
+                            onMoveUserQueueItem = viewModel::moveUserQueueItem,
+                            onRemoveFromContextQueue = viewModel::removeFromContextQueue,
+                            onMoveContextQueueItem = viewModel::moveContextQueueItem,
+                            onPlayFromUserQueue = viewModel::playFromUserQueue,
+                            onPlayFromContextQueue = viewModel::playFromContextQueue,
                             listeningHistory = listeningHistory,
                             onPlayHistoryTrack = { t, list ->
                                 playTrackForActiveMode(t, list, QueueContext.DISCOVERY, null)

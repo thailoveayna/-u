@@ -74,7 +74,6 @@ import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.KtvNeonMagenta
 import com.example.ui.components.KtvPriorityAmber
 import com.example.ui.components.KtvStageCyan
-import com.example.ui.components.appleSlidePopIn
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
 import com.example.ui.theme.GlassBorderBright
@@ -84,6 +83,15 @@ import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.viewmodel.SearchUiState
+
+private val SEARCH_FILTER_OPTIONS = listOf(
+    SearchFilterTab.ALL to R.string.search_filter_all,
+    SearchFilterTab.TRACKS to R.string.search_filter_tracks,
+    SearchFilterTab.ARTISTS to R.string.search_filter_artists,
+    SearchFilterTab.SOUNDCLOUD to R.string.search_filter_soundcloud,
+    SearchFilterTab.REMIX_LIVE to R.string.search_filter_remix_live,
+    SearchFilterTab.LONG_MIX to R.string.search_filter_long_mix
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -424,15 +432,7 @@ fun SearchScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val filterOptions = listOf(
-                    SearchFilterTab.ALL to R.string.search_filter_all,
-                    SearchFilterTab.TRACKS to R.string.search_filter_tracks,
-                    SearchFilterTab.ARTISTS to R.string.search_filter_artists,
-                    SearchFilterTab.SOUNDCLOUD to R.string.search_filter_soundcloud,
-                    SearchFilterTab.REMIX_LIVE to R.string.search_filter_remix_live,
-                    SearchFilterTab.LONG_MIX to R.string.search_filter_long_mix
-                )
-                filterOptions.forEach { (tab, labelRes) ->
+                SEARCH_FILTER_OPTIONS.forEach { (tab, labelRes) ->
                     val selected = searchState.searchFilter == tab
                     val activeTint = if (tab == SearchFilterTab.SOUNDCLOUD) Color(0xFFFF5500) else accentColor
                     Row(
@@ -473,6 +473,13 @@ fun SearchScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
 
+        val uniqueInstantTracks = remember(searchState.instantTracks) {
+            searchState.instantTracks.distinctBy { it.id }
+        }
+        val uniqueSearchResults = remember(searchState.results) {
+            searchState.results.distinctBy { it.id }
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomContentPadding),
@@ -480,7 +487,7 @@ fun SearchScreen(
         ) {
             if (!searchState.hasSearched && searchState.query.isBlank()) {
                 // Idle State: Recent Searches & Seasonal Quick Terms
-                item(key = "recent_searches_header") {
+                item(key = "recent_searches_header", contentType = "section_header") {
                     Text(
                         text = stringResource(R.string.recent_searches),
                         style = MaterialTheme.typography.titleLarge,
@@ -488,7 +495,7 @@ fun SearchScreen(
                     )
                 }
                 if (history.isEmpty()) {
-                    item(key = "empty_history_card") {
+                    item(key = "empty_history_card", contentType = "empty_state") {
                         GlassSurface(
                             shape = RoundedCornerShape(20.dp),
                             contentPadding = PaddingValues(20.dp),
@@ -514,7 +521,7 @@ fun SearchScreen(
                         }
                     }
                 } else {
-                    item(key = "history_chips") {
+                    item(key = "history_chips", contentType = "history_chips") {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -565,7 +572,7 @@ fun SearchScreen(
                 }
 
                 // Seasonal & Trending Quick Suggestions (adapted to active region)
-                item(key = "seasonal_quick_terms") {
+                item(key = "seasonal_quick_terms", contentType = "seasonal_chips") {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (activeRegion.code == "GLOBAL") {
@@ -581,7 +588,7 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        seasonalSuggestions.forEachIndexed { idx, term ->
+                        seasonalSuggestions.forEach { term ->
                             GlassSurface(
                                 shape = RoundedCornerShape(50),
                                 containerColor = accentColor.copy(alpha = 0.16f),
@@ -589,7 +596,6 @@ fun SearchScreen(
                                 contentPadding = PaddingValues(horizontal = 15.dp, vertical = 12.dp),
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
-                                    .appleSlidePopIn(index = idx, key = "suggest_$term")
                                     .tactilePressScale(pressedScale = 0.94f, enableHaptic = true) {
                                         keyboardController?.hide()
                                         onSubmitSearch(term)
@@ -609,7 +615,7 @@ fun SearchScreen(
                 val typed = searchState.query.trim()
 
                 if (searchState.suggestions.isNotEmpty()) {
-                    item(key = "predictions_header") {
+                    item(key = "predictions_header", contentType = "section_header") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -628,7 +634,7 @@ fun SearchScreen(
                             )
                         }
                     }
-                    item(key = "predictions_card") {
+                    item(key = "predictions_card", contentType = "predictions_card") {
                         GlassSurface(
                             shape = RoundedCornerShape(20.dp),
                             containerColor = GlassFillLight,
@@ -665,7 +671,7 @@ fun SearchScreen(
                 }
 
                 // Quick full-search button for the exact typed string
-                item(key = "see_all_typed_query") {
+                item(key = "see_all_typed_query", contentType = "see_all_cta") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -700,8 +706,8 @@ fun SearchScreen(
                 }
 
                 // Instant Live Track Previews (tap any song to play immediately while typing!)
-                if (searchState.instantTracks.isNotEmpty()) {
-                    item(key = "instant_tracks_header") {
+                if (uniqueInstantTracks.isNotEmpty()) {
+                    item(key = "instant_tracks_header", contentType = "section_header") {
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = stringResource(R.string.search_instant_tracks_title),
@@ -710,7 +716,11 @@ fun SearchScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    itemsIndexed(searchState.instantTracks, key = { _, it -> "instant_${it.id}" }) { _, track ->
+                    itemsIndexed(
+                        items = uniqueInstantTracks,
+                        key = { _, it -> "instant_${it.id}" },
+                        contentType = { _, _ -> "track_row" }
+                    ) { _, track ->
                         GlassTrackRow(
                             track = track,
                             isPlayingNow = track.id == currentTrackId,
@@ -720,7 +730,7 @@ fun SearchScreen(
                             showYouTubeVideoBadge = isYouTubeVideoSearchActive,
                             onClick = {
                                 keyboardController?.hide()
-                                onPlayTrack(track, searchState.instantTracks)
+                                onPlayTrack(track, uniqueInstantTracks)
                             },
                             onLikeClick = { onToggleLike(track) },
                             onAddToQueue = { onAddToQueue(track) },
@@ -732,16 +742,24 @@ fun SearchScreen(
                         )
                     }
                 } else if (searchState.isPredicting && typed.length >= 2) {
-                    items(3) {
+                    items(
+                        count = 3,
+                        key = { "predict_shimmer_$it" },
+                        contentType = { "shimmer_row" }
+                    ) {
                         GlassShimmerRow()
                     }
                 }
             } else if (searchState.isSearching) {
-                items(5) {
+                items(
+                    count = 5,
+                    key = { "search_shimmer_$it" },
+                    contentType = { "shimmer_row" }
+                ) {
                     GlassShimmerRow()
                 }
-            } else if (searchState.results.isEmpty()) {
-                item(key = "search_empty_results") {
+            } else if (uniqueSearchResults.isEmpty()) {
+                item(key = "search_empty_results", contentType = "empty_state") {
                     GlassSurface(
                         shape = RoundedCornerShape(22.dp),
                         contentPadding = PaddingValues(24.dp),
@@ -755,7 +773,11 @@ fun SearchScreen(
                     }
                 }
             } else {
-                itemsIndexed(searchState.results, key = { _, it -> "search_${it.id}" }) { idx, track ->
+                itemsIndexed(
+                    items = uniqueSearchResults,
+                    key = { _, it -> "search_${it.id}" },
+                    contentType = { _, _ -> "track_row" }
+                ) { _, track ->
                     GlassTrackRow(
                         track = track,
                         isPlayingNow = track.id == currentTrackId,
@@ -763,18 +785,14 @@ fun SearchScreen(
                         accentColor = accentColor,
                         isKaraokeMode = isKaraokeMode,
                         showYouTubeVideoBadge = isYouTubeVideoSearchActive,
-                        onClick = { onPlayTrack(track, searchState.results) },
+                        onClick = { onPlayTrack(track, uniqueSearchResults) },
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },
                         onPrioritizeKtv = { onPrioritizeKtvSong(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
                         onDownloadClick = { onDownloadTrack(track) },
-                        onRemoveDownloadClick = { onRemoveOfflineTrack(track) },
-                        modifier = Modifier.appleSlidePopIn(
-                            index = idx,
-                            key = "sr_${searchState.query}_${track.id}"
-                        )
+                        onRemoveDownloadClick = { onRemoveOfflineTrack(track) }
                     )
                 }
             }

@@ -31,10 +31,12 @@ class PlaybackOptimizationAuditTest {
 
     @Test
     fun loadControlThresholdsAndSharedOkHttpPoolAreTunedForFastStartAndZeroUnderruns() {
-        assertTrue(AuraMediaCache.LOAD_BUFFER_FOR_PLAYBACK_MS in 1_000..1_500)
+        assertTrue(AuraMediaCache.LOAD_BUFFER_FOR_PLAYBACK_MS in 1_200..1_500)
         assertTrue(AuraMediaCache.LOAD_BUFFER_AFTER_REBUFFER_MS in 2_000..3_000)
-        assertTrue(AuraMediaCache.LOAD_MIN_BUFFER_MS in 30_000..45_000)
-        assertTrue(AuraMediaCache.LOAD_MAX_BUFFER_MS in 45_000..90_000)
+        assertTrue(AuraMediaCache.LOAD_MIN_BUFFER_MS in 45_000..60_000)
+        assertTrue(AuraMediaCache.LOAD_MAX_BUFFER_MS in 90_000..120_000)
+        assertTrue(AuraMediaCache.LOAD_LOW_RAM_MAX_BUFFER_MS in 90_000..120_000)
+        assertEquals(30_000, AuraMediaCache.LOAD_BACK_BUFFER_MS)
         assertEquals(512L * 1024L, AuraMediaCache.HEAD_PRECACHE_BYTES)
 
         val loadControl = AuraMediaCache.buildFastLoadControl()

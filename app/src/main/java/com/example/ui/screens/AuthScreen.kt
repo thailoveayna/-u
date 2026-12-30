@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -60,7 +59,6 @@ import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.model.AmbientPalette
 import com.example.ui.components.AmbientGlowBackground
-import com.example.ui.components.FestiveSnowflakeClusterCanvas
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.HandDrawnChristmasTreeCanvas
 import com.example.ui.components.HandDrawnSnowflakeEmblem
@@ -70,7 +68,6 @@ import com.example.ui.theme.AuraCoral
 import com.example.ui.theme.AuraGlacier
 import com.example.ui.theme.AuraPineDeep
 import com.example.ui.theme.GlassBorderBright
-import com.example.ui.theme.GlassFillDark
 import com.example.ui.theme.GlassFillLight
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
@@ -105,13 +102,6 @@ fun AuthScreen(
                 secondary = AuraPineDeep,
                 tertiary = AuraCoral
             ),
-            intensity = 1.1f
-        )
-
-        // Full-bleed Crystalline Snowflakes decorating the Auth Selection Stage
-        FestiveSnowflakeClusterCanvas(
-            modifier = Modifier.fillMaxSize(),
-            animate = true,
             intensity = 0.85f
         )
 
@@ -130,7 +120,7 @@ fun AuthScreen(
                     .widthIn(max = 460.dp)
                     .testTag("auth_selection_card"),
                 shape = RoundedCornerShape(32.dp),
-                containerColor = GlassFillDark,
+                containerColor = Color(0xFF181818),
                 borderColor = GlassBorderBright,
                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 26.dp)
             ) {
@@ -151,7 +141,7 @@ fun AuthScreen(
                         HandDrawnSnowflakeEmblem(
                             size = 14.dp,
                             tint = AuraChampagne,
-                            animate = true
+                            animate = false
                         )
                         Text(
                             text = stringResource(R.string.auth_winter_badge),
@@ -164,7 +154,7 @@ fun AuthScreen(
 
                     Spacer(modifier = Modifier.height(18.dp))
 
-                    // Festive Centerpiece: Hand-Drawn Christmas Tree + Aura Emblem + Rotating Snowflake
+                    // Static Centerpiece (zero infinite animations for smooth cold-start on low-end devices)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -173,8 +163,8 @@ fun AuthScreen(
                             modifier = Modifier
                                 .size(width = 74.dp, height = 96.dp)
                                 .testTag("auth_christmas_tree_canvas"),
-                            animate = true,
-                            showAuraHalo = true
+                            animate = false,
+                            showAuraHalo = false
                         )
 
                         Box(
@@ -196,20 +186,13 @@ fun AuthScreen(
                             modifier = Modifier
                                 .size(66.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    Brush.radialGradient(
-                                        colors = listOf(
-                                            AuraGlacier.copy(alpha = 0.24f),
-                                            Color.Transparent
-                                        )
-                                    )
-                                ),
+                                .background(Color(0xFF282828)),
                             contentAlignment = Alignment.Center
                         ) {
                             HandDrawnSnowflakeEmblem(
                                 size = 48.dp,
                                 tint = AuraGlacier,
-                                animate = true,
+                                animate = false,
                                 modifier = Modifier.testTag("auth_snowflake_canvas")
                             )
                         }

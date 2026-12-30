@@ -1,5 +1,7 @@
 package com.example.model
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.Color
 
 enum class TrackSource {
@@ -74,12 +76,14 @@ enum class SleepTimerMode(val label: String, val durationMs: Long?) {
     END_OF_TRACK("End of track", -1L)
 }
 
+@Immutable
 data class AmbientPalette(
     val primary: Color = Color(0xFF7C3AED),
     val secondary: Color = Color(0xFF22D3EE),
     val tertiary: Color = Color(0xFFEC4899)
 )
 
+@Immutable
 data class Track(
     val id: String,
     val title: String,
@@ -103,6 +107,11 @@ private val KARAOKE_TITLE_STRIP_REGEX = Regex(
     """(?i)[\(\[\{][^)\]}]*(?:karaoke|beat|instrumental|tone|tông|nam|nữ|nu|nhạc\s*sống|nhac\s*song|off\s*vocal|ktv|hd|4k|lyrics?|official|mv|m/v|伴奏|カラオケ)[^)\]}]*[\)\]\}]|\b(?:karaoke|beat\s*chuẩn|beat\s*chuan|beat\s*gốc|beat\s*goc|beat|instrumental|off\s*vocal|backing\s*track|tone\s*nam|tone\s*nữ|tone\s*nu|tông\s*nam|tông\s*nữ|nhạc\s*sống|nhac\s*song|ktv|hd|4k)\b|伴奏|カラオケ|オフボーカル"""
 )
 
+private val TRAILING_SEP_REGEX = Regex("""\s*[\|•–—-]+\s*$""")
+private val LEADING_SEP_REGEX = Regex("""^\s*[\|•–—-]+\s*""")
+private val MULTI_SPACE_REGEX = Regex("""\s+""")
+private val FIRESTORE_ID_SANITIZE_REGEX = Regex("[^a-zA-Z0-9_\\-]")
+
 val Track.isKaraokeBeat: Boolean
     get() = KARAOKE_BEAT_REGEX.containsMatchIn(title) ||
         KARAOKE_BEAT_REGEX.containsMatchIn(artist) ||
@@ -118,20 +127,29 @@ val Track.isYouTubeVideo: Boolean
 
 fun Track.karaokeCleanTitle(): String {
     val stripped = KARAOKE_TITLE_STRIP_REGEX.replace(title, " ")
-        .replace(Regex("""\s*[\|•–—-]+\s*$"""), "")
-        .replace(Regex("""^\s*[\|•–—-]+\s*"""), "")
-        .replace(Regex("""\s+"""), " ")
+        .replace(TRAILING_SEP_REGEX, "")
+        .replace(LEADING_SEP_REGEX, "")
+        .replace(MULTI_SPACE_REGEX, " ")
         .trim()
     return stripped.ifBlank { title.trim() }
 }
 
+@Immutable
 sealed interface DownloadStatus {
+    @Immutable
     data object Idle : DownloadStatus
+
+    @Immutable
     data class Downloading(val progress: Float = 0f) : DownloadStatus
+
+    @Immutable
     data class Downloaded(val fileSizeBytes: Long = 0L) : DownloadStatus
+
+    @Immutable
     data class Failed(val message: String = "Download failed") : DownloadStatus
 }
 
+@Immutable
 data class OfflineTrackRecord(
     val track: Track,
     val localAudioPath: String,
@@ -141,6 +159,7 @@ data class OfflineTrackRecord(
     val hasCachedLyrics: Boolean = false
 )
 
+@Immutable
 data class UserSettings(
     val userId: String = "",
     val displayName: String = "",
@@ -148,6 +167,7 @@ data class UserSettings(
     val preferredQuality: AudioQuality = AudioQuality.HIGH
 )
 
+@Immutable
 data class UserPlaylist(
     val id: String,
     val name: String,
@@ -156,6 +176,7 @@ data class UserPlaylist(
     val tracks: List<Track> = emptyList()
 )
 
+@Immutable
 data class CuratedSoundCloudPlaylist(
     val id: String,
     val title: String,
@@ -166,23 +187,27 @@ data class CuratedSoundCloudPlaylist(
     val vibeTag: String = ""
 )
 
+@Immutable
 data class SearchHistoryEntry(
     val id: String,
     val query: String
 )
 
+@Immutable
 data class ListeningHistoryEntry(
     val track: Track,
     val playCount: Int = 1,
     val lastPlayedAtMs: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class LyricWord(
     val text: String,
     val startMs: Long,
     val endMs: Long
 )
 
+@Immutable
 data class LyricsLine(
     val timeMs: Long,
     val text: String,
@@ -191,17 +216,33 @@ data class LyricsLine(
     val hasNativeWordSync: Boolean = false
 )
 
+@Immutable
 sealed interface LyricsState {
+    @Immutable
     data object Idle : LyricsState
+
+    @Immutable
     data object Loading : LyricsState
+
+    @Immutable
     data class Synced(val lines: List<LyricsLine>, val source: String) : LyricsState
+
+    @Immutable
     data class Plain(val text: String, val source: String) : LyricsState
+
+    @Immutable
     data object Unavailable : LyricsState
 }
 
+@Stable
 sealed interface UiState<out T> {
+    @Immutable
     data object Loading : UiState<Nothing>
+
+    @Stable
     data class Success<T>(val data: T) : UiState<T>
+
+    @Immutable
     data class Error(val message: String) : UiState<Nothing>
 }
 
@@ -244,7 +285,7 @@ fun formatFileSize(bytes: Long): String {
 }
 
 fun sanitizeFirestoreId(raw: String): String {
-    val cleaned = raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+    val cleaned = raw.replace(FIRESTORE_ID_SANITIZE_REGEX, "_")
         .trim('_')
         .take(100)
     return if (cleaned.isNotEmpty()) cleaned else "item_${raw.hashCode().toUInt()}"

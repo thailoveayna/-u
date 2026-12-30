@@ -452,4 +452,8 @@
     <string name="smart_rediscover_title">再発見ミックス</string>
     <string name="notif_like_song">お気に入り</string>
     <string name="notif_unlike_song">お気に入り済み</string>
+    <string name="queue_tier_now_playing">再生中</string>
+    <string name="queue_tier_next_in_queue">次に再生</string>
+    <string name="queue_tier_next_from">%1$sから</string>
+    <string name="queue_tier_clear_queue">キューを消去</string>
 </resources>

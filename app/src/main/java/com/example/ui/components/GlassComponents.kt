@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -88,8 +89,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
-import coil.size.Size
 import com.example.R
+import com.example.data.AppPreferences
 import com.example.data.DemoCatalog
 import java.io.File
 import com.example.model.AmbientPalette
@@ -113,9 +114,13 @@ import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.ObsidianBase
 
+private val FlatCardSurface = Color(0xFF181818)
+private val FlatPlaceholderSurface = Color(0xFF282828)
+
 /**
- * Animated deep obsidian canvas illuminated from behind by 3 softly drifting radial ambient blobs
- * that dynamically cross-fade to match the currently playing track's album palette.
+ * Static, zero-infinite-animation Spotify-dark ambient backdrop softly tinted by the active
+ * track's album palette. Eliminates per-frame 60fps radial-gradient Canvas redraws while
+ * preserving smooth cross-fades when the playing track changes.
  */
 @Composable
 fun AmbientGlowBackground(
@@ -123,40 +128,40 @@ fun AmbientGlowBackground(
     modifier: Modifier = Modifier,
     intensity: Float = 1.0f
 ) {
+    val liquidGlassEnabled = LocalLiquidGlassEnabled.current
     val primaryColor by animateColorAsState(
         targetValue = palette.primary,
-        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "ambient_primary"
     )
+
+    if (!liquidGlassEnabled) {
+        val topTintAlpha = (0.14f * intensity).coerceIn(0.04f, 0.24f)
+        val gradientBrush = remember(primaryColor, topTintAlpha) {
+            Brush.verticalGradient(
+                0.0f to primaryColor.copy(alpha = topTintAlpha),
+                0.38f to ObsidianBase,
+                1.0f to ObsidianBase
+            )
+        }
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(ObsidianBase)
+                .background(gradientBrush)
+        )
+        return
+    }
+
     val secondaryColor by animateColorAsState(
         targetValue = palette.secondary,
-        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "ambient_secondary"
     )
     val tertiaryColor by animateColorAsState(
         targetValue = palette.tertiary,
-        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "ambient_tertiary"
-    )
-
-    val infiniteTransition = rememberInfiniteTransition(label = "ambient_blobs_motion")
-    val drift1 by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(11000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "blob_drift_1"
-    )
-    val drift2 by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(14500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "blob_drift_2"
     )
 
     Canvas(
@@ -168,16 +173,13 @@ fun AmbientGlowBackground(
         val h = size.height
         if (w <= 1f || h <= 1f) return@Canvas
 
-        // Subtle top-left track-tinted ambient halo (deep dark contrast preserved)
-        val center1 = Offset(
-            x = w * (0.20f + 0.14f * drift1),
-            y = h * (0.10f + 0.06f * drift2)
-        )
+        // Static ambient halos — redrawn only when palette or size changes (0fps idle GPU cost)
+        val center1 = Offset(x = w * 0.24f, y = h * 0.12f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    primaryColor.copy(alpha = (0.19f * intensity).coerceAtMost(0.36f)),
-                    primaryColor.copy(alpha = (0.07f * intensity).coerceAtMost(0.15f)),
+                    primaryColor.copy(alpha = (0.18f * intensity).coerceAtMost(0.34f)),
+                    primaryColor.copy(alpha = (0.06f * intensity).coerceAtMost(0.14f)),
                     Color.Transparent
                 ),
                 center = center1,
@@ -187,41 +189,32 @@ fun AmbientGlowBackground(
             center = center1
         )
 
-        // Subtle mid-right secondary ambient whisper
-        val center2 = Offset(
-            x = w * (0.86f - 0.14f * drift2),
-            y = h * (0.36f + 0.10f * drift1)
-        )
+        val center2 = Offset(x = w * 0.82f, y = h * 0.38f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    secondaryColor.copy(alpha = (0.13f * intensity).coerceAtMost(0.28f)),
-                    secondaryColor.copy(alpha = (0.04f * intensity).coerceAtMost(0.10f)),
+                    secondaryColor.copy(alpha = (0.12f * intensity).coerceAtMost(0.24f)),
+                    secondaryColor.copy(alpha = (0.04f * intensity).coerceAtMost(0.09f)),
                     Color.Transparent
                 ),
                 center = center2,
-                radius = w * 0.78f
+                radius = w * 0.75f
             ),
-            radius = w * 0.78f,
+            radius = w * 0.75f,
             center = center2
         )
 
-        // Subtle lower-left tertiary aura
-        val center3 = Offset(
-            x = w * (0.24f + 0.18f * drift2),
-            y = h * (0.86f - 0.08f * drift1)
-        )
+        val center3 = Offset(x = w * 0.28f, y = h * 0.84f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    tertiaryColor.copy(alpha = (0.11f * intensity).coerceAtMost(0.24f)),
-                    tertiaryColor.copy(alpha = (0.03f * intensity).coerceAtMost(0.08f)),
+                    tertiaryColor.copy(alpha = (0.10f * intensity).coerceAtMost(0.22f)),
                     Color.Transparent
                 ),
                 center = center3,
-                radius = w * 0.78f
+                radius = w * 0.72f
             ),
-            radius = w * 0.78f,
+            radius = w * 0.72f,
             center = center3
         )
     }
@@ -229,7 +222,8 @@ fun AmbientGlowBackground(
 
 /**
  * Clean high-contrast dark surface for content cards, tiles, and list rows.
- * Never self-distorts foreground text or album artwork; floating chrome uses [liquidBackdropGlass].
+ * When [LocalLiquidGlassEnabled] is false, renders a flat solid Spotify-dark surface (`#181818`
+ * or the solid `containerColor`) with ZERO multi-stop alpha gradient overdraw.
  */
 @Composable
 fun GlassSurface(
@@ -241,28 +235,48 @@ fun GlassSurface(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable () -> Unit
 ) {
+    val liquidGlassEnabled = LocalLiquidGlassEnabled.current
+    if (!liquidGlassEnabled) {
+        val flatColor = if (containerColor == GlassFillLight) FlatCardSurface else containerColor
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(flatColor)
+                .border(BorderStroke(0.85.dp, borderColor), shape)
+                .padding(contentPadding)
+        ) {
+            content()
+        }
+        return
+    }
+
     val transparency = LocalGlassTransparency.current.coerceIn(0f, 1f)
     // transparency 0f -> opaque/frosted (1.42x alpha), 0.55f -> balanced (~0.92x), 1f -> crystal clear (0.45x)
     val alphaScale = (1.42f - transparency * 0.97f).coerceIn(0.45f, 1.45f)
     val effectiveContainer = containerColor.copy(
         alpha = (containerColor.alpha * alphaScale).coerceIn(0.06f, 0.95f)
     )
-    val brush = if (highlightTop) {
-        Brush.verticalGradient(
-            colors = listOf(
-                effectiveContainer.copy(alpha = (effectiveContainer.alpha + 0.06f).coerceAtMost(0.95f)),
-                effectiveContainer,
-                effectiveContainer.copy(alpha = (effectiveContainer.alpha * 0.88f).coerceAtLeast(0.05f))
+    val brush = remember(effectiveContainer, highlightTop) {
+        if (highlightTop) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    effectiveContainer.copy(alpha = (effectiveContainer.alpha + 0.06f).coerceAtMost(0.95f)),
+                    effectiveContainer,
+                    effectiveContainer.copy(alpha = (effectiveContainer.alpha * 0.88f).coerceAtLeast(0.05f))
+                )
             )
-        )
-    } else {
-        Brush.verticalGradient(listOf(effectiveContainer, effectiveContainer))
+        } else {
+            null
+        }
     }
 
     Box(
         modifier = modifier
             .clip(shape)
-            .background(brush)
+            .then(
+                if (brush != null) Modifier.background(brush)
+                else Modifier.background(effectiveContainer)
+            )
             .border(BorderStroke(0.85.dp, borderColor), shape)
             .padding(contentPadding)
     ) {
@@ -304,10 +318,12 @@ fun TrackArtwork(
     size: Dp,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 14.dp,
-    isHero: Boolean = false
+    isHero: Boolean = false,
+    enableCrossfade: Boolean = false
 ) {
     val context = LocalContext.current
-    val shape = RoundedCornerShape(cornerRadius)
+    val density = LocalDensity.current
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val demoDrawable = remember(track.thumbnailUrl) {
         DemoCatalog.drawableResForKey(track.thumbnailUrl)
     }
@@ -315,7 +331,8 @@ fun TrackArtwork(
         if (demoDrawable != null) {
             emptyList()
         } else {
-            val offlineArt = com.example.data.OfflineDownloadManager.getOfflineArtworkFile(context, track.id)?.absolutePath
+            OfflineArtworkPathIndex.warmAsync(context)
+            val offlineArt = OfflineArtworkPathIndex.getCachedPath(track.id)
             val remote = ArtworkUrlResolver.buildCandidateUrls(track, isHero)
             if (!offlineArt.isNullOrBlank()) {
                 (listOf(offlineArt) + remote).distinct()
@@ -333,14 +350,7 @@ fun TrackArtwork(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        (track.ambientPalette?.primary ?: AuraViolet).copy(alpha = 0.55f),
-                        (track.ambientPalette?.secondary ?: AuraCyan).copy(alpha = 0.35f)
-                    )
-                )
-            )
+            .background(FlatPlaceholderSurface)
             .border(1.dp, GlassBorderSubtle, shape),
         contentAlignment = Alignment.Center
     ) {
@@ -354,25 +364,32 @@ fun TrackArtwork(
                 )
             }
             !activeUrl.isNullOrBlank() -> {
-                val targetPx = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
-                    .coerceIn(128, 544)
-                val imageRequest = remember(activeUrl, isHero, targetPx) {
+                val rawTargetPx = with(density) { size.roundToPx() }.coerceAtLeast(48)
+                val isLowEnd = AppPreferences.isLowEndDeviceCached
+                val targetPx = if (isHero) {
+                    rawTargetPx.coerceIn(256, if (isLowEnd) 512 else 960)
+                } else {
+                    rawTargetPx.coerceIn(64, if (isLowEnd) 256 else 480)
+                }
+                val imageRequest = remember(activeUrl, isHero, targetPx, enableCrossfade, isLowEnd) {
                     val dataModel: Any = when {
                         activeUrl.startsWith("/") -> File(activeUrl)
                         else -> activeUrl
                     }
                     val useCompactOnMobile = !activeUrl.startsWith("/") &&
-                        com.example.data.NetworkQualityHelper.shouldUseCompactArtwork(context)
-                    val needsTrim = ArtworkUrlResolver.needsLetterboxTrimCheck(activeUrl)
+                        ArtworkUrlResolver.shouldUseCompactArtworkCached(context)
+                    val resolvedPx = if (useCompactOnMobile) targetPx.coerceAtMost(256) else targetPx
+                    val needsTrim = ArtworkUrlResolver.needsLetterboxTrimCheck(activeUrl, isHero = isHero)
                     ImageRequest.Builder(context)
                         .data(dataModel)
-                        .crossfade(if (isHero) 240 else 160)
-                        .precision(Precision.EXACT)
+                        .size(resolvedPx, resolvedPx)
+                        .precision(Precision.INEXACT)
+                        .allowRgb565(isLowEnd && !isHero)
                         .apply {
-                            when {
-                                useCompactOnMobile -> size(targetPx.coerceAtMost(256), targetPx.coerceAtMost(256))
-                                isHero -> size(1080, 1080)
-                                else -> size(targetPx, targetPx)
+                            if (enableCrossfade) {
+                                crossfade(180)
+                            } else {
+                                crossfade(false)
                             }
                             if (needsTrim) {
                                 allowHardware(false)
@@ -388,7 +405,7 @@ fun TrackArtwork(
                     model = imageRequest,
                     contentDescription = "${track.title} album art",
                     contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.High,
+                    filterQuality = if (isHero) FilterQuality.Medium else FilterQuality.Low,
                     onSuccess = { success ->
                         val d = success.result.drawable
                         if (ArtworkUrlResolver.isYouTubePlaceholderDimensions(d.intrinsicWidth, d.intrinsicHeight) &&
@@ -419,16 +436,28 @@ fun TrackArtwork(
 
 /**
  * Tactile spring press-scale modifier that preserves Material ripples while adding a smooth
- * physical bounce on touch down/release.
+ * physical bounce on touch down/release. When [LocalLiquidGlassEnabled] is false, uses a
+ * lightweight direct [clickable] without per-row Animatable/Coroutine/graphicsLayer allocations.
  */
 fun Modifier.tactilePressScale(
     pressedScale: Float = 0.96f,
     enableHaptic: Boolean = false,
     onClick: () -> Unit
 ): Modifier = composed {
+    val haptic = LocalHapticFeedback.current
+    if (!LocalLiquidGlassEnabled.current) {
+        return@composed this.clickable(
+            onClick = {
+                if (enableHaptic) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            }
+        )
+    }
+
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val haptic = LocalHapticFeedback.current
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
         animationSpec = AuraMotion.AppleSnappySpring,
@@ -459,22 +488,10 @@ fun GlassMoodChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(50)
-    val bgColor by animateColorAsState(
-        targetValue = if (selected) accentColor.copy(alpha = 0.36f) else GlassFillLight,
-        animationSpec = tween(220),
-        label = "mood_chip_bg"
-    )
-    val border by animateColorAsState(
-        targetValue = if (selected) accentColor.copy(alpha = 0.88f) else GlassBorderSubtle,
-        animationSpec = tween(220),
-        label = "mood_chip_border"
-    )
-    val textColor by animateColorAsState(
-        targetValue = if (selected) Color.White else InkSecondary,
-        animationSpec = tween(220),
-        label = "mood_chip_text"
-    )
+    val shape = remember { RoundedCornerShape(50) }
+    val bgColor = if (selected) accentColor.copy(alpha = 0.36f) else GlassFillLight
+    val border = if (selected) accentColor.copy(alpha = 0.88f) else GlassBorderSubtle
+    val textColor = if (selected) Color.White else InkSecondary
 
     Box(
         modifier = modifier
@@ -554,6 +571,8 @@ fun TrackDownloadActionButton(
     }
 }
 
+private val TrackRowShape = RoundedCornerShape(18.dp)
+
 @Composable
 fun GlassTrackRow(
     track: Track,
@@ -578,22 +597,14 @@ fun GlassTrackRow(
     val haptic = LocalHapticFeedback.current
     val supportsOfflineDownload = onDownloadClick != null && track.sourceType != TrackSource.LOCAL
 
-    val rowBg by animateColorAsState(
-        targetValue = if (isPlayingNow) accentColor.copy(alpha = 0.24f) else GlassFillLight,
-        animationSpec = tween(260),
-        label = "track_row_bg"
-    )
-    val rowBorder by animateColorAsState(
-        targetValue = if (isPlayingNow) accentColor.copy(alpha = 0.70f) else GlassBorderSubtle,
-        animationSpec = tween(260),
-        label = "track_row_border"
-    )
+    val rowBg = if (isPlayingNow) accentColor.copy(alpha = 0.22f) else GlassFillLight
+    val rowBorder = if (isPlayingNow) accentColor.copy(alpha = 0.65f) else GlassBorderSubtle
 
     GlassSurface(
         modifier = modifier
             .fillMaxWidth()
             .tactilePressScale(pressedScale = 0.975f, onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
+        shape = TrackRowShape,
         containerColor = rowBg,
         borderColor = rowBorder,
         contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
@@ -718,107 +729,109 @@ fun GlassTrackRow(
                         tint = InkSecondary
                     )
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = Color(0xFF171926)
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = stringResource(
-                                    if (isKaraokeMode) R.string.ktv_select_song else R.string.add_to_queue
-                                ),
-                                color = if (isKaraokeMode) KtvStageCyan else InkPrimary
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onAddToQueue()
-                        }
-                    )
-                    if (onPrioritizeKtv != null) {
+                if (menuExpanded) {
+                    DropdownMenu(
+                        expanded = true,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = FlatCardSurface
+                    ) {
                         DropdownMenuItem(
                             text = {
                                 Text(
                                     text = stringResource(
-                                        if (isKaraokeMode) R.string.ktv_prioritize_song else R.string.play_next
+                                        if (isKaraokeMode) R.string.ktv_select_song else R.string.add_to_queue
                                     ),
-                                    color = if (isKaraokeMode) KtvPriorityAmber else AuraChampagne
+                                    color = if (isKaraokeMode) KtvStageCyan else InkPrimary
                                 )
                             },
                             onClick = {
                                 menuExpanded = false
-                                onPrioritizeKtv()
+                                onAddToQueue()
                             }
                         )
-                    }
-                    if (isKaraokeMode) {
+                        if (onPrioritizeKtv != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(
+                                            if (isKaraokeMode) R.string.ktv_prioritize_song else R.string.play_next
+                                        ),
+                                        color = if (isKaraokeMode) KtvPriorityAmber else AuraChampagne
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPrioritizeKtv()
+                                }
+                            )
+                        }
+                        if (isKaraokeMode) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isLiked) "♥ ${stringResource(R.string.liked_songs)}" else "♡ ${stringResource(R.string.liked_songs)}",
+                                        color = if (isLiked) AuraRose else InkPrimary
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onLikeClick()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (isLiked) "♥ ${stringResource(R.string.liked_songs)}" else "♡ ${stringResource(R.string.liked_songs)}",
-                                    color = if (isLiked) AuraRose else InkPrimary
-                                )
-                            },
+                            text = { Text(stringResource(R.string.add_to_playlist), color = InkPrimary) },
                             onClick = {
                                 menuExpanded = false
-                                onLikeClick()
+                                onAddToPlaylist()
                             }
                         )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.add_to_playlist), color = InkPrimary) },
-                        onClick = {
-                            menuExpanded = false
-                            onAddToPlaylist()
-                        }
-                    )
-                    if (supportsOfflineDownload) {
-                        when (downloadStatus) {
-                            is DownloadStatus.Downloaded -> {
-                                DropdownMenuItem(
-                                    text = { Text("Remove Offline Download", color = AuraRose) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onRemoveDownloadClick?.invoke()
-                                    }
-                                )
-                            }
-                            is DownloadStatus.Downloading -> {
-                                DropdownMenuItem(
-                                    text = { Text("Downloading (${(downloadStatus.progress * 100).toInt()}%)…", color = AuraCyan) },
-                                    onClick = { menuExpanded = false }
-                                )
-                            }
-                            is DownloadStatus.Failed -> {
-                                DropdownMenuItem(
-                                    text = { Text("Retry Offline Download", color = DownloadAmber) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onDownloadClick?.invoke()
-                                    }
-                                )
-                            }
-                            DownloadStatus.Idle -> {
-                                DropdownMenuItem(
-                                    text = { Text("Download for Offline", color = AuraCyan) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onDownloadClick?.invoke()
-                                    }
-                                )
+                        if (supportsOfflineDownload) {
+                            when (downloadStatus) {
+                                is DownloadStatus.Downloaded -> {
+                                    DropdownMenuItem(
+                                        text = { Text("Remove Offline Download", color = AuraRose) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onRemoveDownloadClick?.invoke()
+                                        }
+                                    )
+                                }
+                                is DownloadStatus.Downloading -> {
+                                    DropdownMenuItem(
+                                        text = { Text("Downloading (${(downloadStatus.progress * 100).toInt()}%)…", color = AuraCyan) },
+                                        onClick = { menuExpanded = false }
+                                    )
+                                }
+                                is DownloadStatus.Failed -> {
+                                    DropdownMenuItem(
+                                        text = { Text("Retry Offline Download", color = DownloadAmber) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onDownloadClick?.invoke()
+                                        }
+                                    )
+                                }
+                                DownloadStatus.Idle -> {
+                                    DropdownMenuItem(
+                                        text = { Text("Download for Offline", color = AuraCyan) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onDownloadClick?.invoke()
+                                        }
+                                    )
+                                }
                             }
                         }
-                    }
-                    if (extraMenuActionLabel != null && onExtraMenuAction != null) {
-                        DropdownMenuItem(
-                            text = { Text(extraMenuActionLabel, color = AuraRose) },
-                            onClick = {
-                                menuExpanded = false
-                                onExtraMenuAction()
-                            }
-                        )
+                        if (extraMenuActionLabel != null && onExtraMenuAction != null) {
+                            DropdownMenuItem(
+                                text = { Text(extraMenuActionLabel, color = AuraRose) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onExtraMenuAction()
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -842,7 +855,7 @@ fun FrostedToastOverlay(
             scaleOut(targetScale = 0.92f, animationSpec = tween(150)),
         modifier = modifier
     ) {
-        val pillShape = RoundedCornerShape(50)
+        val pillShape = remember { RoundedCornerShape(50) }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -853,7 +866,7 @@ fun FrostedToastOverlay(
                     refractionHeight = 14.dp,
                     refractionAmount = 24.dp,
                     surfaceTint = Color(0x400A0D15),
-                    fallbackColor = Color(0xE212141E),
+                    fallbackColor = FlatPlaceholderSurface,
                     borderHighlightAlpha = 0.50f,
                     overscanMargin = 14.dp
                 )
@@ -882,19 +895,27 @@ fun FrostedToastOverlay(
 
 @Composable
 fun GlassShimmerRow(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val alpha by transition.animateFloat(
-        initialValue = 0.08f,
-        targetValue = 0.20f,
-        animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
-        label = "shimmer_alpha"
-    )
+    val shouldAnimate = LocalLiquidGlassEnabled.current && !AppPreferences.isLowEndDeviceCached
+    val shimmerAlphaModifier = if (shouldAnimate) {
+        val transition = rememberInfiniteTransition(label = "shimmer")
+        val pulseAlpha by transition.animateFloat(
+            initialValue = 0.58f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
+            label = "shimmer_alpha"
+        )
+        Modifier.graphicsLayer { alpha = pulseAlpha }
+    } else {
+        Modifier
+    }
+
     GlassSurface(
         modifier = modifier
             .fillMaxWidth()
-            .height(72.dp),
-        shape = RoundedCornerShape(18.dp),
-        containerColor = Color.White.copy(alpha = alpha),
+            .height(72.dp)
+            .then(shimmerAlphaModifier),
+        shape = TrackRowShape,
+        containerColor = FlatCardSurface,
         borderColor = GlassBorderSubtle
     ) {
         Row(
@@ -908,7 +929,7 @@ fun GlassShimmerRow(modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .size(48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = alpha + 0.06f))
+                    .background(FlatPlaceholderSurface)
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
@@ -916,14 +937,14 @@ fun GlassShimmerRow(modifier: Modifier = Modifier) {
                         .fillMaxWidth(0.58f)
                         .height(14.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color.White.copy(alpha = alpha + 0.06f))
+                        .background(FlatPlaceholderSurface)
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.36f)
                         .height(10.dp)
                         .clip(RoundedCornerShape(5.dp))
-                        .background(Color.White.copy(alpha = alpha))
+                        .background(Color(0xFF222222))
                 )
             }
         }

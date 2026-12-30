@@ -452,4 +452,8 @@
     <string name="smart_rediscover_title">遗珠重温</string>
     <string name="notif_like_song">喜欢</string>
     <string name="notif_unlike_song">已喜欢</string>
+    <string name="queue_tier_now_playing">正在播放</string>
+    <string name="queue_tier_next_in_queue">接下来播放</string>
+    <string name="queue_tier_next_from">来自 %1$s</string>
+    <string name="queue_tier_clear_queue">清空队列</string>
 </resources>

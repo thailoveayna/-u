@@ -77,14 +77,18 @@ object AuraMediaCache {
         "com.google.android.youtube/19.47.53 (Linux; U; Android 14) gzip"
 
     // Tuned ExoPlayer / Media3 DefaultLoadControl constants:
-    // - 1.5s start threshold gives solid decoded PCM headroom so AudioTrack never stutters on entry
-    // - 40s-75s proactive forward buffer so transient Wi-Fi / 4G dips never drain the buffer
-    // - 2.5s post-rebuffer threshold to eliminate rapid stutter/rebuffer oscillation
-    const val LOAD_MIN_BUFFER_MS = 40_000
-    const val LOAD_MAX_BUFFER_MS = 75_000
-    const val LOAD_BUFFER_FOR_PLAYBACK_MS = 1_500
+    // - 1.25s start threshold gives fast launch with solid decoded PCM headroom so AudioTrack never stutters on entry
+    // - 50s-105s proactive forward buffer (90s cap on low-RAM devices) absorbs Wi-Fi / 4G dips & tunnels without stalling
+    // - 2.5s post-rebuffer threshold eliminates rapid stutter/rebuffer oscillation
+    // - 30s backBuffer + persistent SimpleCache gives instant zero-network seek-back
+    const val LOAD_MIN_BUFFER_MS = 50_000
+    const val LOAD_MAX_BUFFER_MS = 105_000
+    const val LOAD_LOW_RAM_MAX_BUFFER_MS = 90_000
+    const val LOAD_BUFFER_FOR_PLAYBACK_MS = 1_250
     const val LOAD_BUFFER_AFTER_REBUFFER_MS = 2_500
     const val LOAD_BACK_BUFFER_MS = 30_000
+    const val TARGET_BUFFER_BYTES_STANDARD = 16 * 1024 * 1024
+    const val TARGET_BUFFER_BYTES_LOW_RAM = 8 * 1024 * 1024
 
     private const val SIMPLE_CACHE_MAX_BYTES = 256L * 1024L * 1024L // 256 MB Media3 SimpleCache (~75 songs)
     private const val MAX_AUDIO_CACHE_BYTES = 512L * 1024L * 1024L  // 512 MB LRU full-track cache
@@ -101,6 +105,18 @@ object AuraMediaCache {
     private val backgroundPreloadSemaphore = Semaphore(permits = 1)
     private val headPrecacheSemaphore = Semaphore(permits = 1)
     private val lruEvictLock = Any()
+
+    /**
+     * Detects low-RAM / entry-level Android devices so LoadControl stays strictly memory-safe
+     * while preserving 50s–90s of audio buffer (~1.8 MB at 160 kbps Opus).
+     */
+    fun isLowRamDevice(context: Context): Boolean {
+        return runCatching {
+            val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE)
+                as? android.app.ActivityManager ?: return false
+            am.isLowRamDevice || am.memoryClass <= 256
+        }.getOrDefault(false)
+    }
 
     /**
      * Pre-warms Media3 [SimpleCache] SQLite index & cache directory on [Dispatchers.IO] at Application
@@ -144,6 +160,16 @@ object AuraMediaCache {
         }
         if (activeCacheKey != null) {
             activePlayingCacheKey = activeCacheKey
+        }
+    }
+
+    /**
+     * Releases the foreground startup priority window early once the active track reaches
+     * `STATE_READY`, allowing immediate next-track background pre-buffering into [SimpleCache].
+     */
+    fun releasePrimaryPlaybackPriorityIfMatches(activeCacheKey: String?) {
+        if (activeCacheKey == null || activeCacheKey == activePlayingCacheKey) {
+            primaryPlaybackPriorityUntilMs = 0L
         }
     }
 
@@ -750,12 +776,26 @@ object AuraMediaCache {
                     .setFragmentSize(CACHE_FRAGMENT_BYTES)
                 CacheDataSource.Factory()
                     .setCache(cache)
+                    .setCacheKeyFactory { spec -> spec.key ?: spec.uri.toString() }
                     .setUpstreamDataSourceFactory(upstreamFactory)
                     .setCacheWriteDataSinkFactory(sinkFactory)
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                     .also { sharedCachedDataSourceFactory = it }
             }
         }
+    }
+
+    /**
+     * Returns the number of cached bytes from byte 0 currently persisted in [SimpleCache]
+     * for `(trackId, quality)` so seek-back and instant-preload readiness can be verified.
+     */
+    @OptIn(UnstableApi::class)
+    fun getCachedByteCount(context: Context, trackId: String, quality: AudioQuality): Long {
+        val key = audioCacheKey(trackId, quality)
+        return runCatching {
+            val cache = simpleCache ?: getAudioCache(context)
+            cache.getCachedBytes(key, 0L, Long.MAX_VALUE)
+        }.getOrDefault(0L)
     }
 
     /**
@@ -790,6 +830,7 @@ object AuraMediaCache {
                 val cache = getAudioCache(appCtx)
                 CacheDataSource.Factory()
                     .setCache(cache)
+                    .setCacheKeyFactory { spec -> spec.key ?: spec.uri.toString() }
                     .setUpstreamDataSourceFactory(upstreamFactory)
                     .setCacheWriteDataSinkFactory(null)
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
@@ -838,11 +879,14 @@ object AuraMediaCache {
     }
 
     @OptIn(UnstableApi::class)
-    fun buildFastLoadControl(): LoadControl {
+    fun buildFastLoadControl(context: Context? = null): LoadControl {
+        val lowRam = context?.let { isLowRamDevice(it) } == true
+        val maxBufferMs = if (lowRam) LOAD_LOW_RAM_MAX_BUFFER_MS else LOAD_MAX_BUFFER_MS
+        val targetBytes = if (lowRam) TARGET_BUFFER_BYTES_LOW_RAM else TARGET_BUFFER_BYTES_STANDARD
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ LOAD_MIN_BUFFER_MS,
-                /* maxBufferMs = */ LOAD_MAX_BUFFER_MS,
+                /* maxBufferMs = */ maxBufferMs,
                 /* bufferForPlaybackMs = */ LOAD_BUFFER_FOR_PLAYBACK_MS,
                 /* bufferForPlaybackAfterRebufferMs = */ LOAD_BUFFER_AFTER_REBUFFER_MS
             )
@@ -850,7 +894,7 @@ object AuraMediaCache {
                 /* backBufferDurationMs = */ LOAD_BACK_BUFFER_MS,
                 /* retainBackBufferFromKeyframe = */ false
             )
-            .setTargetBufferBytes(16 * 1024 * 1024)
+            .setTargetBufferBytes(targetBytes)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -858,10 +902,10 @@ object AuraMediaCache {
 
 /**
  * Resilient, low-latency HTTP/2 OkHttp DataSource for smooth progressive audio streaming.
- * Uses a 2 MB initial chunk (~100-120s audio streamed progressively from first 4 KB packet,
- * eliminating mid-intro re-open stalls) followed by 4 MB chunks (aligned 1:1 with CacheDataSink
- * and safely under YouTube's ~9.5 MB throttle cap), preserving HTTP/2 connection keep-alive across
- * chunks and retrying transient network hiccups with exponential backoff.
+ * Uses a 512 KB initial ranged stream (aligned 1:1 with [AuraMediaCache.HEAD_PRECACHE_BYTES])
+ * followed by 3 MB chunks (aligned 1:1 with [CacheDataSink] and safely under YouTube's throttle
+ * cap), preserving HTTP/2 connection keep-alive across chunks and retrying transient network
+ * hiccups with exponential backoff.
  */
 @UnstableApi
 private class VideoAwareRoutingDataSource(
@@ -936,6 +980,8 @@ private class AuraChunkedOkHttpDataSource(
     private var bytesRemainingTotal = C.LENGTH_UNSET.toLong()
     private var totalKnownContentLength = C.LENGTH_UNSET.toLong()
     private var chunkBytesRemaining = C.LENGTH_UNSET.toLong()
+    private var currentChunkRequestedLen = C.LENGTH_UNSET.toLong()
+    private var bytesReadInCurrentChunk = 0L
     private var chunkIndex = 0
 
     override fun open(dataSpec: DataSpec): Long {
@@ -950,6 +996,8 @@ private class AuraChunkedOkHttpDataSource(
         isChunkedGoogleVideo = url.contains("googlevideo.com", ignoreCase = true) && !isHlsOrManifest
         nextReadPosition = dataSpec.position
         chunkIndex = 0
+        currentChunkRequestedLen = C.LENGTH_UNSET.toLong()
+        bytesReadInCurrentChunk = 0L
         totalKnownContentLength = parseClenParam(dataSpec.uri)
 
         val requestedLength = dataSpec.length
@@ -968,6 +1016,8 @@ private class AuraChunkedOkHttpDataSource(
 
     private fun openNextChunkOrFull(spec: DataSpec) {
         closeCurrentResponse(abortActiveCall = false)
+        bytesReadInCurrentChunk = 0L
+        currentChunkRequestedLen = C.LENGTH_UNSET.toLong()
 
         val url = spec.uri.toString()
         val userAgent = AuraMediaCache.resolveUserAgentFor(url)
@@ -986,6 +1036,7 @@ private class AuraChunkedOkHttpDataSource(
                 chunkBytesRemaining = 0L
                 return
             }
+            currentChunkRequestedLen = effectiveChunkLen
             rangeEndForQuery = nextReadPosition + effectiveChunkLen - 1L
             standardRangeHeader = "bytes=$nextReadPosition-$rangeEndForQuery"
         } else {
@@ -1077,6 +1128,7 @@ private class AuraChunkedOkHttpDataSource(
             throw IOException("Empty audio stream body")
         }
 
+        val bodyLen = okResponse.body?.contentLength() ?: C.LENGTH_UNSET.toLong()
         val isQueryRangedResponse = okResponse.request.url.toString().contains("range=")
         val contentRange = okResponse.header("Content-Range")
         if (!contentRange.isNullOrBlank()) {
@@ -1092,23 +1144,25 @@ private class AuraChunkedOkHttpDataSource(
         } else if (okResponse.code == 200) {
             // CRITICAL: When googlevideo.com serves ?range=start-end with HTTP 200, body.contentLength()
             // is ONLY this chunk's size (NOT the full audio file length!). Never overwrite
-            // totalKnownContentLength / bytesRemainingTotal with a ranged chunk size or playback cuts off mid-song!
+            // totalKnownContentLength / bytesRemainingTotal with a full-sized ranged chunk,
+            // EXCEPT when the server returns strictly fewer bytes than requested (genuine EOF!).
             if (!isQueryRangedResponse) {
-                val cl = okResponse.body?.contentLength() ?: C.LENGTH_UNSET.toLong()
-                if (cl > 0L) {
-                    totalKnownContentLength = cl
+                if (bodyLen > 0L) {
+                    totalKnownContentLength = bodyLen
                     if (nextReadPosition > 0L) {
                         skipFully(currentStream!!, nextReadPosition)
                     }
                     if (bytesRemainingTotal == C.LENGTH_UNSET.toLong()) {
-                        bytesRemainingTotal = (cl - nextReadPosition).coerceAtLeast(0L)
+                        bytesRemainingTotal = (bodyLen - nextReadPosition).coerceAtLeast(0L)
                     }
                 }
                 isChunkedGoogleVideo = false
+            } else if (bodyLen >= 0L && currentChunkRequestedLen > 0L && bodyLen < currentChunkRequestedLen) {
+                totalKnownContentLength = nextReadPosition + bodyLen
+                bytesRemainingTotal = bodyLen
             }
         }
 
-        val bodyLen = okResponse.body?.contentLength() ?: C.LENGTH_UNSET.toLong()
         chunkBytesRemaining = if (bodyLen >= 0L) bodyLen else C.LENGTH_UNSET.toLong()
         chunkIndex++
     }
@@ -1157,7 +1211,16 @@ private class AuraChunkedOkHttpDataSource(
 
             if (bytesRead == -1) {
                 // Normal EOF on completed chunk: close stream cleanly WITHOUT cancelling Call so HTTP/2 connection pools reuse!
+                val wasShortTrailingChunk = isChunkedGoogleVideo &&
+                    totalKnownContentLength == C.LENGTH_UNSET.toLong() &&
+                    (bytesReadInCurrentChunk == 0L ||
+                        (currentChunkRequestedLen > 0L && bytesReadInCurrentChunk < currentChunkRequestedLen))
                 closeCurrentResponse(abortActiveCall = false)
+                if (wasShortTrailingChunk) {
+                    totalKnownContentLength = nextReadPosition
+                    bytesRemainingTotal = 0L
+                    return C.RESULT_END_OF_INPUT
+                }
                 if (hasMoreBytesToFetch() && (isChunkedGoogleVideo || (totalKnownContentLength != C.LENGTH_UNSET.toLong() && midStreamRetries < MAX_MID_STREAM_RETRIES))) {
                     if (!isChunkedGoogleVideo) midStreamRetries++
                     openNextChunkOrFull(spec)
@@ -1167,6 +1230,7 @@ private class AuraChunkedOkHttpDataSource(
             }
 
             nextReadPosition += bytesRead
+            bytesReadInCurrentChunk += bytesRead
             if (bytesRemainingTotal != C.LENGTH_UNSET.toLong()) {
                 bytesRemainingTotal = (bytesRemainingTotal - bytesRead).coerceAtLeast(0L)
             }

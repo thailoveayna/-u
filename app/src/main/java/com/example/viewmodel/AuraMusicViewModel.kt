@@ -258,6 +258,7 @@ class AuraMusicViewModel(
     )
 
     val playerState: StateFlow<PlayerState> = playerController.state
+    val playbackProgress: StateFlow<com.example.player.PlaybackProgress> = playerController.progressState
     val discoveryPreviewState: StateFlow<DiscoveryPreviewState> = discoveryPreviewPlayer.state
     private val _discoveryState = MutableStateFlow(DiscoveryDeckState())
     val discoveryState: StateFlow<DiscoveryDeckState> = _discoveryState.asStateFlow()
@@ -2668,6 +2669,15 @@ class AuraMusicViewModel(
     fun removeFromQueue(index: Int) = playerController.removeFromQueue(index)
     fun clearUpcomingQueue() = playerController.clearUpcomingQueue()
     fun refreshRelatedQueue() = playerController.refreshRelatedQueue()
+    fun addToUserQueue(track: Track) = playerController.addToUserQueue(track)
+    fun removeFromUserQueue(index: Int) = playerController.removeFromUserQueue(index)
+    fun moveUserQueueItem(fromIndex: Int, toIndex: Int) = playerController.moveUserQueueItem(fromIndex, toIndex)
+    fun clearUserQueue() = playerController.clearUserQueue()
+    fun removeFromContextQueue(index: Int) = playerController.removeFromContextQueue(index)
+    fun moveContextQueueItem(fromIndex: Int, toIndex: Int) = playerController.moveContextQueueItem(fromIndex, toIndex)
+    fun playFromUserQueue(index: Int) = playerController.playFromUserQueue(index)
+    fun playFromContextQueue(index: Int) = playerController.playFromContextQueue(index)
+    fun setPlaybackContextName(name: String) = playerController.setPlaybackContextName(name)
 
     // --- Spotify Exclusives: Real Gemini AI DJ + Voice Ducking ---
 

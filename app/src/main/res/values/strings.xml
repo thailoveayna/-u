@@ -452,4 +452,8 @@
     <string name="smart_rediscover_title">Rediscover Gems</string>
     <string name="notif_like_song">Favorite</string>
     <string name="notif_unlike_song">Favorited</string>
+    <string name="queue_tier_now_playing">Now Playing</string>
+    <string name="queue_tier_next_in_queue">Next in Queue</string>
+    <string name="queue_tier_next_from">Next from %1$s</string>
+    <string name="queue_tier_clear_queue">Clear queue</string>
 </resources>

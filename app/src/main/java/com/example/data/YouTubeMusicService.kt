@@ -61,7 +61,7 @@ data class StreamExtractionResult(
     val fallbackUrls: List<String> = emptyList()
 )
 
-class YouTubeMusicService(
+open class YouTubeMusicService(
     private val httpClient: OkHttpClient = AuraMediaCache.sharedOkHttpClient
 ) {
     companion object {
@@ -72,6 +72,13 @@ class YouTubeMusicService(
         private const val ENGINE_NEWPIPE = "YouTube + SoundCloud (Direct)"
         private const val ENGINE_SOUNDCLOUD = "SoundCloud (Direct)"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        /** Steps down audio bitrate tier when the network is unstable or rebuffering repeatedly. */
+        fun stepDownQuality(current: AudioQuality): AudioQuality = when (current) {
+            AudioQuality.HIGH -> AudioQuality.MEDIUM
+            AudioQuality.MEDIUM -> AudioQuality.DATA_SAVER
+            AudioQuality.DATA_SAVER -> AudioQuality.DATA_SAVER
+        }
 
         private const val STREAM_CACHE_TTL_MS = 210L * 60L * 1000L // 3.5 hours (googlevideo lasts ~6h)
         private const val SOUNDCLOUD_CACHE_TTL_MS = 35L * 60L * 1000L
@@ -541,7 +548,7 @@ class YouTubeMusicService(
         return expireSec <= nowSec + GOOGLEVIDEO_EXPIRY_SAFETY_MARGIN_SEC
     }
 
-    fun invalidateStreamCache(trackKey: String) {
+    open fun invalidateStreamCache(trackKey: String) {
         val keys = streamCache.keys.filter { it.startsWith("$trackKey|") }
         keys.forEach { streamCache.remove(it) }
         videoStreamCache.keys.removeIf { it.startsWith("video|$trackKey|") }
@@ -549,7 +556,7 @@ class YouTubeMusicService(
     }
 
     /** Clears all IP-bound stream URLs when network transport changes (e.g. Wi-Fi <-> 4G/5G). */
-    fun invalidateAllStreamCaches() {
+    open fun invalidateAllStreamCaches() {
         streamCache.clear()
         videoStreamCache.clear()
         schedulePersistCacheSnapshot()
@@ -1745,7 +1752,7 @@ class YouTubeMusicService(
         return merged.distinctBy { it.id }
     }
 
-    suspend fun extractSoundCloudStream(
+    open suspend fun extractSoundCloudStream(
         trackUrl: String,
         quality: AudioQuality = AudioQuality.HIGH
     ): StreamExtractionResult = withContext(Dispatchers.IO) {
@@ -1831,7 +1838,7 @@ class YouTubeMusicService(
      * 2. On-device NewPipeExtractor fallback (for age-restricted/signature-ciphered videos)
      * 3. Parallel Piped/Invidious proxy fallback
      */
-    suspend fun extractAudioStream(
+    open suspend fun extractAudioStream(
         videoId: String,
         quality: AudioQuality = AudioQuality.HIGH
     ): StreamExtractionResult = withContext(Dispatchers.IO) {
@@ -1863,6 +1870,112 @@ class YouTubeMusicService(
         )
     }
 
+    /**
+     * Silent auto-recovery extractor that always invalidates stale cached URLs and cycles across
+     * distinct extraction clients/engines (`attemptIndex` 0 -> rotated InnerTube, 1 -> NewPipe +
+     * fallback InnerTube, 2 -> Piped/Invidious proxies + NewPipe) so HTTP 403/410/IP-change
+     * failures never keep retrying the same broken endpoint.
+     */
+    open suspend fun extractFreshAudioStream(
+        videoId: String,
+        quality: AudioQuality = AudioQuality.HIGH,
+        attemptIndex: Int = 0
+    ): StreamExtractionResult = withContext(Dispatchers.IO) {
+        invalidateStreamCache(videoId)
+        val cacheKey = "$videoId|${quality.name}"
+        val slot = kotlin.math.abs(attemptIndex) % 3
+
+        if (slot == 0) {
+            // Rotate InnerTube profiles so a failing primary client yields to alternate clients first
+            val rotatedProfiles = if (innerTubeProfiles.size > 1) {
+                innerTubeProfiles.drop(1) + innerTubeProfiles.first()
+            } else {
+                innerTubeProfiles
+            }
+            val tasks = mutableListOf<suspend () -> StreamExtractionResult?>()
+            rotatedProfiles.forEachIndexed { idx, profile ->
+                tasks.add {
+                    if (idx == rotatedProfiles.lastIndex && rotatedProfiles.size > 1) {
+                        delay(250L)
+                    }
+                    val urls = extractAllWithInnerTube(videoId, profile, quality)
+                    if (urls.isNotEmpty()) {
+                        urls.forEach { AuraMediaCache.registerStreamUserAgent(it, profile.userAgent) }
+                        StreamExtractionResult(
+                            streamUrl = urls.first(),
+                            instanceUsed = profile.label,
+                            fallbackUrls = urls.drop(1)
+                        )
+                    } else null
+                }
+            }
+            tasks.add {
+                delay(750L)
+                val urls = extractWithNewPipe(videoId, quality)
+                if (urls.isNotEmpty()) {
+                    StreamExtractionResult(
+                        streamUrl = urls.first(),
+                        instanceUsed = ENGINE_NEWPIPE,
+                        fallbackUrls = urls.drop(1)
+                    )
+                } else null
+            }
+            val fresh = raceFirstNonNull(timeoutMs = 4_200L, tasks = tasks)
+            if (fresh != null && !fresh.streamUrl.isNullOrBlank()) {
+                putStreamCache(cacheKey, fresh)
+                lastHealthyInstance = fresh.instanceUsed
+                return@withContext fresh
+            }
+        }
+
+        if (slot == 1) {
+            val backup = extractBackupAudioStream(videoId, quality)
+            if (!backup.streamUrl.isNullOrBlank()) {
+                return@withContext backup
+            }
+        }
+
+        // Final tier / slot 2: race Piped/Invidious proxies + NewPipe + all InnerTube clients
+        val allTasks = mutableListOf<suspend () -> StreamExtractionResult?>()
+        buildInstanceChain().take(3).forEach { base ->
+            allTasks.add {
+                val url = if (isLikelyInvidious(base)) {
+                    extractInvidiousAudio(base, videoId, quality)
+                } else {
+                    extractPipedAudio(base, videoId, quality)
+                }
+                if (!url.isNullOrBlank()) StreamExtractionResult(url, base) else null
+            }
+        }
+        allTasks.add {
+            val urls = extractWithNewPipe(videoId, quality)
+            if (urls.isNotEmpty()) {
+                StreamExtractionResult(urls.first(), ENGINE_NEWPIPE, fallbackUrls = urls.drop(1))
+            } else null
+        }
+        innerTubeProfiles.forEach { profile ->
+            allTasks.add {
+                val urls = extractAllWithInnerTube(videoId, profile, quality)
+                if (urls.isNotEmpty()) {
+                    urls.forEach { AuraMediaCache.registerStreamUserAgent(it, profile.userAgent) }
+                    StreamExtractionResult(urls.first(), profile.label, fallbackUrls = urls.drop(1))
+                } else null
+            }
+        }
+        val recovered = raceFirstNonNull(timeoutMs = 5_500L, tasks = allTasks)
+        if (recovered != null && !recovered.streamUrl.isNullOrBlank()) {
+            putStreamCache(cacheKey, recovered)
+            lastHealthyInstance = recovered.instanceUsed
+            return@withContext recovered
+        }
+
+        StreamExtractionResult(
+            streamUrl = null,
+            instanceUsed = null,
+            errorMessage = "Fresh audio stream re-extraction failed"
+        )
+    }
+
     private suspend fun raceBackupEngines(
         videoId: String,
         quality: AudioQuality
@@ -1891,7 +2004,7 @@ class YouTubeMusicService(
         return raceFirstNonNull(timeoutMs = 5_500L, tasks = tasks)
     }
 
-    suspend fun extractBackupAudioStream(
+    open suspend fun extractBackupAudioStream(
         videoId: String,
         quality: AudioQuality = AudioQuality.HIGH
     ): StreamExtractionResult = withContext(Dispatchers.IO) {
@@ -2809,7 +2922,7 @@ class YouTubeMusicService(
      * 3. SoundCloud NewPipe `relatedItems` graph for SoundCloud tracks
      * 4. Artist + genre/mood fallback search (also powers Local/Demo tracks)
      */
-    suspend fun fetchRelatedTracks(
+    open suspend fun fetchRelatedTracks(
         seedTrack: Track,
         excludeIds: Set<String> = emptySet(),
         forceRefresh: Boolean = false,
@@ -3588,11 +3701,25 @@ class YouTubeMusicService(
                 it.format != MediaFormat.WEBMA
         }
 
-        return listOfNotNull(
-            pickForQuality(m4aPool)?.content,
-            pickForQuality(opusPool)?.content,
-            pickForQuality(otherPool)?.content
-        ).distinct()
+        val lowBitrateFallback = (opusPool + m4aPool)
+            .filter { it.averageBitrate in 32..96 }
+            .minByOrNull { kotlin.math.abs(it.averageBitrate - 64) }
+            ?.content
+
+        return when (quality) {
+            AudioQuality.HIGH, AudioQuality.DATA_SAVER -> listOfNotNull(
+                pickForQuality(opusPool)?.content,
+                pickForQuality(m4aPool)?.content,
+                lowBitrateFallback,
+                pickForQuality(otherPool)?.content
+            )
+            AudioQuality.MEDIUM -> listOfNotNull(
+                pickForQuality(m4aPool)?.content,
+                pickForQuality(opusPool)?.content,
+                lowBitrateFallback,
+                pickForQuality(otherPool)?.content
+            )
+        }.distinct()
     }
 
     // -------------------------------------------------------------------------
@@ -3898,12 +4025,17 @@ class YouTubeMusicService(
                 listOfNotNull(bestM4a, bestOpus).sortedBy(::scoreCandidate)
         }
 
+        val lowBitrateFallback = (opusPool + m4aPool)
+            .filter { it.bitrateBps in 32_000..96_000 }
+            .minByOrNull { kotlin.math.abs(it.bitrateBps - 64_000) }
+
         val remainingFallbacks = candidates
             .sortedBy(::scoreCandidate)
             .map { it.url }
 
         return buildList {
             primaryLeads.forEach { add(it.url) }
+            lowBitrateFallback?.let { add(it.url) }
             bestOther?.let { add(it.url) }
             addAll(remainingFallbacks)
         }.distinct().take(4)

@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -77,19 +75,18 @@ import com.example.ui.components.AuraAccountInfo
 import com.example.ui.components.AuraAiDjHomeCard
 import com.example.ui.components.DaylistHomeHeroCard
 import com.example.ui.components.buildApplePersonalMixes
-import com.example.ui.components.FestiveSnowflakeClusterCanvas
 import com.example.ui.components.GlassShimmerRow
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.HandDrawnChristmasTreeCanvas
 import com.example.ui.components.HandDrawnSnowflakeEmblem
 import com.example.ui.components.KaraokeBeatBadge
+import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.PopularSoundCloudPlaylistsSection
 import com.example.ui.components.SeasonalHotTrendSection
 import com.example.ui.components.TopLeftModeSwitcherPill
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
-import com.example.ui.components.appleSlidePopIn
 import com.example.ui.components.liquidBackdropGlass
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraChampagne
@@ -109,6 +106,39 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.viewmodel.AiDjUiState
 import com.example.viewmodel.HomeFeedState
 
+private val HOME_TOP_SCRIM_BRUSH = Brush.verticalGradient(
+    0.0f to ObsidianBase.copy(alpha = 0.62f),
+    0.55f to ObsidianBase.copy(alpha = 0.22f),
+    1.0f to Color.Transparent
+)
+
+private val HERO_PLAY_BUTTON_BRUSH = Brush.horizontalGradient(
+    colors = listOf(AuraChampagne, AuraChampagneDeep)
+)
+
+private val HERO_GLASS_BORDER_BRUSH = Brush.linearGradient(
+    colors = listOf(
+        AuraChampagne.copy(alpha = 0.56f),
+        AuraGlacier.copy(alpha = 0.25f),
+        AuraCoral.copy(alpha = 0.30f)
+    )
+)
+
+private val SPOTLIGHT_SCRIM_BRUSH = Brush.verticalGradient(
+    0.0f to ObsidianBase.copy(alpha = 0.25f),
+    0.45f to ObsidianBase.copy(alpha = 0.42f),
+    1.0f to ObsidianBase.copy(alpha = 0.94f)
+)
+
+private val VINYL_DISC_BRUSH = Brush.radialGradient(
+    colors = listOf(
+        Color(0xFF282236),
+        Color(0xFF100D18),
+        Color(0xFF1E1929),
+        Color(0xFF0A0810)
+    )
+)
+
 /**
  * Floating Obsidian Aurora Top Action Bar:
  * - Left: Music <-> AuraKaraoke Dual-Mode Switcher Pill
@@ -125,19 +155,13 @@ fun FloatingHomeTopBar(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pillShape = RoundedCornerShape(50)
+    val pillShape = androidx.compose.runtime.remember { RoundedCornerShape(50) }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .drawBehind {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0.0f to ObsidianBase.copy(alpha = 0.62f),
-                        0.55f to ObsidianBase.copy(alpha = 0.22f),
-                        1.0f to Color.Transparent
-                    )
-                )
+                drawRect(brush = HOME_TOP_SCRIM_BRUSH)
             }
             .testTag("home_top_header_scrim")
     ) {
@@ -165,7 +189,7 @@ fun FloatingHomeTopBar(
                         refractionHeight = 16.dp,
                         refractionAmount = 28.dp,
                         surfaceTint = Color(0x32120D1D),
-                        fallbackColor = Color(0xE8161124),
+                        fallbackColor = Color(0xFF181818),
                         borderHighlightAlpha = 0.54f,
                         accentBorderTint = AuraChampagne.copy(alpha = 0.52f),
                         overscanMargin = 18.dp
@@ -230,10 +254,10 @@ fun FloatingHomeTopBar(
 }
 
 /**
- * Bespoke Editorial Winter Stage Welcome Hero on Home:
- * - Features our GPU-drawn Canvas Christmas Tree + rotating Crystalline Snowflakes
+ * Bespoke Editorial Stage Welcome Hero on Home:
+ * - Zero continuous infinite particle/rotation loops for smooth 60fps scrolling on low-end devices
+ * - Flat Spotify-dark surface when Liquid Glass is OFF
  * - Personalized greeting for signed-in Google user / Karaoke mode / Guest mode
- * - Play Spotlight CTA + Festive Mode toggle
  */
 @Composable
 private fun EditorialWinterStageHero(
@@ -245,11 +269,31 @@ private fun EditorialWinterStageHero(
     onToggleChristmasDecor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = RoundedCornerShape(28.dp)
+    val liquidGlassEnabled = LocalLiquidGlassEnabled.current
+    val cardShape = androidx.compose.runtime.remember { RoundedCornerShape(28.dp) }
     val greetingTitle = when {
         isKaraokeMode -> stringResource(R.string.home_greeting_karaoke)
         account.isSignedIn -> stringResource(R.string.home_greeting_signed_in, account.firstName)
         else -> stringResource(R.string.home_greeting_guest)
+    }
+
+    val heroBackgroundModifier = if (!liquidGlassEnabled) {
+        Modifier
+            .background(Color(0xFF181818))
+            .border(width = 1.dp, color = GlassBorderSubtle, shape = cardShape)
+    } else {
+        val bgBrush = androidx.compose.runtime.remember(isChristmasDecorEnabled) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFF1A1328),
+                    if (isChristmasDecorEnabled) AuraPineDeep.copy(alpha = 0.85f) else Color(0xFF1E1730),
+                    Color(0xFF100C18)
+                )
+            )
+        }
+        Modifier
+            .background(bgBrush)
+            .border(width = 1.dp, brush = HERO_GLASS_BORDER_BRUSH, shape = cardShape)
     }
 
     Box(
@@ -257,37 +301,9 @@ private fun EditorialWinterStageHero(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .clip(cardShape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF1A1328),
-                        if (isChristmasDecorEnabled) AuraPineDeep.copy(alpha = 0.85f) else Color(0xFF1E1730),
-                        Color(0xFF100C18)
-                    )
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        AuraChampagne.copy(alpha = 0.56f),
-                        AuraGlacier.copy(alpha = 0.25f),
-                        AuraCoral.copy(alpha = 0.30f)
-                    )
-                ),
-                shape = cardShape
-            )
+            .then(heroBackgroundModifier)
             .testTag("home_winter_editorial_hero")
     ) {
-        // Crystalline snowflakes softly rotating across the hero stage
-        if (isChristmasDecorEnabled) {
-            FestiveSnowflakeClusterCanvas(
-                modifier = Modifier.matchParentSize(),
-                animate = true,
-                intensity = 0.72f
-            )
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -305,7 +321,7 @@ private fun EditorialWinterStageHero(
                     HandDrawnSnowflakeEmblem(
                         size = 16.dp,
                         tint = AuraChampagne,
-                        animate = isChristmasDecorEnabled
+                        animate = false
                     )
                     Text(
                         text = stringResource(R.string.home_editorial_eyebrow),
@@ -346,11 +362,7 @@ private fun EditorialWinterStageHero(
                         modifier = Modifier
                             .defaultMinSize(minHeight = 44.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(AuraChampagne, AuraChampagneDeep)
-                                )
-                            )
+                            .background(HERO_PLAY_BUTTON_BRUSH)
                             .tactilePressScale(pressedScale = 0.95f, enableHaptic = true, onClick = onPlaySpotlight)
                             .padding(horizontal = 14.dp, vertical = 9.dp)
                             .testTag("home_play_spotlight_button"),
@@ -419,14 +431,14 @@ private fun EditorialWinterStageHero(
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            // Bespoke Hand-Drawn Glowing Christmas Tree on the Home Selection Stage
+            // Static Hand-Drawn Emblem (zero continuous animation loops)
             if (isChristmasDecorEnabled) {
                 HandDrawnChristmasTreeCanvas(
                     modifier = Modifier
                         .size(width = 104.dp, height = 132.dp)
                         .testTag("home_christmas_tree_canvas"),
-                    animate = true,
-                    showAuraHalo = true
+                    animate = false,
+                    showAuraHalo = false
                 )
             } else {
                 HandDrawnSnowflakeEmblem(
@@ -453,7 +465,7 @@ private fun EditorialFilterRibbon(
     modifier: Modifier = Modifier
 ) {
     val activeLanguage = LocalAppLanguage.current
-    val pillShape = RoundedCornerShape(50)
+    val pillShape = androidx.compose.runtime.remember { RoundedCornerShape(50) }
 
     LazyRow(
         modifier = modifier
@@ -463,7 +475,7 @@ private fun EditorialFilterRibbon(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        item(key = "region_compact_pill") {
+        item(key = "region_compact_pill", contentType = "region_chip") {
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -499,13 +511,13 @@ private fun EditorialFilterRibbon(
             }
         }
 
-        items(MoodCategory.entries, key = { it.name }) { mood ->
+        items(
+            items = MoodCategory.entries,
+            key = { it.name },
+            contentType = { "mood_chip" }
+        ) { mood ->
             val selected = selectedMood == mood
-            val textColor by animateColorAsState(
-                targetValue = if (selected) ObsidianBase else InkPrimary.copy(alpha = 0.88f),
-                animationSpec = tween(180),
-                label = "editorial_mood_text"
-            )
+            val textColor = if (selected) ObsidianBase else InkPrimary.copy(alpha = 0.88f)
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -582,13 +594,32 @@ fun HomeScreen(
     onOpenReplayStats: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val quickPickQueue = (homeState.quickPicks + homeState.trendingTracks).distinctBy { it.id }
-    val spotlightTrack = homeState.quickPicks.firstOrNull() ?: homeState.trendingTracks.firstOrNull()
+    val uniqueQuickPicks = androidx.compose.runtime.remember(homeState.quickPicks) {
+        homeState.quickPicks.distinctBy { it.id }
+    }
+    val uniqueTrendingTracks = androidx.compose.runtime.remember(homeState.trendingTracks) {
+        homeState.trendingTracks.distinctBy { it.id }
+    }
+    val quickPickQueue = androidx.compose.runtime.remember(uniqueQuickPicks, uniqueTrendingTracks) {
+        (uniqueQuickPicks + uniqueTrendingTracks).distinctBy { it.id }
+    }
+    val spotlightTrack = androidx.compose.runtime.remember(uniqueQuickPicks, uniqueTrendingTracks) {
+        uniqueQuickPicks.firstOrNull() ?: uniqueTrendingTracks.firstOrNull()
+    }
+    val displayedHistory = androidx.compose.runtime.remember(listeningHistory) {
+        listeningHistory.distinctBy { it.track.id }.take(15)
+    }
+    val historyTracks = androidx.compose.runtime.remember(displayedHistory) {
+        displayedHistory.map { it.track }
+    }
+    val vinylTracks = androidx.compose.runtime.remember(uniqueTrendingTracks) {
+        uniqueTrendingTracks.take(8)
+    }
     val personalMixes = androidx.compose.runtime.remember(
         likedSongs,
         listeningHistory,
-        homeState.quickPicks,
-        homeState.trendingTracks,
+        uniqueQuickPicks,
+        uniqueTrendingTracks,
         analyticsSnapshot.totalListenedMs
     ) {
         buildApplePersonalMixes(likedSongs, listeningHistory, quickPickQueue, analyticsSnapshot)
@@ -599,8 +630,8 @@ fun HomeScreen(
         contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
-        // 1. Bespoke Editorial Winter Stage Welcome Hero (Hand-Drawn Christmas Tree + Snowflakes)
-        item(key = "winter_editorial_hero") {
+        // 1. Bespoke Editorial Welcome Hero
+        item(key = "winter_editorial_hero", contentType = "hero") {
             EditorialWinterStageHero(
                 account = account,
                 isKaraokeMode = isKaraokeMode,
@@ -616,7 +647,7 @@ fun HomeScreen(
 
         // 1b. Spotify-Exclusive Aura AI DJ + Dynamic Daylist Showcase (Music Mode)
         if (!isKaraokeMode) {
-            item(key = "spotify_exclusive_ai_dj") {
+            item(key = "spotify_exclusive_ai_dj", contentType = "ai_dj") {
                 AuraAiDjHomeCard(
                     aiDjState = aiDjState,
                     onOpenDj = onOpenAiDj,
@@ -624,7 +655,7 @@ fun HomeScreen(
                 )
             }
             if (daylistState.title.isNotBlank() || daylistState.tracks.isNotEmpty()) {
-                item(key = "spotify_exclusive_daylist") {
+                item(key = "spotify_exclusive_daylist", contentType = "daylist") {
                     DaylistHomeHeroCard(
                         daylistState = daylistState,
                         onOpenDetail = onOpenDaylist,
@@ -634,7 +665,7 @@ fun HomeScreen(
                 }
             }
             if (personalMixes.isNotEmpty()) {
-                item(key = "apple_listen_now_mixes") {
+                item(key = "apple_listen_now_mixes", contentType = "personal_mixes") {
                     AppleListenNowMixesSection(
                         mixes = personalMixes,
                         onPlayMix = { mix -> mix.tracks.firstOrNull()?.let { onPlayTrack(it, mix.tracks) } },
@@ -644,8 +675,8 @@ fun HomeScreen(
             }
         }
 
-        // 2. Editorial Spotlight Bento (Asymmetrical Hero + Stacked Editorial Rows — Zero SimpMusic 2x3 Grid)
-        item(key = "quick_picks_bento_section") {
+        // 2. Editorial Spotlight Bento (Asymmetrical Hero + Stacked Editorial Rows)
+        item(key = "quick_picks_bento_section", contentType = "quick_picks_bento") {
             Column {
                 EditorialFilterRibbon(
                     selectedMood = homeState.selectedMood,
@@ -709,15 +740,15 @@ fun HomeScreen(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    if (homeState.isLoading && homeState.quickPicks.isEmpty()) {
+                    if (homeState.isLoading && uniqueQuickPicks.isEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             GlassShimmerRow()
                             GlassShimmerRow()
                         }
-                    } else if (homeState.quickPicks.isNotEmpty()) {
-                        val leadTrack = homeState.quickPicks.first()
-                        val rightStack = homeState.quickPicks.drop(1).take(3)
-                        val overflowPicks = homeState.quickPicks.drop(4)
+                    } else if (uniqueQuickPicks.isNotEmpty()) {
+                        val leadTrack = uniqueQuickPicks.first()
+                        val rightStack = uniqueQuickPicks.drop(1).take(3)
+                        val overflowPicks = uniqueQuickPicks.drop(4)
 
                         // Asymmetrical Editorial Bento: Tall Spotlight Portrait (left) + 3 Stacked Editorial Tracks (right)
                         Row(
@@ -732,10 +763,6 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .weight(0.95f)
                                     .height(224.dp)
-                                    .appleSlidePopIn(
-                                        index = 0,
-                                        key = "bento_lead_${homeState.selectedMood.name}_${leadTrack.id}"
-                                    )
                             )
 
                             if (rightStack.isNotEmpty()) {
@@ -752,10 +779,6 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(68.dp)
-                                                .appleSlidePopIn(
-                                                    index = idx + 1,
-                                                    key = "bento_stack_${homeState.selectedMood.name}_${track.id}"
-                                                )
                                         )
                                     }
                                 }
@@ -769,7 +792,11 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                itemsIndexed(overflowPicks, key = { _, t -> "qp_extra_${t.id}" }) { idx, track ->
+                                itemsIndexed(
+                                    items = overflowPicks,
+                                    key = { _, t -> "qp_extra_${t.id}" },
+                                    contentType = { _, _ -> "compact_tile" }
+                                ) { idx, track ->
                                     EditorialCompactStackTile(
                                         indexLabel = "0${idx + 5}",
                                         track = track,
@@ -787,9 +814,9 @@ fun HomeScreen(
             }
         }
 
-        // 3. Seasonal Hot Trend (Christmas Countdown, Upcoming Tết, Top Streams)
+        // 3. Seasonal Hot Trend
         if (homeState.seasonalEvents.isNotEmpty()) {
-            item(key = "seasonal_hot_trend_section") {
+            item(key = "seasonal_hot_trend_section", contentType = "seasonal_trend") {
                 SeasonalHotTrendSection(
                     events = homeState.seasonalEvents,
                     selectedEvent = homeState.selectedSeasonalEvent,
@@ -805,9 +832,9 @@ fun HomeScreen(
             }
         }
 
-        // 4. Popular Pre-Made Playlists from SoundCloud (high listener counts, VN-curated)
+        // 4. Popular Pre-Made Playlists from SoundCloud
         if (homeState.isLoadingSoundCloudPlaylists || homeState.soundCloudPlaylists.isNotEmpty()) {
-            item(key = "soundcloud_playlists_section") {
+            item(key = "soundcloud_playlists_section", contentType = "soundcloud_playlists") {
                 PopularSoundCloudPlaylistsSection(
                     playlists = homeState.soundCloudPlaylists,
                     isLoading = homeState.isLoadingSoundCloudPlaylists,
@@ -819,9 +846,8 @@ fun HomeScreen(
         }
 
         // 5. Recently Played / Listening History Horizontal Rail
-        if (listeningHistory.isNotEmpty()) {
-            item(key = "listening_history_section") {
-                val historyTracks = listeningHistory.map { it.track }
+        if (displayedHistory.isNotEmpty()) {
+            item(key = "listening_history_section", contentType = "listening_history") {
                 Column {
                     Row(
                         modifier = Modifier
@@ -863,19 +889,15 @@ fun HomeScreen(
                         modifier = Modifier.testTag("listening_history_row")
                     ) {
                         itemsIndexed(
-                            items = listeningHistory.take(15),
-                            key = { _, entry -> "hist_${entry.track.id}" }
-                        ) { idx, entry ->
+                            items = displayedHistory,
+                            key = { _, entry -> "hist_${entry.track.id}" },
+                            contentType = { _, _ -> "history_card" }
+                        ) { _, entry ->
                             ListeningHistoryCard(
                                 entry = entry,
                                 isActive = entry.track.id == currentTrackId,
                                 onClick = { onPlayTrack(entry.track, historyTracks) },
-                                modifier = Modifier
-                                    .animateItem()
-                                    .appleSlidePopIn(
-                                        index = idx,
-                                        key = "hist_card_${entry.track.id}"
-                                    )
+                                modifier = Modifier.animateItem()
                             )
                         }
                     }
@@ -884,7 +906,7 @@ fun HomeScreen(
         }
 
         // 6. Signature Vinyl-Sleeve Showcase Carousel
-        item(key = "vinyl_trending_showcase") {
+        item(key = "vinyl_trending_showcase", contentType = "vinyl_showcase") {
             Column {
                 Text(
                     text = if (isKaraokeMode) {
@@ -906,17 +928,16 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    itemsIndexed(homeState.trendingTracks.take(8), key = { _, it -> "vinyl_${it.id}" }) { idx, track ->
+                    itemsIndexed(
+                        items = vinylTracks,
+                        key = { _, it -> "vinyl_${it.id}" },
+                        contentType = { _, _ -> "vinyl_card" }
+                    ) { _, track ->
                         TrendingVinylShowcaseCard(
                             track = track,
                             isActive = track.id == currentTrackId,
-                            onClick = { onPlayTrack(track, homeState.trendingTracks) },
-                            modifier = Modifier
-                                .animateItem()
-                                .appleSlidePopIn(
-                                    index = idx,
-                                    key = "trend_${homeState.selectedMood.name}_${track.id}"
-                                )
+                            onClick = { onPlayTrack(track, uniqueTrendingTracks) },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
@@ -924,7 +945,7 @@ fun HomeScreen(
         }
 
         // 7. Diverse Multi-Genre Feed Track List
-        item(key = "diverse_mix_header") {
+        item(key = "diverse_mix_header", contentType = "section_header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -958,18 +979,26 @@ fun HomeScreen(
         }
 
         if (homeState.isLoading) {
-            items(4) {
+            items(
+                count = 4,
+                key = { "home_shimmer_$it" },
+                contentType = { "shimmer_row" }
+            ) {
                 GlassShimmerRow(modifier = Modifier.padding(horizontal = 16.dp))
             }
         } else {
-            itemsIndexed(homeState.trendingTracks, key = { _, it -> "row_${it.id}" }) { idx, track ->
+            itemsIndexed(
+                items = uniqueTrendingTracks,
+                key = { _, it -> "row_${it.id}" },
+                contentType = { _, _ -> "track_row" }
+            ) { _, track ->
                 GlassTrackRow(
                     track = track,
                     isPlayingNow = track.id == currentTrackId,
                     isLiked = track.id in likedTrackIds,
                     accentColor = accentColor,
                     isKaraokeMode = isKaraokeMode,
-                    onClick = { onPlayTrack(track, homeState.trendingTracks) },
+                    onClick = { onPlayTrack(track, uniqueTrendingTracks) },
                     onLikeClick = { onToggleLike(track) },
                     onAddToQueue = { onAddToQueue(track) },
                     onPrioritizeKtv = { onPrioritizeKtvSong(track) },
@@ -977,12 +1006,7 @@ fun HomeScreen(
                     downloadStatus = downloadStates[track.id] ?: DownloadStatus.Idle,
                     onDownloadClick = { onDownloadTrack(track) },
                     onRemoveDownloadClick = { onRemoveOfflineTrack(track) },
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .appleSlidePopIn(
-                            index = idx,
-                            key = "feed_${homeState.selectedMood.name}_${track.id}"
-                        )
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
         }
@@ -999,7 +1023,7 @@ private fun EditorialSpotlightFeatureCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = androidx.compose.runtime.remember { RoundedCornerShape(22.dp) }
     Box(
         modifier = modifier
             .clip(shape)
@@ -1021,13 +1045,7 @@ private fun EditorialSpotlightFeatureCard(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to ObsidianBase.copy(alpha = 0.25f),
-                        0.45f to ObsidianBase.copy(alpha = 0.42f),
-                        1.0f to ObsidianBase.copy(alpha = 0.94f)
-                    )
-                )
+                .background(SPOTLIGHT_SCRIM_BRUSH)
         )
 
         // Top Spotlight Champagne Badge
@@ -1305,16 +1323,7 @@ private fun TrendingVinylShowcaseCard(
                     .offset(x = (-4).dp)
                     .size(124.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xFF282236),
-                                Color(0xFF100D18),
-                                Color(0xFF1E1929),
-                                Color(0xFF0A0810)
-                            )
-                        )
-                    )
+                    .background(VINYL_DISC_BRUSH)
                     .border(
                         width = 1.dp,
                         color = if (isActive) AuraChampagne.copy(alpha = 0.72f) else GlassBorderSubtle,

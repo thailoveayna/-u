@@ -452,4 +452,8 @@
     <string name="smart_rediscover_title">Khám phá lại</string>
     <string name="notif_like_song">Yêu thích</string>
     <string name="notif_unlike_song">Đã thích</string>
+    <string name="queue_tier_now_playing">Đang phát</string>
+    <string name="queue_tier_next_in_queue">Tiếp theo trong hàng đợi</string>
+    <string name="queue_tier_next_from">Tiếp theo từ %1$s</string>
+    <string name="queue_tier_clear_queue">Xóa hàng đợi</string>
 </resources>

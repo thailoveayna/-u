@@ -6,29 +6,21 @@ import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -38,7 +30,6 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -48,17 +39,14 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
-import kotlin.random.Random
 
 /**
  * Global toggle for Liquid Glass optical backdrop refraction, controlled from Settings.
+ * Defaults to false so tests, previews, and low-end devices incur zero offscreen GPU cost.
  */
-val LocalLiquidGlassEnabled = compositionLocalOf { true }
+val LocalLiquidGlassEnabled = compositionLocalOf { false }
 
 /**
  * Global Liquid Glass transparency (0f = deeply frosted/opaque, 1f = crystal clear),
@@ -75,24 +63,32 @@ val LocalLiquidBackdropState = compositionLocalOf<LiquidBackdropState?> { null }
 
 @Stable
 class LiquidBackdropState(
-    val sourceLayer: GraphicsLayer
+    sourceLayer: GraphicsLayer? = null
 ) {
+    internal var activeSourceLayer: GraphicsLayer? = sourceLayer
     var sourceRootOffset by mutableStateOf(Offset.Zero)
     var hasRecorded by mutableStateOf(false)
     @Volatile
     var isRecording: Boolean = false
 }
 
+/**
+ * Creates a lightweight backdrop state holder without allocating any GPU [GraphicsLayer] up front.
+ * The backing [GraphicsLayer] is allocated lazily inside [Modifier.liquidBackdropSource] ONLY
+ * when [LocalLiquidGlassEnabled] is true on Android 12+ (API 31+).
+ */
 @Composable
 fun rememberLiquidBackdropState(): LiquidBackdropState {
-    val layer = rememberGraphicsLayer()
-    return remember(layer) { LiquidBackdropState(layer) }
+    return remember { LiquidBackdropState(null) }
 }
 
 /**
  * Marks the underlying scrollable content layer as the backdrop source for sibling glass elements.
  * Must be placed on a sibling node (never an ancestor) of [liquidBackdropGlass] elements to avoid
  * render-feedback loops in AuraMusic's optical glass pipeline.
+ *
+ * When [LocalLiquidGlassEnabled] is false (or API < 31), returns `this` immediately with ZERO
+ * `rememberGraphicsLayer()`, `onGloballyPositioned`, or `drawWithContent` overhead.
  */
 fun Modifier.liquidBackdropSource(
     state: LiquidBackdropState
@@ -101,6 +97,19 @@ fun Modifier.liquidBackdropSource(
     if (!liquidEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         return@composed this
     }
+
+    val layer = rememberGraphicsLayer()
+    state.activeSourceLayer = layer
+    DisposableEffect(state, layer) {
+        state.activeSourceLayer = layer
+        onDispose {
+            state.hasRecorded = false
+            if (state.activeSourceLayer === layer) {
+                state.activeSourceLayer = null
+            }
+        }
+    }
+
     this
         .onGloballyPositioned { coordinates ->
             state.sourceRootOffset = coordinates.positionInRoot()
@@ -111,14 +120,14 @@ fun Modifier.liquidBackdropSource(
             if (w >= 2 && h >= 2 && !state.isRecording) {
                 state.isRecording = true
                 try {
-                    state.sourceLayer.record(size = IntSize(w, h)) {
+                    layer.record(size = IntSize(w, h)) {
                         this@drawWithContent.drawContent()
                     }
                     state.hasRecorded = true
                 } finally {
                     state.isRecording = false
                 }
-                drawLayer(state.sourceLayer)
+                drawLayer(layer)
             } else {
                 drawContent()
             }
@@ -217,8 +226,10 @@ private const val SIMP_LIQUID_GLASS_LENS_AGSL = """
  *   2. Crisp Light Backdrop Blur (API 31+, keeps scrolling art sharp enough to visibly refract)
  *   3. Overscanned Rounded-Box SDF Spherical Meniscus Lens Refraction + Prism Caustics (API 33+)
  *
- * Foreground child content (text, icons, thumbnails) is drawn AFTER the glass layer and remains
- * 100% sharp and undistorted.
+ * When [LocalLiquidGlassEnabled] is false, this modifier short-circuits BEFORE allocating any
+ * `GraphicsLayer`, `RuntimeShader`, `ColorMatrixColorFilter`, `onGloballyPositioned`, `Path`,
+ * or `drawWithContent`, returning a single flat background + subtle 1dp border with ZERO
+ * offscreen GPU layers, ZERO `RenderEffect`, ZERO blur, and ZERO dynamic shadows.
  */
 fun Modifier.liquidBackdropGlass(
     shape: Shape = RoundedCornerShape(28.dp),
@@ -229,21 +240,41 @@ fun Modifier.liquidBackdropGlass(
     refractionAmount: Dp = 32.dp,
     chromaticAberration: Boolean = true,
     surfaceTint: Color = Color(0x2A0B0E16),
-    fallbackColor: Color = Color(0xD912151E),
+    fallbackColor: Color = Color(0xFF181818),
     borderHighlightAlpha: Float = 0.54f,
     accentBorderTint: Color? = null,
     overscanMargin: Dp = 18.dp
 ): Modifier = composed {
     val liquidEnabled = LocalLiquidGlassEnabled.current
+    if (!liquidEnabled) {
+        val flatBorder = (accentBorderTint ?: Color.White).copy(
+            alpha = (borderHighlightAlpha * 0.28f).coerceIn(0.08f, 0.20f)
+        )
+        return@composed this
+            .background(color = fallbackColor, shape = shape)
+            .border(width = 1.dp, color = flatBorder, shape = shape)
+    }
+
     val glassTransparency = LocalGlassTransparency.current.coerceIn(0f, 1f)
     // 0f = frosted opaque (1.45x tint/blur), 0.55f = balanced, 1f = crystal clear (0.28x tint, crisp refraction)
     val opacityFactor = (1.45f - glassTransparency * 1.17f).coerceIn(0.28f, 1.48f)
+    val effectiveFallbackColor = fallbackColor.copy(
+        alpha = (fallbackColor.alpha * opacityFactor).coerceIn(0.20f, 0.94f)
+    )
+
+    // Pre-Android 12 devices cannot run RenderEffect blur/refraction: skip GPU layer & layout observers.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        val flatBorder = (accentBorderTint ?: Color.White).copy(
+            alpha = (borderHighlightAlpha * 0.36f).coerceIn(0.10f, 0.28f)
+        )
+        return@composed this
+            .background(color = effectiveFallbackColor, shape = shape)
+            .border(width = 1.dp, color = flatBorder, shape = shape)
+    }
+
     val blurScale = (1.35f - glassTransparency * 0.72f).coerceIn(0.55f, 1.38f)
     val effectiveSurfaceTint = surfaceTint.copy(
         alpha = (surfaceTint.alpha * opacityFactor).coerceIn(0.03f, 0.74f)
-    )
-    val effectiveFallbackColor = fallbackColor.copy(
-        alpha = (fallbackColor.alpha * opacityFactor).coerceIn(0.20f, 0.94f)
     )
     val resolvedBackdrop = backdropState ?: LocalLiquidBackdropState.current
     val glassLayer = rememberGraphicsLayer()
@@ -353,14 +384,13 @@ fun Modifier.liquidBackdropGlass(
             val clipShapePath = renderCache.clipPath!!
             val borderBrush = renderCache.borderBrush!!
 
-            val canUseRealBackdrop = liquidEnabled &&
-                resolvedBackdrop != null &&
+            val sourceLayer = resolvedBackdrop?.activeSourceLayer
+            val canUseRealBackdrop = sourceLayer != null &&
                 resolvedBackdrop.hasRecorded &&
                 !resolvedBackdrop.isRecording &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 w >= 2 && h >= 2
 
-            if (canUseRealBackdrop && resolvedBackdrop != null) {
+            if (canUseRealBackdrop && sourceLayer != null && resolvedBackdrop != null) {
                 val dx = targetRootOffset.x - resolvedBackdrop.sourceRootOffset.x
                 val dy = targetRootOffset.y - resolvedBackdrop.sourceRootOffset.y
                 val overscanPx = overscanMargin.toPx().roundToInt().coerceIn(0, 96)
@@ -417,7 +447,7 @@ fun Modifier.liquidBackdropGlass(
                 val recordedH = h + overscanPx * 2
                 glassLayer.record(size = IntSize(recordedW, recordedH)) {
                     translate(left = overscanPx - dx, top = overscanPx - dy) {
-                        drawLayer(resolvedBackdrop.sourceLayer)
+                        drawLayer(sourceLayer)
                     }
                 }
 
@@ -450,23 +480,10 @@ fun Modifier.liquidBackdropGlass(
         }
 }
 
-private data class SnowflakeParticle(
-    var xFraction: Float,
-    var yFraction: Float,
-    val radiusDp: Float,
-    val speedPerSec: Float,
-    val swayAmplitude: Float,
-    val swayFrequency: Float,
-    val phaseOffset: Float,
-    val baseAlpha: Float,
-    val isRedEnvelope: Boolean,
-    val isGoldenBlossom: Boolean
-)
-
 /**
- * Zero-allocation multi-depth Tết Flying Red Envelopes (Lì Xì bay) + golden Mai & pink Đào blossom
- * petals overlay. Keeps the `ChristmasSnowfallOverlay` symbol for seamless drop-in compatibility.
- * Engineered to stay locked at 60–120fps even during rapid LazyColumn flings.
+ * Retained as a zero-cost empty no-op for source/binary compatibility with callers and tests.
+ * Continuous full-screen flying "Lì Xì" / snowfall particle loops have been completely removed
+ * to eliminate constant per-frame CPU/GPU overhead on low-end devices.
  */
 @Composable
 fun ChristmasSnowfallOverlay(
@@ -474,177 +491,5 @@ fun ChristmasSnowfallOverlay(
     modifier: Modifier = Modifier,
     flakeCount: Int = 34
 ) {
-    val particles = remember(flakeCount) {
-        val rng = Random(20270206)
-        List(flakeCount) { index ->
-            val depthLayer = index % 3 // 0 = far gold sparkles/petals, 1 = mid petals & small lì xì, 2 = foreground lì xì
-            val isEnvelope = (depthLayer == 2) || (depthLayer == 1 && index % 4 == 1)
-            val isBlossom = !isEnvelope && (index % 2 == 0)
-            SnowflakeParticle(
-                xFraction = rng.nextFloat(),
-                yFraction = rng.nextFloat(),
-                radiusDp = when {
-                    isEnvelope && depthLayer == 2 -> 8.5f + rng.nextFloat() * 4.5f
-                    isEnvelope -> 6.0f + rng.nextFloat() * 3.0f
-                    isBlossom -> 3.0f + rng.nextFloat() * 2.2f
-                    else -> 2.0f + rng.nextFloat() * 1.4f
-                },
-                speedPerSec = when (depthLayer) {
-                    0 -> 0.022f + rng.nextFloat() * 0.014f
-                    1 -> 0.034f + rng.nextFloat() * 0.018f
-                    else -> 0.044f + rng.nextFloat() * 0.022f
-                },
-                swayAmplitude = 0.018f + rng.nextFloat() * 0.026f,
-                swayFrequency = 0.7f + rng.nextFloat() * 1.1f,
-                phaseOffset = rng.nextFloat() * (2.0 * PI).toFloat(),
-                baseAlpha = when {
-                    isEnvelope && depthLayer == 2 -> 0.78f + rng.nextFloat() * 0.16f
-                    isEnvelope -> 0.54f + rng.nextFloat() * 0.18f
-                    else -> 0.42f + rng.nextFloat() * 0.24f
-                },
-                isRedEnvelope = isEnvelope,
-                isGoldenBlossom = isBlossom
-            )
-        }
-    }
-
-    var elapsedSec by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(visible) {
-        if (!visible) return@LaunchedEffect
-        var lastNanos = 0L
-        while (true) {
-            withFrameNanos { frameNanos ->
-                if (lastNanos != 0L) {
-                    val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    elapsedSec += dt
-                    for (p in particles) {
-                        p.yFraction += p.speedPerSec * dt
-                        if (p.yFraction > 1.06f) {
-                            p.yFraction = -0.06f
-                            p.xFraction = (p.xFraction + 0.37f) % 1.0f
-                        }
-                    }
-                }
-                lastNanos = frameNanos
-            }
-        }
-    }
-
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(500)),
-        exit = fadeOut(tween(400)),
-        modifier = modifier
-    ) {
-        val crimsonRed = Color(0xFFD91E2A)
-        val deepCrimson = Color(0xFFA6111C)
-        val imperialGold = Color(0xFFFFD54F)
-        val warmGold = Color(0xFFFFB300)
-        val peachPink = Color(0xFFFF8A9B)
-
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val t = elapsedSec
-            val w = size.width
-            val h = size.height
-            if (w <= 0f || h <= 0f) return@Canvas
-
-            for (p in particles) {
-                val swayX = sin(t * p.swayFrequency + p.phaseOffset) * p.swayAmplitude
-                val cx = ((p.xFraction + swayX + 1f) % 1f) * w
-                val cy = p.yFraction * h
-                val sizePx = p.radiusDp * density
-                val twinkle = 0.84f + 0.16f * cos(t * 2.0f + p.phaseOffset)
-                val alpha = (p.baseAlpha * twinkle).coerceIn(0.12f, 0.94f)
-                val center = Offset(cx, cy)
-
-                if (p.isRedEnvelope) {
-                    // Flying Tết Red Envelope (Bao Lì Xì đỏ viền vàng + đồng xu vàng giữa)
-                    val envW = sizePx * 1.12f
-                    val envH = sizePx * 1.54f
-                    val tiltDeg = sin(t * (p.swayFrequency * 1.3f) + p.phaseOffset) * 22f
-                    val topLeft = Offset(cx - envW * 0.5f, cy - envH * 0.5f)
-                    val corner = CornerRadius(sizePx * 0.18f, sizePx * 0.18f)
-
-                    rotate(degrees = tiltDeg, pivot = center) {
-                        // Subtle warm golden aura behind envelope
-                        drawCircle(
-                            color = imperialGold.copy(alpha = alpha * 0.16f),
-                            radius = envH * 0.72f,
-                            center = center
-                        )
-                        // Red envelope body
-                        drawRoundRect(
-                            color = crimsonRed.copy(alpha = alpha),
-                            topLeft = topLeft,
-                            size = Size(envW, envH),
-                            cornerRadius = corner
-                        )
-                        // Top crimson flap accent
-                        drawRoundRect(
-                            color = deepCrimson.copy(alpha = alpha * 0.9f),
-                            topLeft = topLeft,
-                            size = Size(envW, envH * 0.30f),
-                            cornerRadius = corner
-                        )
-                        // Golden rim border
-                        drawRoundRect(
-                            color = imperialGold.copy(alpha = alpha * 0.92f),
-                            topLeft = topLeft,
-                            size = Size(envW, envH),
-                            cornerRadius = corner,
-                            style = Stroke(width = (1.1f * density).coerceAtLeast(1f))
-                        )
-                        // Golden flap divider line
-                        val flapY = topLeft.y + envH * 0.30f
-                        drawLine(
-                            color = imperialGold.copy(alpha = alpha * 0.85f),
-                            start = Offset(topLeft.x + envW * 0.08f, flapY),
-                            end = Offset(topLeft.x + envW * 0.92f, flapY),
-                            strokeWidth = (0.95f * density).coerceAtLeast(1f)
-                        )
-                        // Center lucky golden coin seal
-                        drawCircle(
-                            color = imperialGold.copy(alpha = alpha),
-                            radius = envW * 0.22f,
-                            center = Offset(cx, topLeft.y + envH * 0.54f)
-                        )
-                        drawCircle(
-                            color = crimsonRed.copy(alpha = alpha * 0.95f),
-                            radius = envW * 0.08f,
-                            center = Offset(cx, topLeft.y + envH * 0.54f)
-                        )
-                    }
-                } else if (p.isGoldenBlossom) {
-                    // Drifting golden Hoa Mai petal / sparkle
-                    val petalTint = if ((p.phaseOffset * 10f).toInt() % 3 == 0) peachPink else imperialGold
-                    val spinDeg = (t * 36f + p.phaseOffset * 57f) % 360f
-                    rotate(degrees = spinDeg, pivot = center) {
-                        drawOval(
-                            color = petalTint.copy(alpha = alpha * 0.88f),
-                            topLeft = Offset(cx - sizePx * 0.75f, cy - sizePx * 0.42f),
-                            size = Size(sizePx * 1.5f, sizePx * 0.84f)
-                        )
-                        drawCircle(
-                            color = warmGold.copy(alpha = alpha * 0.95f),
-                            radius = sizePx * 0.24f,
-                            center = center
-                        )
-                    }
-                } else {
-                    // Warm golden Tết bokeh sparkle
-                    drawCircle(
-                        color = imperialGold.copy(alpha = alpha * 0.28f),
-                        radius = sizePx * 2.0f,
-                        center = center
-                    )
-                    drawCircle(
-                        color = imperialGold.copy(alpha = (alpha * 0.95f).coerceAtMost(0.92f)),
-                        radius = sizePx * 0.65f,
-                        center = center
-                    )
-                }
-            }
-        }
-    }
+    return
 }

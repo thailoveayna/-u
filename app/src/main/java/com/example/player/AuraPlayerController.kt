@@ -6,9 +6,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -64,14 +68,11 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 enum class QueueContext {
     /** Playing from Home or Search: play the current list first, then auto-append same-genre related tracks. */
     DISCOVERY,
-    /** Playing from Liked Songs, a personal Playlist, or Local audio: prioritize same-genre tracks immediately after the active track. */
+    /** Playing from Liked Songs, a personal Playlist, or Local audio: play context tracks in order, then auto-append related radio. */
     LIBRARY_PLAYLIST
 }
 
@@ -79,6 +80,23 @@ enum class ShuffleMode {
     OFF,
     STANDARD,
     SMART
+}
+
+/**
+ * Lightweight, isolated playback progress model updated on its own [StateFlow] so seekbar &
+ * mini-player hairline ticks never recompose full-screen Now Playing UI or transport controls.
+ */
+@Immutable
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L
+)
+
+internal enum class PlaybackRecoveryKind {
+    EXPIRED_OR_FORBIDDEN,
+    TRANSIENT_NETWORK,
+    STREAM_FORMAT_ERROR
 }
 
 data class PlayerState(
@@ -114,7 +132,13 @@ data class PlayerState(
     val isVideoModeActive: Boolean = false,
     val isLoadingVideoStream: Boolean = false,
     val autoplayEnabled: Boolean = true,
-    val lastError: String? = null
+    val lastError: String? = null,
+    /** Spotify Tier 2 ("Next in Queue"): user-queued FIFO list that ALWAYS plays immediately after [currentTrack]. */
+    val userQueue: List<Track> = emptyList(),
+    /** Spotify Tier 3 ("Next from [contextName]"): active playlist/album/artist/search/radio tracks. */
+    val contextQueue: List<Track> = emptyList(),
+    /** Display label for the active Tier 3 playback context (e.g., playlist or album title). */
+    val contextName: String = ""
 )
 
 private data class ResolvedTrackMedia(
@@ -124,12 +148,20 @@ private data class ResolvedTrackMedia(
     val usedDemoFallback: Boolean = false,
     val isVideoStream: Boolean = false,
     val notice: String? = null,
-    val cacheableCandidateUrls: List<String> = emptyList()
+    val cacheableCandidateUrls: List<String> = emptyList(),
+    val cacheKey: String? = null
+)
+
+private data class StagedNextMedia(
+    val track: Track,
+    val resolved: ResolvedTrackMedia,
+    val fromUserQueue: Boolean
 )
 
 private data class PreloadedDeck(
     val track: Track,
     val queueIndex: Int,
+    val fromUserQueue: Boolean,
     val mediaItem: MediaItem,
     val fallbackUrls: List<String>,
     val player: ExoPlayer,
@@ -147,6 +179,9 @@ class AuraPlayerController(
         private const val TAG = "AuraPlayerController"
         private const val PRELOAD_LEAD_TIME_MS = 20_000L
         private const val PRELOAD_PROGRESS_RATIO = 0.70f
+        private const val REBUFFER_WINDOW_MS = 45_000L
+        private const val REBUFFER_STEP_DOWN_THRESHOLD = 3
+        private const val MAX_PLAYED_HISTORY = 120
         private val EXPIRED_URL_BACKOFF_MS = longArrayOf(250L, 800L, 1_800L)
         private val TRANSIENT_NET_BACKOFF_MS = longArrayOf(400L, 1_000L, 2_200L)
         private val HTTP_CODE_REGEX = Regex("""\bHTTP\s+(\d{3})\b""", RegexOption.IGNORE_CASE)
@@ -217,6 +252,9 @@ class AuraPlayerController(
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
+    private val _progressState = MutableStateFlow(PlaybackProgress())
+    val progressState: StateFlow<PlaybackProgress> = _progressState.asStateFlow()
+
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controllerReadyDeferred: CompletableDeferred<MediaController?>? = null
     private var mediaController: MediaController? = null
@@ -224,6 +262,8 @@ class AuraPlayerController(
     private var sleepTimerJob: Job? = null
     private var loadTrackJob: Job? = null
     private var errorRecoveryJob: Job? = null
+    private var networkRecoveryJob: Job? = null
+    private var autoplayEndJob: Job? = null
     private var fadeJob: Job? = null
     private var preloadJob: Job? = null
     private var nextTrackCachePrewarmJob: Job? = null
@@ -235,20 +275,28 @@ class AuraPlayerController(
     private var djDuckJob: Job? = null
     private var ambientPaletteJob: Job? = null
     private var localReadyCheckJob: Job? = null
+
     @Volatile private var activeMediaTrackId: String? = null
+    @Volatile private var hasReachedReadyForActiveTrack: Boolean = false
+    @Volatile private var lastObservedPlayingPosMs: Long = 0L
     @Volatile private var cachedLocalReadyKey: String? = null
     @Volatile private var cachedLocalReadyValue: Boolean = false
     @Volatile private var lastLocalReadyCheckMs: Long = 0L
+
+    // Spotify 3-Tier Queue internals
     private val sessionPlayedIds = LinkedHashSet<String>()
-    private var preSmartShuffleUpcomingSnapshot: List<Track>? = null
+    private var playedHistory: List<Track> = emptyList()
+    private var unshuffledContextOrder: List<Track>? = null
+    private val removedContextIdsDuringShuffle = HashSet<String>()
+    private val shuffledSessionPlayedContextIds = LinkedHashSet<String>()
 
     private var pendingFadeIn: Boolean = false
     private var isFadingOutForSwitch: Boolean = false
     @Volatile private var isDuckedForDj: Boolean = false
     @Volatile private var isCrossfadingActive: Boolean = false
-    @Volatile private var plannedShuffleNextIndex: Int? = null
     @Volatile private var preloadedDeck: PreloadedDeck? = null
     @Volatile private var preloadingTrackId: String? = null
+    @Volatile private var stagedNextMedia: StagedNextMedia? = null
     @Volatile private var cachePrewarmedNextTrackId: String? = null
 
     private var pendingTrack: Track? = null
@@ -265,6 +313,18 @@ class AuraPlayerController(
     private var freshReextractAttemptedTrackId: String? = null
     private var videoAudioFallbackTrackId: String? = null
     private var remainingCandidateUrls: ArrayDeque<String> = ArrayDeque()
+
+    // Adaptive bitrate resilience on unstable networks / repeated stalls
+    private val recentRebufferTimestampsMs = ArrayDeque<Long>()
+    @Volatile private var adaptiveStepDownLevel: Int = 0
+    private var consecutiveStableTracks: Int = 0
+
+    // Network interface switch detection (Wi-Fi <-> 4G/5G)
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkCallbackRegistered: Boolean = false
+    @Volatile private var lastNetworkTransportSig: String? = null
+    @Volatile private var wasNetworkLost: Boolean = false
 
     private val aiCrossfadeEngine = com.example.ai.AiCrossfadeEngine()
     private var aiCrossfadePlanJob: Job? = null
@@ -285,6 +345,80 @@ class AuraPlayerController(
 
     @Volatile
     var aiCrossfadeEnabled: Boolean = true
+
+    internal fun effectivePlaybackQuality(): AudioQuality {
+        var q = audioQuality
+        repeat(adaptiveStepDownLevel.coerceIn(0, 2)) {
+            q = YouTubeMusicService.stepDownQuality(q)
+        }
+        return q
+    }
+
+    internal fun isNetworkCallbackRegistered(): Boolean = networkCallbackRegistered
+
+    private fun updateProgress(positionMs: Long, durationMs: Long, bufferedPositionMs: Long) {
+        val clampedPos = positionMs.coerceAtLeast(0L)
+        val clampedDur = durationMs.coerceAtLeast(0L)
+        val clampedBuf = bufferedPositionMs.coerceAtLeast(clampedPos)
+        val cur = _progressState.value
+        if (cur.positionMs != clampedPos || cur.durationMs != clampedDur || cur.bufferedPositionMs != clampedBuf) {
+            _progressState.value = PlaybackProgress(
+                positionMs = clampedPos,
+                durationMs = clampedDur,
+                bufferedPositionMs = clampedBuf
+            )
+        }
+    }
+
+    internal fun simulateProgressTickForTest(
+        positionMs: Long,
+        durationMs: Long,
+        bufferedPositionMs: Long
+    ) {
+        updateProgress(positionMs, durationMs, bufferedPositionMs)
+    }
+
+    private fun trimHistory(history: List<Track>): List<Track> {
+        return if (history.size > MAX_PLAYED_HISTORY) {
+            history.takeLast(MAX_PLAYED_HISTORY)
+        } else {
+            history
+        }
+    }
+
+    private fun PlayerState.withSyncedTiers(
+        currentTrack: Track? = this.currentTrack,
+        userQueue: List<Track> = this.userQueue,
+        contextQueue: List<Track> = this.contextQueue,
+        history: List<Track> = playedHistory,
+        contextName: String = this.contextName
+    ): PlayerState {
+        if (currentTrack == null) {
+            return copy(
+                currentTrack = null,
+                userQueue = emptyList(),
+                contextQueue = emptyList(),
+                contextName = contextName,
+                queue = emptyList(),
+                currentIndex = -1
+            )
+        }
+        val safeHistory = trimHistory(history)
+        val projected = ArrayList<Track>(safeHistory.size + 1 + userQueue.size + contextQueue.size).apply {
+            addAll(safeHistory)
+            add(currentTrack)
+            addAll(userQueue)
+            addAll(contextQueue)
+        }
+        return copy(
+            currentTrack = currentTrack,
+            userQueue = userQueue,
+            contextQueue = contextQueue,
+            contextName = contextName,
+            queue = projected,
+            currentIndex = safeHistory.size
+        )
+    }
 
     /**
      * Tracks whether the Activity UI is visible in foreground.
@@ -310,9 +444,12 @@ class AuraPlayerController(
                 val pos = ctrl.currentPosition.coerceAtLeast(0L)
                 val dur = ctrl.duration.takeIf { it > 0L }
                     ?: ((_state.value.currentTrack?.durationSec ?: 0) * 1000L)
+                val buf = ctrl.bufferedPosition.coerceAtLeast(pos)
+                updateProgress(pos, dur, buf)
                 _state.update {
                     it.copy(
                         positionMs = pos,
+                        bufferedPositionMs = buf,
                         durationMs = dur,
                         isPlaying = ctrl.isPlaying
                     )
@@ -344,10 +481,94 @@ class AuraPlayerController(
         }
     }
 
+    private fun resolveBestKnownPositionMs(): Long {
+        val ctrlPos = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val progressPos = _progressState.value.positionMs.coerceAtLeast(0L)
+        val statePos = _state.value.positionMs.coerceAtLeast(0L)
+        return when {
+            ctrlPos > 0L -> ctrlPos
+            progressPos > 0L -> progressPos
+            else -> statePos
+        }
+    }
+
+    internal fun classifyRecoveryAction(
+        error: PlaybackException,
+        currentUri: String? = null
+    ): PlaybackRecoveryKind {
+        val httpCode = extractHttpStatusCode(error)
+        val isUrlExpired = !currentUri.isNullOrBlank() && youtubeService.isGoogleVideoUrlExpired(currentUri)
+        return when {
+            isExpiredOrForbiddenHttpCode(httpCode) || isBehindLiveWindowError(error) || isUrlExpired ->
+                PlaybackRecoveryKind.EXPIRED_OR_FORBIDDEN
+            isTransientNetworkFailure(error, httpCode) ->
+                PlaybackRecoveryKind.TRANSIENT_NETWORK
+            else -> PlaybackRecoveryKind.STREAM_FORMAT_ERROR
+        }
+    }
+
+    internal fun recordRebufferEventForTest(nowElapsedMs: Long): Boolean {
+        return handleRebufferEvent(nowElapsedMs, triggerReloadIfSteppedDown = false)
+    }
+
+    private fun handleRebufferEvent(
+        nowElapsedMs: Long,
+        triggerReloadIfSteppedDown: Boolean
+    ): Boolean {
+        while (recentRebufferTimestampsMs.isNotEmpty() &&
+            nowElapsedMs - recentRebufferTimestampsMs.first() > REBUFFER_WINDOW_MS
+        ) {
+            recentRebufferTimestampsMs.removeFirst()
+        }
+        recentRebufferTimestampsMs.addLast(nowElapsedMs)
+        if (recentRebufferTimestampsMs.size >= REBUFFER_STEP_DOWN_THRESHOLD &&
+            effectivePlaybackQuality() != AudioQuality.DATA_SAVER
+        ) {
+            recentRebufferTimestampsMs.clear()
+            adaptiveStepDownLevel = (adaptiveStepDownLevel + 1).coerceAtMost(2)
+            consecutiveStableTracks = 0
+            val nextQuality = effectivePlaybackQuality()
+            Log.w(TAG, "Unstable network detected (>=3 rebuffers/45s) — stepping down audio quality to $nextQuality")
+            if (triggerReloadIfSteppedDown) {
+                val active = _state.value.currentTrack
+                if (active != null &&
+                    !preferVideoPlayback &&
+                    (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD) &&
+                    loadTrackJob?.isActive != true &&
+                    errorRecoveryJob?.isActive != true
+                ) {
+                    val resumePos = resolveBestKnownPositionMs()
+                    loadAndPlayTrack(
+                        track = active,
+                        resumePositionMs = resumePos,
+                        preserveRecoveryCounters = true,
+                        recoveryAttemptIndex = 0
+                    )
+                }
+            }
+            return true
+        }
+        return false
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isCrossfadingActive) return
-            _state.update { it.copy(isPlaying = isPlaying) }
+            val ctrl = mediaController
+            val pos = ctrl?.currentPosition?.coerceAtLeast(0L) ?: _progressState.value.positionMs
+            val dur = ctrl?.duration?.takeIf { it > 0L }
+                ?: _progressState.value.durationMs.takeIf { it > 0L }
+                ?: ((_state.value.currentTrack?.durationSec ?: 0) * 1000L)
+            val buf = ctrl?.bufferedPosition?.coerceAtLeast(pos) ?: _progressState.value.bufferedPositionMs
+            updateProgress(pos, dur, buf)
+            _state.update {
+                it.copy(
+                    isPlaying = isPlaying,
+                    positionMs = pos,
+                    durationMs = dur,
+                    bufferedPositionMs = buf
+                )
+            }
             if (isPlaying && pendingFadeIn) {
                 pendingFadeIn = false
                 if (fadeTransitionEnabled) {
@@ -356,7 +577,9 @@ class AuraPlayerController(
                     mediaController?.volume = 1.0f
                 }
             }
-            if (!isPlaying) {
+            if (isPlaying) {
+                scheduleImmediateNextTrackPreload(_state.value)
+            } else {
                 AudioSpectrumBus.reset()
             }
         }
@@ -366,14 +589,76 @@ class AuraPlayerController(
             updateAudioFormatTelemetry(tracks)
         }
 
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (isCrossfadingActive) return
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+            val newMediaId = mediaItem?.mediaId ?: return
+            val outgoing = _state.value.currentTrack
+            if (outgoing != null && outgoing.id == newMediaId) return
+
+            // Premature-EOF guard for gapless playlists: if outgoing remote track cut off > 8s early,
+            // evict corrupt cache and reload outgoing track at exact lastObservedPlayingPosMs instead of skipping!
+            if (outgoing != null &&
+                (outgoing.sourceType == TrackSource.PIPED || outgoing.sourceType == TrackSource.SOUNDCLOUD)
+            ) {
+                val knownDurMs = maxOf(
+                    _progressState.value.durationMs,
+                    _state.value.durationMs,
+                    outgoing.durationSec * 1000L
+                )
+                val lastPos = lastObservedPlayingPosMs.coerceAtLeast(0L)
+                if (knownDurMs > 30_000L &&
+                    lastPos in 5_000L until (knownDurMs - 8_000L) &&
+                    prematureEofRetryTrackId != outgoing.id
+                ) {
+                    prematureEofRetryTrackId = outgoing.id
+                    Log.w(TAG, "Gapless premature EOF at ${lastPos}ms / ${knownDurMs}ms for ${outgoing.id} — recovering")
+                    val trackCacheKey = if (outgoing.sourceType == TrackSource.SOUNDCLOUD) outgoing.streamUrl else outgoing.id
+                    val qSnapshot = effectivePlaybackQuality()
+                    scope.launch(Dispatchers.IO) {
+                        AuraMediaCache.evictTrackFromSimpleCache(appContext, outgoing.id, qSnapshot)
+                        youtubeService.invalidateStreamCache(trackCacheKey)
+                        withContext(Dispatchers.Main) {
+                            if (_state.value.currentTrack?.id == outgoing.id) {
+                                loadAndPlayTrack(
+                                    track = outgoing,
+                                    resumePositionMs = lastPos,
+                                    preserveRecoveryCounters = true,
+                                    recoveryAttemptIndex = 0
+                                )
+                            }
+                        }
+                    }
+                    return
+                }
+            }
+
+            val staged = stagedNextMedia
+            if (staged != null && staged.track.id == newMediaId) {
+                handleGaplessTransitionToStaged(staged)
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (isCrossfadingActive) return
             val buffering = playbackState == Player.STATE_BUFFERING
             if (buffering) {
                 AuraMediaCache.boostPrimaryPlaybackPriority(3_000L)
+                if (hasReachedReadyForActiveTrack) {
+                    handleRebufferEvent(
+                        nowElapsedMs = android.os.SystemClock.elapsedRealtime(),
+                        triggerReloadIfSteppedDown = true
+                    )
+                }
             }
             _state.update { it.copy(isBuffering = buffering) }
             if (playbackState == Player.STATE_READY) {
+                hasReachedReadyForActiveTrack = true
+                // Stream ready -> release startup priority window early so next-track pre-buffering starts immediately
+                val active = _state.value.currentTrack
+                AuraMediaCache.releasePrimaryPlaybackPriorityIfMatches(
+                    active?.let { AuraMediaCache.audioCacheKey(it.id, effectivePlaybackQuality()) }
+                )
                 // Stream recovered cleanly -> reset transient network backoff & stall watchdog counters
                 transientRetryCount = 0
                 stallStartElapsedMs = 0L
@@ -386,9 +671,16 @@ class AuraPlayerController(
                 }
                 val dur = ctrl?.duration?.takeIf { it > 0L }
                 if (dur != null) {
-                    _state.update { it.copy(durationMs = dur) }
+                    val pos = ctrl.currentPosition.coerceAtLeast(0L)
+                    val buf = ctrl.bufferedPosition.coerceAtLeast(pos)
+                    updateProgress(pos, dur, buf)
+                    if (_state.value.durationMs != dur) {
+                        _state.update { it.copy(durationMs = dur) }
+                    }
                 }
                 ctrl?.currentTracks?.let { updateAudioFormatTelemetry(it) }
+                // Proactively pre-resolve & pre-buffer the next track as soon as active track is ready!
+                scheduleImmediateNextTrackPreload(_state.value)
             }
             if (playbackState == Player.STATE_ENDED) {
                 val active = _state.value.currentTrack
@@ -400,36 +692,51 @@ class AuraPlayerController(
                 // duration (e.g. CDN cut connection mid-song), evict corrupt SimpleCache, refresh the URL,
                 // and resume seamlessly at the exact position instead of dropping the rest of the track!
                 val ctrl = mediaController
-                val posMs = (ctrl?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0L)
+                val posMs = maxOf(
+                    ctrl?.currentPosition?.coerceAtLeast(0L) ?: 0L,
+                    lastObservedPlayingPosMs,
+                    _progressState.value.positionMs
+                )
                 val knownDurMs = maxOf(
                     ctrl?.duration?.takeIf { it > 0L } ?: 0L,
+                    _progressState.value.durationMs,
                     _state.value.durationMs,
                     (active?.durationSec ?: 0) * 1000L
                 )
                 val isRemote = active != null &&
                     (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)
-                val isPrematureEof = isRemote &&
+                val isPrematureEof = active != null &&
+                    isRemote &&
                     knownDurMs > 30_000L &&
                     posMs in 5_000L until (knownDurMs - 8_000L) &&
                     prematureEofRetryTrackId != active.id
-                if (isPrematureEof && active != null) {
+                if (isPrematureEof) {
                     prematureEofRetryTrackId = active.id
                     Log.w(TAG, "Premature EOF at ${posMs}ms / ${knownDurMs}ms for ${active.id} — evicting cache and resuming")
                     val trackCacheKey = if (active.sourceType == TrackSource.SOUNDCLOUD) active.streamUrl else active.id
+                    val qSnapshot = effectivePlaybackQuality()
                     scope.launch(Dispatchers.IO) {
-                        AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, audioQuality)
+                        AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, qSnapshot)
                         youtubeService.invalidateStreamCache(trackCacheKey)
                         withContext(Dispatchers.Main) {
                             if (_state.value.currentTrack?.id == active.id) {
                                 loadAndPlayTrack(
                                     track = active,
                                     resumePositionMs = posMs,
-                                    preserveRecoveryCounters = true
+                                    preserveRecoveryCounters = true,
+                                    recoveryAttemptIndex = 0
                                 )
                             }
                         }
                     }
                     return
+                }
+                if (adaptiveStepDownLevel > 0) {
+                    consecutiveStableTracks++
+                    if (consecutiveStableTracks >= 2) {
+                        adaptiveStepDownLevel = (adaptiveStepDownLevel - 1).coerceAtLeast(0)
+                        consecutiveStableTracks = 0
+                    }
                 }
                 AudioSpectrumBus.reset()
                 handleTrackEnded()
@@ -441,15 +748,18 @@ class AuraPlayerController(
             val httpCode = extractHttpStatusCode(error)
             Log.e(TAG, "ExoPlayer error (http=$httpCode, code=${error.errorCode}): ${error.message}", error)
             val active = _state.value.currentTrack
-            val resumePosMs = (mediaController?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0L)
-            val currentUriScheme = mediaController?.currentMediaItem?.localConfiguration?.uri?.scheme
+            val resumePosMs = resolveBestKnownPositionMs()
+            val currentUri = mediaController?.currentMediaItem?.localConfiguration?.uri
+            val currentUriStr = currentUri?.toString()
+            val currentUriScheme = currentUri?.scheme
             if (active != null && (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)) {
                 handleRemotePlaybackError(
                     active = active,
                     error = error,
                     httpCode = httpCode,
                     resumePosMs = resumePosMs,
-                    currentUriScheme = currentUriScheme
+                    currentUriScheme = currentUriScheme,
+                    currentUriString = currentUriStr
                 )
                 return
             }
@@ -457,12 +767,31 @@ class AuraPlayerController(
         }
     }
 
+    internal fun triggerPlaybackErrorForTest(
+        error: PlaybackException,
+        resumePosMs: Long,
+        currentUri: String? = null
+    ) {
+        val active = _state.value.currentTrack ?: return
+        val httpCode = extractHttpStatusCode(error)
+        val scheme = currentUri?.let { runCatching { Uri.parse(it).scheme }.getOrNull() }
+        handleRemotePlaybackError(
+            active = active,
+            error = error,
+            httpCode = httpCode,
+            resumePosMs = resumePosMs,
+            currentUriScheme = scheme,
+            currentUriString = currentUri
+        )
+    }
+
     private fun handleRemotePlaybackError(
         active: Track,
         error: PlaybackException,
         httpCode: Int?,
         resumePosMs: Long,
-        currentUriScheme: String?
+        currentUriScheme: String?,
+        currentUriString: String? = null
     ) {
         if (errorTrackingTrackId != active.id) {
             errorTrackingTrackId = active.id
@@ -470,106 +799,120 @@ class AuraPlayerController(
             urlRefreshRetryCount = 0
         }
         errorRecoveryJob?.cancel()
-        // Keep seekhead anchored at resumePosMs and show smooth buffering state during auto-recovery
+        val effectiveQuality = effectivePlaybackQuality()
+        // Keep seekhead anchored at resumePosMs and preserve UI/queue state cleanly during silent auto-recovery
+        val anchorPos = if (resumePosMs > 0L) resumePosMs else _progressState.value.positionMs
+        updateProgress(anchorPos, _progressState.value.durationMs.coerceAtLeast(_state.value.durationMs), _progressState.value.bufferedPositionMs)
         _state.update {
             it.copy(
                 isBuffering = true,
-                positionMs = if (resumePosMs > 0L) resumePosMs else it.positionMs,
+                positionMs = if (anchorPos > 0L) anchorPos else it.positionMs,
                 lastError = null
             )
         }
         AuraMediaCache.boostPrimaryPlaybackPriority(
             durationMs = 5_000L,
-            activeCacheKey = AuraMediaCache.audioCacheKey(active.id, audioQuality)
+            activeCacheKey = AuraMediaCache.audioCacheKey(active.id, effectiveQuality)
         )
 
         val activeVideoMode = preferVideoPlayback && active.isYouTubeVideo
         val trackCacheKey = if (active.sourceType == TrackSource.SOUNDCLOUD) active.streamUrl else active.id
+        val recoveryKind = classifyRecoveryAction(error, currentUriString)
 
         errorRecoveryJob = scope.launch {
             // 0. If error happened on a corrupted local file, purge it; otherwise check if a completed local cache exists
             val readyLocal = withContext(Dispatchers.IO) {
                 if (currentUriScheme == "file") {
-                    AuraMediaCache.deleteCompletedTrackFile(appContext, active.id, audioQuality)
+                    AuraMediaCache.deleteCompletedTrackFile(appContext, active.id, effectiveQuality)
                     null
                 } else if (!activeVideoMode) {
-                    AuraMediaCache.getCompletedTrackFile(appContext, active.id, audioQuality)
+                    AuraMediaCache.getCompletedTrackFile(appContext, active.id, effectiveQuality)
                 } else {
                     null
                 }
             }
             if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
             if (readyLocal != null) {
-                Log.d(TAG, "Mid-song recovery handoff to completed local cache at ${resumePosMs}ms for ${active.id}")
+                Log.d(TAG, "Mid-song recovery handoff to completed local cache at ${anchorPos}ms for ${active.id}")
                 loadAndPlayTrack(
                     track = active,
                     overrideUri = Uri.fromFile(readyLocal),
-                    resumePositionMs = resumePosMs,
+                    resumePositionMs = anchorPos,
                     preserveRecoveryCounters = true
                 )
                 return@launch
             }
 
-            // 1. HTTP 403 / 404 / 410 / 416 or BehindLiveWindowException (Expired stream URL or Wi-Fi <-> 5G IP change):
-            //    Immediately discard stale cached URLs and extract a fresh signed stream URL with exponential backoff,
-            //    resuming seamlessly at exact currentPosition!
-            if (isExpiredOrForbiddenHttpCode(httpCode) || isBehindLiveWindowError(error)) {
+            // 1. HTTP 403 / 404 / 410 / 416, Expired URL, or BehindLiveWindowException:
+            //    Discard stale cached URLs, cycle through fallback extractors/clients with capped backoff,
+            //    and resume silently at exact currentPosition without stopping playback or resetting UI!
+            if (recoveryKind == PlaybackRecoveryKind.EXPIRED_OR_FORBIDDEN) {
                 withContext(Dispatchers.IO) {
-                    AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, audioQuality)
+                    AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, effectiveQuality)
                 }
                 youtubeService.invalidateStreamCache(trackCacheKey)
                 remainingCandidateUrls.clear()
                 if (urlRefreshRetryCount < EXPIRED_URL_BACKOFF_MS.size) {
                     val attemptIdx = urlRefreshRetryCount++
                     val backoffMs = EXPIRED_URL_BACKOFF_MS[attemptIdx]
-                    val tryBackupEngine = attemptIdx == 1 && active.sourceType == TrackSource.PIPED
+                    if (attemptIdx >= 2 && effectivePlaybackQuality() != AudioQuality.DATA_SAVER) {
+                        adaptiveStepDownLevel = (adaptiveStepDownLevel + 1).coerceAtMost(2)
+                    }
                     Log.w(
                         TAG,
-                        "HTTP $httpCode expired/forbidden URL for ${active.id} — auto-refresh #${attemptIdx + 1} " +
-                            "after ${backoffMs}ms (backup=$tryBackupEngine) at ${resumePosMs}ms"
+                        "Expired/forbidden stream (http=$httpCode) for ${active.id} — silent refresh #${attemptIdx + 1} " +
+                            "after ${backoffMs}ms at ${anchorPos}ms (quality=${effectivePlaybackQuality()})"
                     )
                     delay(backoffMs)
                     if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
                     loadAndPlayTrack(
                         track = active,
-                        useBackupExtractor = tryBackupEngine,
-                        resumePositionMs = resumePosMs,
-                        preserveRecoveryCounters = true
+                        useBackupExtractor = attemptIdx == 1 && active.sourceType == TrackSource.PIPED,
+                        resumePositionMs = anchorPos,
+                        preserveRecoveryCounters = true,
+                        recoveryAttemptIndex = attemptIdx
                     )
                     return@launch
                 }
             }
 
-            // 2. Transient network drop / timeout / DNS blip:
-            //    Exponential backoff retry keeping SimpleCache intact and seeking back to resumePosMs!
-            if (isTransientNetworkFailure(error, httpCode) && transientRetryCount < TRANSIENT_NET_BACKOFF_MS.size) {
+            // 2. Transient network drop / timeout / IOException / DNS blip:
+            //    Exponential backoff retry keeping SimpleCache intact on first retry, then stepping down
+            //    bitrate & cycling fresh stream extraction at exact anchorPos!
+            if (recoveryKind == PlaybackRecoveryKind.TRANSIENT_NETWORK &&
+                transientRetryCount < TRANSIENT_NET_BACKOFF_MS.size
+            ) {
                 val attemptIdx = transientRetryCount++
                 val backoffMs = TRANSIENT_NET_BACKOFF_MS[attemptIdx]
                 Log.w(
                     TAG,
-                    "Transient network drop for ${active.id} — exponential retry #${attemptIdx + 1} " +
-                        "after ${backoffMs}ms at ${resumePosMs}ms"
+                    "Transient network drop for ${active.id} — silent retry #${attemptIdx + 1} " +
+                        "after ${backoffMs}ms at ${anchorPos}ms"
                 )
                 delay(backoffMs)
                 if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
                 val ctrl = mediaController?.takeIf { it.isConnected }
-                if (attemptIdx < 2 && ctrl != null && ctrl.mediaItemCount > 0) {
+                if (attemptIdx == 0 && ctrl != null && ctrl.mediaItemCount > 0) {
                     withContext(Dispatchers.Main) {
                         if (!isActive || _state.value.currentTrack?.id != active.id) return@withContext
-                        if (resumePosMs > 0L) ctrl.seekTo(resumePosMs)
+                        if (anchorPos > 0L) ctrl.seekTo(anchorPos)
                         ctrl.playWhenReady = true
                         ctrl.prepare()
                     }
                     return@launch
                 } else {
+                    if (attemptIdx >= 1 && effectivePlaybackQuality() != AudioQuality.DATA_SAVER) {
+                        adaptiveStepDownLevel = (adaptiveStepDownLevel + 1).coerceAtMost(2)
+                    }
                     withContext(Dispatchers.IO) {
-                        AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, audioQuality)
+                        AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, effectiveQuality)
                     }
                     youtubeService.invalidateStreamCache(trackCacheKey)
                     loadAndPlayTrack(
                         track = active,
-                        resumePositionMs = resumePosMs,
-                        preserveRecoveryCounters = true
+                        resumePositionMs = anchorPos,
+                        preserveRecoveryCounters = true,
+                        recoveryAttemptIndex = attemptIdx
                     )
                     return@launch
                 }
@@ -577,42 +920,44 @@ class AuraPlayerController(
 
             // 3. Codec / container / other stream failure: evict possibly corrupt SimpleCache, try alternate format, backup engine, then fresh re-extract
             withContext(Dispatchers.IO) {
-                AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, audioQuality)
+                AuraMediaCache.evictTrackFromSimpleCache(appContext, active.id, effectiveQuality)
             }
             youtubeService.invalidateStreamCache(trackCacheKey)
             val nextUrl = remainingCandidateUrls.removeFirstOrNull()
             if (!nextUrl.isNullOrBlank()) {
-                Log.w(TAG, "Retrying alternate extracted format at ${resumePosMs}ms for ${active.id}")
+                Log.w(TAG, "Retrying alternate extracted format at ${anchorPos}ms for ${active.id}")
                 loadAndPlayTrack(
                     track = active,
                     overrideUri = Uri.parse(nextUrl),
-                    resumePositionMs = resumePosMs,
+                    resumePositionMs = anchorPos,
                     preserveRecoveryCounters = true
                 )
                 return@launch
             }
             if (active.sourceType == TrackSource.PIPED && backupEngineAttemptedTrackId != active.id) {
                 backupEngineAttemptedTrackId = active.id
-                Log.w(TAG, "Trying backup extraction engine at ${resumePosMs}ms for ${active.id}")
+                Log.w(TAG, "Trying backup extraction engine at ${anchorPos}ms for ${active.id}")
                 delay(300L)
                 if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
                 loadAndPlayTrack(
                     track = active,
                     useBackupExtractor = true,
-                    resumePositionMs = resumePosMs,
-                    preserveRecoveryCounters = true
+                    resumePositionMs = anchorPos,
+                    preserveRecoveryCounters = true,
+                    recoveryAttemptIndex = 1
                 )
                 return@launch
             }
             if (freshReextractAttemptedTrackId != active.id) {
                 freshReextractAttemptedTrackId = active.id
-                Log.w(TAG, "Performing fresh stream re-extraction recovery at ${resumePosMs}ms for ${active.id}")
+                Log.w(TAG, "Performing fresh stream re-extraction recovery at ${anchorPos}ms for ${active.id}")
                 delay(500L)
                 if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
                 loadAndPlayTrack(
                     track = active,
-                    resumePositionMs = resumePosMs,
-                    preserveRecoveryCounters = true
+                    resumePositionMs = anchorPos,
+                    preserveRecoveryCounters = true,
+                    recoveryAttemptIndex = 2
                 )
                 return@launch
             }
@@ -628,7 +973,7 @@ class AuraPlayerController(
                 onToast("Không phát được video YouTube — chuyển sang nhạc nền")
                 loadAndPlayTrack(
                     track = active,
-                    resumePositionMs = resumePosMs,
+                    resumePositionMs = anchorPos,
                     preserveRecoveryCounters = true
                 )
                 return@launch
@@ -636,7 +981,7 @@ class AuraPlayerController(
 
             // 5. Never hijack a mid-song track (> 5s listened) with an unrelated DemoCatalog ambient song!
             //    Only use DemoCatalog fallback if initial track startup (<= 5s) could not reach any remote source.
-            if (resumePosMs <= 5_000L && fallbackAttemptedTrackId != active.id) {
+            if (anchorPos <= 5_000L && fallbackAttemptedTrackId != active.id) {
                 fallbackAttemptedTrackId = active.id
                 onToast("Remote stream blocked — playing AuraMusic ambient fallback")
                 loadAndPlayTrack(
@@ -647,25 +992,188 @@ class AuraPlayerController(
                 return@launch
             }
 
-            failPlaybackCleanly(error, resumePosMs)
+            failPlaybackCleanly(error, anchorPos)
         }
     }
 
     private fun failPlaybackCleanly(error: PlaybackException, resumePosMs: Long) {
         AudioSpectrumBus.reset()
+        val anchor = if (resumePosMs > 0L) resumePosMs else _progressState.value.positionMs
+        updateProgress(anchor, _progressState.value.durationMs, _progressState.value.bufferedPositionMs)
         _state.update {
             it.copy(
                 isPlaying = false,
                 isBuffering = false,
                 isLoadingVideoStream = false,
-                positionMs = if (resumePosMs > 0L) resumePosMs else it.positionMs,
+                positionMs = if (anchor > 0L) anchor else it.positionMs,
                 lastError = error.localizedMessage
             )
         }
         onToast("Mạng gián đoạn — bấm Phát để tiếp tục tại đúng vị trí đang nghe")
     }
 
+    private fun transportSignatureFrom(caps: NetworkCapabilities?): String {
+        if (caps == null) return "NONE"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELLULAR"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
+            else -> "OTHER"
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return
+            connectivityManager = cm
+            val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            lastNetworkTransportSig = transportSignatureFrom(activeCaps)
+
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    if (!hasInternet) return
+                    val newSig = transportSignatureFrom(networkCapabilities)
+                    val isUnmetered = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    val prevSig = lastNetworkTransportSig
+                    val recoveredFromLoss = wasNetworkLost
+                    lastNetworkTransportSig = newSig
+                    wasNetworkLost = false
+                    if ((prevSig != null && prevSig != "NONE" && prevSig != newSig) || recoveredFromLoss) {
+                        handleNetworkSwitch(
+                            newTransportSig = newSig,
+                            isUnmetered = isUnmetered,
+                            reconnectedAfterLoss = recoveredFromLoss
+                        )
+                    }
+                }
+
+                override fun onAvailable(network: Network) {
+                    val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                    val newSig = transportSignatureFrom(caps)
+                    val isUnmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+                    val prevSig = lastNetworkTransportSig
+                    val recoveredFromLoss = wasNetworkLost
+                    if (newSig != "NONE") {
+                        lastNetworkTransportSig = newSig
+                    }
+                    wasNetworkLost = false
+                    if ((prevSig != null && prevSig != "NONE" && newSig != "NONE" && prevSig != newSig) || recoveredFromLoss) {
+                        handleNetworkSwitch(
+                            newTransportSig = newSig,
+                            isUnmetered = isUnmetered,
+                            reconnectedAfterLoss = recoveredFromLoss
+                        )
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    val stillConnected = runCatching {
+                        val active = cm.activeNetwork ?: return@runCatching false
+                        val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    }.getOrDefault(false)
+                    if (!stillConnected) {
+                        wasNetworkLost = true
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+            networkCallbackRegistered = true
+        }.onFailure {
+            Log.d(TAG, "Skipping default network callback registration: ${it.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        networkCallbackRegistered = false
+        runCatching {
+            connectivityManager?.unregisterNetworkCallback(cb)
+        }
+        connectivityManager = null
+    }
+
+    /**
+     * Handles Wi-Fi <-> 4G/5G transport switches or post-outage reconnection:
+     * 1. Immediately invalidates all IP-bound stream URLs in [YouTubeMusicService] and drops stale preloads.
+     * 2. Restores full audio quality on fast unmetered Wi-Fi.
+     * 3. Silently re-extracts a fresh stream URL on the new network and resumes from exact [positionMs]
+     *    without stopping playback or resetting UI state.
+     */
+    internal fun handleNetworkSwitch(
+        newTransportSig: String,
+        isUnmetered: Boolean = false,
+        reconnectedAfterLoss: Boolean = false
+    ) {
+        Log.i(TAG, "Network interface switch -> $newTransportSig (unmetered=$isUnmetered, afterLoss=$reconnectedAfterLoss)")
+        youtubeService.invalidateAllStreamCaches()
+        remainingCandidateUrls.clear()
+        if (isUnmetered) {
+            adaptiveStepDownLevel = 0
+            recentRebufferTimestampsMs.clear()
+        }
+        invalidateStagedNextTrack(clearMedia3Tail = true)
+
+        val snapshot = _state.value
+        val active = snapshot.currentTrack ?: return
+        val isRemote = active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD
+        if (!isRemote) return
+
+        // Reset retry budgets cleanly for the newly connected interface
+        transientRetryCount = 0
+        urlRefreshRetryCount = 0
+        stallRecoveryCount = 0
+
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = scope.launch {
+            // Brief coalesce window to avoid thrashing on rapid Wi-Fi <-> Cellular handoffs
+            delay(350L)
+            if (!isActive || _state.value.currentTrack?.id != active.id) return@launch
+
+            val ctrl = mediaController?.takeIf { it.isConnected }
+            val currentUriScheme = ctrl?.currentMediaItem?.localConfiguration?.uri?.scheme
+            if (currentUriScheme == "file") {
+                scheduleImmediateNextTrackPreload(_state.value)
+                return@launch
+            }
+
+            val st = _state.value
+            val resumePos = resolveBestKnownPositionMs()
+            val forwardBufferedMs = ((ctrl?.bufferedPosition ?: _progressState.value.bufferedPositionMs) - resumePos)
+                .coerceAtLeast(0L)
+            val needsImmediateReload = reconnectedAfterLoss ||
+                st.isBuffering ||
+                st.lastError != null ||
+                ctrl == null ||
+                ctrl.playerError != null ||
+                ctrl.playbackState == Player.STATE_IDLE ||
+                ctrl.playbackState == Player.STATE_BUFFERING ||
+                forwardBufferedMs < 15_000L
+
+            val shouldRecoverActive = st.isPlaying || st.isBuffering || st.lastError != null ||
+                ctrl?.playWhenReady == true || reconnectedAfterLoss
+
+            if (shouldRecoverActive && needsImmediateReload) {
+                Log.w(TAG, "Silent network-switch recovery for ${active.id} at ${resumePos}ms on $newTransportSig")
+                loadAndPlayTrack(
+                    track = active,
+                    resumePositionMs = resumePos,
+                    preserveRecoveryCounters = true,
+                    recoveryAttemptIndex = 0
+                )
+            } else {
+                // Plenty of audio already buffered locally in SimpleCache: warm fresh URL for next track immediately
+                scheduleImmediateNextTrackPreload(_state.value)
+            }
+        }
+    }
+
     init {
+        registerNetworkCallback()
         connectToService()
         startProgressTicker()
     }
@@ -705,7 +1213,7 @@ class AuraPlayerController(
             if (offlineFile != null && durSec != null) {
                 ((offlineFile.length() * 8L) / (durSec * 1000L)).toInt().coerceIn(64, 1411)
             } else {
-                when (audioQuality) {
+                when (effectivePlaybackQuality()) {
                     AudioQuality.HIGH -> 160
                     AudioQuality.MEDIUM -> 128
                     AudioQuality.DATA_SAVER -> 64
@@ -818,7 +1326,8 @@ class AuraPlayerController(
     }
 
     private fun isCachedLocalTrackReady(trackId: String): Boolean {
-        val key = "${trackId}_${audioQuality.name}"
+        val qualitySnapshot = effectivePlaybackQuality()
+        val key = "${trackId}_${qualitySnapshot.name}"
         val now = android.os.SystemClock.elapsedRealtime()
         if (cachedLocalReadyKey != key) {
             cachedLocalReadyKey = key
@@ -827,7 +1336,6 @@ class AuraPlayerController(
         }
         if (now - lastLocalReadyCheckMs >= 2_500L && localReadyCheckJob?.isActive != true) {
             lastLocalReadyCheckMs = now
-            val qualitySnapshot = audioQuality
             localReadyCheckJob = scope.launch(Dispatchers.IO) {
                 val ready = AuraMediaCache.getCompletedTrackFile(appContext, trackId, qualitySnapshot) != null
                 if (cachedLocalReadyKey == "${trackId}_${qualitySnapshot.name}") {
@@ -858,12 +1366,26 @@ class AuraPlayerController(
                     val rawBuffered = ctrl.bufferedPosition.coerceAtLeast(pos)
                     val buffered = if (localReady && dur > 0L) dur else rawBuffered.coerceAtMost(dur.coerceAtLeast(rawBuffered))
 
-                    if (ctrl.isPlaying || buffered != _state.value.bufferedPositionMs || localReady != _state.value.isLocalInstantSeekReady) {
+                    if (ctrl.isPlaying) {
+                        lastObservedPlayingPosMs = pos
+                    }
+
+                    // Push ticking progress ONLY to the dedicated lightweight progressState StateFlow
+                    // so full-screen UI / album art / transport controls NEVER recompose on every tick!
+                    updateProgress(
+                        positionMs = if (ctrl.isPlaying) pos else _progressState.value.positionMs.coerceAtLeast(pos),
+                        durationMs = dur,
+                        bufferedPositionMs = buffered
+                    )
+
+                    // Update full PlayerState sparsely ONLY when discrete flags/duration change
+                    val curState = _state.value
+                    val localFlagChanged = localReady != curState.isLocalInstantSeekReady
+                    val durationResolved = dur > 0L && dur != curState.durationMs
+                    if (localFlagChanged || durationResolved) {
                         _state.update {
                             it.copy(
-                                positionMs = if (ctrl.isPlaying) pos else it.positionMs,
-                                bufferedPositionMs = buffered,
-                                durationMs = dur,
+                                durationMs = if (dur > 0L) dur else it.durationMs,
                                 isLocalInstantSeekReady = localReady
                             )
                         }
@@ -884,21 +1406,23 @@ class AuraPlayerController(
                         val reached70Percent = dur > 0L && pos >= (dur * PRELOAD_PROGRESS_RATIO).toLong()
                         val inFinalLeadWindow = remaining in 1L..PRELOAD_LEAD_TIME_MS
 
-                        // Stage 1 Preload (Foreground + Background): once the active song reaches 70%
-                        // or <= 20s remaining (and is not rebuffering), resolve next track's stream URL,
-                        // preload its first 512 KB (~28s audio) into SimpleCache, and ask AI AutoMix to plan the blend!
+                        // Ensure next track is pre-resolved & staged (already triggered immediately on play start;
+                        // this safety re-check catches newly appended Autoplay tracks or retries after transient errors).
+                        if (!currentState.isBuffering && stagedNextMedia == null && nextTrackCachePrewarmJob?.isActive != true) {
+                            scheduleImmediateNextTrackPreload(currentState)
+                        }
+
                         if (!currentState.isBuffering && (reached70Percent || inFinalLeadWindow)) {
-                            maybePrewarmNextTrackInCache(currentState)
                             if (fadeTransitionEnabled && aiCrossfadeEnabled) {
                                 maybePlanAiCrossfade(currentState)
                             }
                         }
 
                         // Stage 2 Foreground Crossfade Deck: spin up secondary ExoPlayer shortly before
-                        // crossfade window (reads straight from already-warmed SimpleCache in <30ms!).
+                        // crossfade window (reuses stagedNextMedia & read-only SimpleCache with ZERO double-fetch!).
                         if (foreground) {
-                            val nextIdxForPlan = peekNextQueueIndex(currentState)
-                            val nextTrackForPlan = nextIdxForPlan?.let { currentState.queue.getOrNull(it) }
+                            val nextUpcoming = peekNextUpcoming(currentState)
+                            val nextTrackForPlan = nextUpcoming?.first
                             val matchingAiPlan = if (aiCrossfadeEnabled && currentState.currentTrack != null && nextTrackForPlan != null) {
                                 activeAiCrossfadePlan?.takeIf {
                                     it.fromTrackId == currentState.currentTrack.id && it.toTrackId == nextTrackForPlan.id
@@ -942,7 +1466,7 @@ class AuraPlayerController(
                 }
                 // Buffering-stall watchdog: if ExoPlayer spins in STATE_BUFFERING for > 7.5s with zero
                 // forward buffer progress (e.g. half-open TCP socket or silently throttled CDN edge),
-                // automatically evict SimpleCache, refresh the stream URL, and resume at currentPosition!
+                // step down audio quality, evict SimpleCache, cycle fresh extractor, and resume at currentPosition!
                 val activeForWatchdog = _state.value.currentTrack
                 if (ctrl != null && !isCrossfadingActive &&
                     activeForWatchdog != null &&
@@ -960,26 +1484,35 @@ class AuraPlayerController(
                         stallStartElapsedMs = nowElapsed
                     } else if (stallStartElapsedMs > 0L &&
                         nowElapsed - stallStartElapsedMs >= 7_500L &&
-                        stallRecoveryCount < 2
+                        stallRecoveryCount < 3
                     ) {
                         stallRecoveryCount++
                         stallStartElapsedMs = nowElapsed
-                        val resumePos = ctrl.currentPosition.coerceAtLeast(0L)
+                        val resumePos = resolveBestKnownPositionMs()
+                        val prevQuality = effectivePlaybackQuality()
+                        if (prevQuality != AudioQuality.DATA_SAVER) {
+                            adaptiveStepDownLevel = (adaptiveStepDownLevel + 1).coerceAtMost(2)
+                        }
                         val cacheKey = if (activeForWatchdog.sourceType == TrackSource.SOUNDCLOUD) {
                             activeForWatchdog.streamUrl
                         } else {
                             activeForWatchdog.id
                         }
-                        Log.w(TAG, "Buffering stall >7.5s for ${activeForWatchdog.id} at ${resumePos}ms — refreshing stream (#$stallRecoveryCount)")
+                        Log.w(
+                            TAG,
+                            "Buffering stall >7.5s for ${activeForWatchdog.id} at ${resumePos}ms — " +
+                                "stepping down to ${effectivePlaybackQuality()} & refreshing stream (#$stallRecoveryCount)"
+                        )
                         withContext(Dispatchers.IO) {
-                            AuraMediaCache.evictTrackFromSimpleCache(appContext, activeForWatchdog.id, audioQuality)
+                            AuraMediaCache.evictTrackFromSimpleCache(appContext, activeForWatchdog.id, prevQuality)
                             youtubeService.invalidateStreamCache(cacheKey)
                         }
                         loadAndPlayTrack(
                             track = activeForWatchdog,
                             useBackupExtractor = stallRecoveryCount >= 2 && activeForWatchdog.sourceType == TrackSource.PIPED,
                             resumePositionMs = resumePos,
-                            preserveRecoveryCounters = true
+                            preserveRecoveryCounters = true,
+                            recoveryAttemptIndex = stallRecoveryCount - 1
                         )
                     }
                 } else {
@@ -1004,7 +1537,7 @@ class AuraPlayerController(
                     }
                 }
                 val tickDelayMs = when {
-                    ctrl?.isPlaying == true && foreground -> 150L
+                    ctrl?.isPlaying == true && foreground -> 250L
                     ctrl?.isPlaying == true -> 1_200L
                     else -> 2_000L
                 }
@@ -1013,118 +1546,303 @@ class AuraPlayerController(
         }
     }
 
-    private fun peekNextQueueIndex(current: PlayerState): Int? {
-        if (current.queue.size <= 1) {
-            return if (current.repeatMode == RepeatMode.ALL && current.queue.size == 1) 0 else null
-        }
+    /**
+     * Resolves the immediate next track according to Spotify's strict 3-tier hierarchy:
+     * 1. Tier 2 (`userQueue` FIFO) ALWAYS plays before Tier 3 (`contextQueue`).
+     * 2. Tier 3 (`contextQueue`) plays in exact order (already shuffled cleanly without repeats when shuffle is ON).
+     * Returns `(nextTrack, isFromUserQueue)` or `null` when nothing is queued ahead.
+     */
+    private fun peekNextUpcoming(current: PlayerState): Pair<Track, Boolean>? {
         val skipPredicate = shouldAutoSkipTrack
-        if (current.shuffleMode == ShuffleMode.STANDARD) {
-            val pinned = plannedShuffleNextIndex
-            if (pinned != null && pinned in current.queue.indices && pinned != current.currentIndex) {
-                val pinnedTrack = current.queue[pinned]
-                if (skipPredicate == null || !skipPredicate(pinnedTrack)) {
-                    return pinned
-                }
-            }
-            val eligible = current.queue.indices.filter { idx ->
-                idx != current.currentIndex && (skipPredicate == null || !skipPredicate(current.queue[idx]))
-            }
-            val chosen = if (eligible.isNotEmpty()) {
-                eligible.random()
-            } else {
-                (current.currentIndex + 1) % current.queue.size
-            }
-            plannedShuffleNextIndex = chosen
-            return chosen
-        }
-        // In SMART shuffle mode, upcoming tracks are already shuffled and woven with ✨ Smart Picks in order.
+        val userMatch = current.userQueue.firstOrNull { skipPredicate == null || !skipPredicate(it) }
+            ?: current.userQueue.firstOrNull()
+        if (userMatch != null) return userMatch to true
 
-        // Linear scan skipping disliked/blocked tracks up to one full pass
-        val total = current.queue.size
-        var candidate = current.currentIndex + 1
-        var checked = 0
-        while (checked < total) {
-            if (candidate >= total) {
-                if (current.repeatMode == RepeatMode.ALL) {
-                    candidate = 0
-                } else {
-                    return null
+        val contextMatch = current.contextQueue.firstOrNull { skipPredicate == null || !skipPredicate(it) }
+            ?: current.contextQueue.firstOrNull()
+        if (contextMatch != null) return contextMatch to false
+
+        if (current.repeatMode == RepeatMode.ALL) {
+            val wrapCandidate = playedHistory.firstOrNull { skipPredicate == null || !skipPredicate(it) }
+                ?: playedHistory.firstOrNull()
+                ?: current.currentTrack
+            if (wrapCandidate != null) return wrapCandidate to false
+        }
+        return null
+    }
+
+    private fun peekNextQueueIndex(current: PlayerState): Int? {
+        val (nextTrack, fromUserQueue) = peekNextUpcoming(current) ?: return null
+        val curIdx = current.currentIndex
+        if (fromUserQueue) {
+            val rel = current.userQueue.indexOfFirst { it.id == nextTrack.id }
+            return if (rel >= 0 && curIdx >= 0) curIdx + 1 + rel else null
+        }
+        val relCtx = current.contextQueue.indexOfFirst { it.id == nextTrack.id }
+        if (relCtx >= 0 && curIdx >= 0) {
+            return curIdx + 1 + current.userQueue.size + relCtx
+        }
+        val histIdx = playedHistory.indexOfFirst { it.id == nextTrack.id }
+        return if (histIdx >= 0) histIdx else if (current.repeatMode == RepeatMode.ALL && current.queue.isNotEmpty()) 0 else null
+    }
+
+    private fun invalidateStagedNextTrack(clearMedia3Tail: Boolean = true) {
+        nextTrackCachePrewarmJob?.cancel()
+        nextTrackCachePrewarmJob = null
+        stagedNextMedia = null
+        cachePrewarmedNextTrackId = null
+        releasePreloadedDeck()
+        if (clearMedia3Tail) {
+            val ctrl = mediaController?.takeIf { it.isConnected }
+            if (ctrl != null && !isCrossfadingActive) {
+                scope.launch(Dispatchers.Main) {
+                    runCatching {
+                        val c = mediaController?.takeIf { it.isConnected } ?: return@runCatching
+                        if (!isCrossfadingActive && c.mediaItemCount > c.currentMediaItemIndex + 1) {
+                            c.removeMediaItems(c.currentMediaItemIndex + 1, c.mediaItemCount)
+                        }
+                    }
                 }
             }
-            if (candidate == current.currentIndex && checked > 0) return null
-            val candidateTrack = current.queue[candidate]
-            if (skipPredicate == null || !skipPredicate(candidateTrack)) {
-                return candidate
-            }
-            candidate++
-            checked++
         }
-        return if (current.currentIndex + 1 < total) current.currentIndex + 1 else if (current.repeatMode == RepeatMode.ALL) 0 else null
+    }
+
+    private fun onUpcomingQueueHeadChanged() {
+        invalidateStagedNextTrack(clearMedia3Tail = true)
+        val latest = _state.value
+        if (latest.currentTrack != null) {
+            scheduleImmediateNextTrackPreload(latest)
+        }
     }
 
     /**
-     * Proactively resolves the next queued track's stream URL and pre-caches its initial 512 KB
-     * (~25-32s of audio) straight into Media3 [AuraMediaCache] SimpleCache once the current song
-     * reaches 70% progress or <= 20s remaining. Works in both foreground and screen-off background!
+     * Immediately resolves the next upcoming track's audio-only stream URL, pre-buffers its initial
+     * 512 KB (~25–32s audio) into persistent [AuraMediaCache] `SimpleCache` on [Dispatchers.IO],
+     * and stages it as index 1 in Media3's playlist for true gapless transitions!
+     * Triggered as soon as the current track starts playing (NOT delayed until the final 30s).
      */
-    private fun maybePrewarmNextTrackInCache(currentState: PlayerState) {
+    private fun scheduleImmediateNextTrackPreload(currentState: PlayerState) {
         if (preferVideoPlayback) return
-        val nextIndex = peekNextQueueIndex(currentState) ?: return
-        val nextTrack = currentState.queue.getOrNull(nextIndex) ?: return
-        if (nextTrack.id == currentState.currentTrack?.id) return
-        if (cachePrewarmedNextTrackId == nextTrack.id) return
+        if (currentState.repeatMode == RepeatMode.ONE) return
+        if (currentState.sleepTimerMode == SleepTimerMode.END_OF_TRACK) return
+        val activeTrack = currentState.currentTrack ?: return
+        val (nextTrack, fromUserQueue) = peekNextUpcoming(currentState) ?: return
+        if (nextTrack.id == activeTrack.id) return
+
+        val existingStaged = stagedNextMedia
+        if (existingStaged != null && existingStaged.track.id == nextTrack.id && existingStaged.fromUserQueue == fromUserQueue) {
+            attachStagedNextItemToMedia3(activeTrack.id, existingStaged)
+            return
+        }
+        if (cachePrewarmedNextTrackId == nextTrack.id && nextTrackCachePrewarmJob?.isActive == true) {
+            return
+        }
 
         cachePrewarmedNextTrackId = nextTrack.id
         nextTrackCachePrewarmJob?.cancel()
-        val qualitySnapshot = audioQuality
+        val activeIdSnapshot = activeTrack.id
+        val qualitySnapshot = effectivePlaybackQuality()
         nextTrackCachePrewarmJob = scope.launch(Dispatchers.IO) {
             try {
-                if (nextTrack.sourceType != TrackSource.PIPED && nextTrack.sourceType != TrackSource.SOUNDCLOUD) {
-                    return@launch
-                }
-                if (OfflineDownloadManager.getOfflineAudioFile(appContext, nextTrack.id) != null) {
-                    _state.update { it.copy(preloadedNextTrackTitle = nextTrack.title) }
-                    return@launch
-                }
-                if (AuraMediaCache.hasCachedHeadOrFullTrack(appContext, nextTrack.id, qualitySnapshot)) {
-                    // Still ensure URL cache is fresh for seamless continuation beyond head bytes
-                    if (nextTrack.sourceType == TrackSource.SOUNDCLOUD) {
-                        youtubeService.extractSoundCloudStream(nextTrack.streamUrl, qualitySnapshot)
-                    } else if (!nextTrack.streamUrl.startsWith("http")) {
-                        youtubeService.extractAudioStream(nextTrack.id, qualitySnapshot)
+                // Step 1: Resolve audio-only stream URL immediately (lightweight metadata/API call)
+                val resolved = resolvePlayableMedia(
+                    track = nextTrack,
+                    forceDemoFallback = false,
+                    useBackupExtractor = false,
+                    overrideUri = null,
+                    forceAudioOnly = true,
+                    qualityOverride = qualitySnapshot
+                ) ?: return@launch
+
+                if (!isActive || _state.value.currentTrack?.id != activeIdSnapshot) return@launch
+                val currentNext = peekNextUpcoming(_state.value)
+                if (currentNext == null || currentNext.first.id != nextTrack.id) return@launch
+
+                // Step 2: Pre-buffer initial 512 KB (~25-32s) straight into persistent SimpleCache
+                // so both Media3 gapless playback and optional crossfade start at ~0ms with zero double-fetch!
+                val isRemoteHttp = resolved.uri.scheme?.startsWith("http", ignoreCase = true) == true
+                if (isRemoteHttp && !resolved.usedDemoFallback &&
+                    (nextTrack.sourceType == TrackSource.PIPED || nextTrack.sourceType == TrackSource.SOUNDCLOUD)
+                ) {
+                    if (!AuraMediaCache.hasCachedHeadOrFullTrack(appContext, nextTrack.id, qualitySnapshot)) {
+                        AuraMediaCache.precacheHeadBytes(
+                            context = appContext,
+                            trackId = nextTrack.id,
+                            quality = qualitySnapshot,
+                            url = resolved.uri.toString()
+                        )
                     }
-                    _state.update { it.copy(preloadedNextTrackTitle = nextTrack.title) }
-                    return@launch
                 }
 
-                AuraMediaCache.yieldForPrimaryPlaybackIfNeeded()
-                val streamUrl = when (nextTrack.sourceType) {
-                    TrackSource.SOUNDCLOUD ->
-                        youtubeService.extractSoundCloudStream(nextTrack.streamUrl, qualitySnapshot).streamUrl
-                    TrackSource.PIPED ->
-                        if (nextTrack.streamUrl.startsWith("http")) nextTrack.streamUrl
-                        else youtubeService.extractAudioStream(nextTrack.id, qualitySnapshot).streamUrl
-                    else -> null
-                }
-                if (!isActive || streamUrl.isNullOrBlank()) return@launch
-                val ok = AuraMediaCache.precacheHeadBytes(
-                    context = appContext,
-                    trackId = nextTrack.id,
-                    quality = qualitySnapshot,
-                    url = streamUrl
+                if (!isActive || _state.value.currentTrack?.id != activeIdSnapshot) return@launch
+                val verifiedNext = peekNextUpcoming(_state.value)
+                if (verifiedNext == null || verifiedNext.first.id != nextTrack.id) return@launch
+
+                val staged = StagedNextMedia(
+                    track = nextTrack,
+                    resolved = resolved,
+                    fromUserQueue = verifiedNext.second
                 )
-                if (ok && isActive) {
-                    Log.d(TAG, "70% SimpleCache preload READY for next track: ${nextTrack.title}")
-                    _state.update { it.copy(preloadedNextTrackTitle = nextTrack.title) }
-                }
+                stagedNextMedia = staged
+                _state.update { it.copy(preloadedNextTrackTitle = nextTrack.title) }
+
+                // Step 3: Stage into Media3 playlist index 1 for native gapless next-item preloading
+                attachStagedNextItemToMedia3(activeIdSnapshot, staged)
+                Log.d(TAG, "Immediate background preload + Media3 gapless staging READY: ${nextTrack.title}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.d(TAG, "Next-track cache prewarm skipped for ${nextTrack.title}: ${e.message}")
+                Log.d(TAG, "Immediate next-track preload skipped for ${nextTrack.title}: ${e.message}")
                 if (cachePrewarmedNextTrackId == nextTrack.id) {
                     cachePrewarmedNextTrackId = null
                 }
             }
+        }
+    }
+
+    private fun attachStagedNextItemToMedia3(expectedActiveTrackId: String, staged: StagedNextMedia) {
+        scope.launch(Dispatchers.Main) {
+            if (isCrossfadingActive) return@launch
+            val st = _state.value
+            if (st.currentTrack?.id != expectedActiveTrackId) return@launch
+            if (st.repeatMode == RepeatMode.ONE || st.sleepTimerMode == SleepTimerMode.END_OF_TRACK) return@launch
+            val ctrl = mediaController?.takeIf { it.isConnected } ?: return@launch
+            if (ctrl.mediaItemCount == 0) return@launch
+            val currentMediaIdx = ctrl.currentMediaItemIndex
+            val nextIdx = currentMediaIdx + 1
+            if (nextIdx < ctrl.mediaItemCount && ctrl.getMediaItemAt(nextIdx).mediaId == staged.track.id) {
+                return@launch
+            }
+            runCatching {
+                if (ctrl.mediaItemCount > nextIdx) {
+                    ctrl.removeMediaItems(nextIdx, ctrl.mediaItemCount)
+                }
+                ctrl.addMediaItem(staged.resolved.mediaItem)
+            }
+        }
+    }
+
+    private fun handleGaplessTransitionToStaged(staged: StagedNextMedia) {
+        flushListeningSession()
+        val ctrl = mediaController
+        stagedNextMedia = null
+        cachePrewarmedNextTrackId = null
+        releasePreloadedDeck()
+
+        val liveDur = ctrl?.duration?.takeIf { it > 0L } ?: (staged.track.durationSec * 1000L)
+        commitQueueAdvanceTo(
+            target = staged.track,
+            fromUserQueue = staged.fromUserQueue,
+            initialPositionMs = 0L,
+            durationMs = liveDur,
+            isPlayingNow = ctrl?.isPlaying ?: true,
+            isBufferingNow = ctrl?.playbackState == Player.STATE_BUFFERING
+        )
+
+        activeMediaTrackId = staged.track.id
+        hasReachedReadyForActiveTrack = ctrl?.playbackState == Player.STATE_READY
+        lastObservedPlayingPosMs = 0L
+        errorTrackingTrackId = staged.track.id
+        transientRetryCount = 0
+        urlRefreshRetryCount = 0
+        prematureEofRetryTrackId = null
+        stallRecoveryCount = 0
+        fallbackAttemptedTrackId = null
+        backupEngineAttemptedTrackId = null
+        freshReextractAttemptedTrackId = null
+        remainingCandidateUrls.clear()
+        remainingCandidateUrls.addAll(staged.resolved.fallbackUrls)
+
+        // Prune finished previous item(s) before currentMediaItemIndex without interrupting live gapless audio
+        if (ctrl != null && ctrl.isConnected && ctrl.currentMediaItemIndex > 0) {
+            runCatching {
+                ctrl.removeMediaItems(0, ctrl.currentMediaItemIndex)
+            }
+        }
+
+        if (adaptiveStepDownLevel > 0) {
+            consecutiveStableTracks++
+            if (consecutiveStableTracks >= 2) {
+                adaptiveStepDownLevel = (adaptiveStepDownLevel - 1).coerceAtLeast(0)
+                consecutiveStableTracks = 0
+            }
+        }
+
+        onTrackChanged(staged.track)
+        updateAmbientPalette(staged.track)
+        recordSessionPlayed(staged.track.id)
+        maybeAutoExtendRelatedQueue()
+        scheduleImmediateNextTrackPreload(_state.value)
+    }
+
+    /**
+     * Commits 3-tier queue advancement to [target] (used by Media3 gapless transition,
+     * dual-deck crossfade flip, and RepeatMode.ALL wraparound) while preserving history & tiers.
+     */
+    private fun commitQueueAdvanceTo(
+        target: Track,
+        fromUserQueue: Boolean,
+        initialPositionMs: Long,
+        durationMs: Long,
+        isPlayingNow: Boolean,
+        isBufferingNow: Boolean
+    ) {
+        val current = _state.value
+        val oldCurrent = current.currentTrack
+        var newHistory = playedHistory
+        var newUserQueue = current.userQueue
+        var newContextQueue = current.contextQueue
+
+        if (fromUserQueue) {
+            val uIdx = current.userQueue.indexOfFirst { it.id == target.id }
+            if (oldCurrent != null) {
+                newHistory = trimHistory(newHistory + oldCurrent)
+            }
+            newUserQueue = if (uIdx >= 0) current.userQueue.drop(uIdx + 1) else current.userQueue
+        } else {
+            val cIdx = current.contextQueue.indexOfFirst { it.id == target.id }
+            if (cIdx >= 0) {
+                val skipped = current.contextQueue.subList(0, cIdx)
+                val historyAdditions = buildList {
+                    if (oldCurrent != null) add(oldCurrent)
+                    addAll(skipped)
+                }
+                newHistory = trimHistory(newHistory + historyAdditions)
+                newContextQueue = current.contextQueue.drop(cIdx + 1)
+            } else if (current.repeatMode == RepeatMode.ALL) {
+                // Wrapped around RepeatMode.ALL
+                val fullCycle = buildList {
+                    addAll(playedHistory)
+                    if (oldCurrent != null) add(oldCurrent)
+                }.distinctBy { it.id }
+                val wrapPool = fullCycle.filterNot { it.id == target.id }
+                newHistory = emptyList()
+                newContextQueue = if (current.shuffleMode != ShuffleMode.OFF) wrapPool.shuffled() else wrapPool
+            } else if (oldCurrent != null) {
+                newHistory = trimHistory(newHistory + oldCurrent)
+            }
+            if (current.shuffleMode != ShuffleMode.OFF) {
+                shuffledSessionPlayedContextIds.add(target.id)
+            }
+        }
+
+        playedHistory = newHistory
+        updateProgress(initialPositionMs, durationMs, initialPositionMs)
+        _state.update { st ->
+            st.withSyncedTiers(
+                currentTrack = target,
+                userQueue = newUserQueue,
+                contextQueue = newContextQueue,
+                history = newHistory
+            ).copy(
+                positionMs = initialPositionMs,
+                durationMs = durationMs,
+                bufferedPositionMs = initialPositionMs,
+                isPlaying = isPlayingNow,
+                isBuffering = isBufferingNow,
+                preloadedNextTrackTitle = null,
+                lastError = null
+            )
         }
     }
 
@@ -1137,7 +1855,7 @@ class AuraPlayerController(
 
         // Read-only SimpleCache avoids holding any write lock that could stall primary MediaSession ExoPlayer!
         val dataSourceFactory = AuraMediaCache.buildReadOnlyCacheDataSourceFactory(appContext)
-        val loadControl = AuraMediaCache.buildFastLoadControl()
+        val loadControl = AuraMediaCache.buildFastLoadControl(appContext)
 
         val renderersFactory = object : DefaultRenderersFactory(appContext) {
             override fun buildAudioSink(
@@ -1164,8 +1882,8 @@ class AuraPlayerController(
 
     private fun maybePreloadNextTrack(currentState: PlayerState) {
         if (preferVideoPlayback || !isUiInForeground) return
-        val nextIndex = peekNextQueueIndex(currentState) ?: return
-        val nextTrack = currentState.queue.getOrNull(nextIndex) ?: return
+        val (nextTrack, fromUserQueue) = peekNextUpcoming(currentState) ?: return
+        val nextIndex = peekNextQueueIndex(currentState) ?: -1
 
         if (preloadedDeck?.track?.id == nextTrack.id || preloadingTrackId == nextTrack.id) {
             return
@@ -1176,13 +1894,16 @@ class AuraPlayerController(
         preloadJob?.cancel()
         preloadJob = scope.launch {
             try {
-                Log.d(TAG, "Crossfade window approaching — preparing deck from SimpleCache: ${nextTrack.title}")
-                val resolved = resolvePlayableMedia(
-                    track = nextTrack,
-                    forceDemoFallback = false,
-                    useBackupExtractor = false,
-                    overrideUri = null
-                ) ?: return@launch
+                // Reuse already-staged MediaItem from immediate background preloader (ZERO double-fetch!)
+                val resolved = stagedNextMedia?.takeIf { it.track.id == nextTrack.id }?.resolved
+                    ?: resolvePlayableMedia(
+                        track = nextTrack,
+                        forceDemoFallback = false,
+                        useBackupExtractor = false,
+                        overrideUri = null,
+                        forceAudioOnly = true
+                    )
+                    ?: return@launch
 
                 if (!isActive || preloadingTrackId != nextTrack.id) return@launch
 
@@ -1192,6 +1913,7 @@ class AuraPlayerController(
                     val deck = PreloadedDeck(
                         track = nextTrack,
                         queueIndex = nextIndex,
+                        fromUserQueue = fromUserQueue,
                         mediaItem = resolved.mediaItem,
                         fallbackUrls = resolved.fallbackUrls,
                         player = deckPlayer,
@@ -1207,7 +1929,7 @@ class AuraPlayerController(
                                 if (preloadedDeck === deck) {
                                     _state.update { it.copy(preloadedNextTrackTitle = nextTrack.title) }
                                 }
-                                Log.d(TAG, "Preloaded deck READY in RAM: ${nextTrack.title}")
+                                Log.d(TAG, "Preloaded crossfade deck READY from SimpleCache: ${nextTrack.title}")
                             }
                         }
 
@@ -1241,8 +1963,7 @@ class AuraPlayerController(
     private fun maybePlanAiCrossfade(currentState: PlayerState) {
         if (preferVideoPlayback || !aiCrossfadeEnabled) return
         val outgoing = currentState.currentTrack ?: return
-        val nextIndex = peekNextQueueIndex(currentState) ?: return
-        val incoming = currentState.queue.getOrNull(nextIndex) ?: return
+        val incoming = peekNextUpcoming(currentState)?.first ?: return
         if (outgoing.id == incoming.id) return
 
         val pairKey = "${outgoing.id}->${incoming.id}"
@@ -1303,7 +2024,8 @@ class AuraPlayerController(
         fadeJob?.cancel()
         loadTrackJob?.cancel()
         isCrossfadingActive = true
-        plannedShuffleNextIndex = null
+        stagedNextMedia = null
+        cachePrewarmedNextTrackId = null
 
         val curveStyle = aiPlan?.curveStyle ?: com.example.ai.CrossfadeCurveStyle.EQUAL_POWER
         val entryOffsetMs = (aiPlan?.incomingEntryOffsetMs ?: 0L).coerceIn(0L, 10_000L)
@@ -1365,26 +2087,24 @@ class AuraPlayerController(
                         uiFlipped = true
                         val liveDur = nextPlayer.duration.takeIf { it > 0L }
                             ?: (deck.track.durationSec * 1000L)
-                        _state.update {
-                            it.copy(
-                                currentTrack = deck.track,
-                                currentIndex = deck.queueIndex,
-                                positionMs = nextPlayer.currentPosition.coerceAtLeast(0L),
-                                durationMs = liveDur,
-                                isPlaying = true,
-                                isBuffering = false,
-                                lastError = null
-                            )
-                        }
+                        val livePos = nextPlayer.currentPosition.coerceAtLeast(0L)
+                        commitQueueAdvanceTo(
+                            target = deck.track,
+                            fromUserQueue = deck.fromUserQueue,
+                            initialPositionMs = livePos,
+                            durationMs = liveDur,
+                            isPlayingNow = true,
+                            isBufferingNow = false
+                        )
                         onTrackChanged(deck.track)
                         updateAmbientPalette(deck.track)
                         recordSessionPlayed(deck.track.id)
                         maybeAutoExtendRelatedQueue()
-                        prefetchUpcomingQueueStreams()
                     } else if (uiFlipped) {
-                        _state.update {
-                            it.copy(positionMs = nextPlayer.currentPosition.coerceAtLeast(0L))
-                        }
+                        val liveDur = nextPlayer.duration.takeIf { it > 0L }
+                            ?: (deck.track.durationSec * 1000L)
+                        val livePos = nextPlayer.currentPosition.coerceAtLeast(0L)
+                        updateProgress(livePos, liveDur, nextPlayer.bufferedPosition.coerceAtLeast(livePos))
                     }
 
                     delay(stepMs)
@@ -1393,27 +2113,27 @@ class AuraPlayerController(
                 if (!uiFlipped) {
                     val liveDur = nextPlayer.duration.takeIf { it > 0L }
                         ?: (deck.track.durationSec * 1000L)
-                    _state.update {
-                        it.copy(
-                            currentTrack = deck.track,
-                            currentIndex = deck.queueIndex,
-                            positionMs = nextPlayer.currentPosition.coerceAtLeast(0L),
-                            durationMs = liveDur,
-                            isPlaying = true,
-                            isBuffering = false,
-                            lastError = null
-                        )
-                    }
+                    val livePos = nextPlayer.currentPosition.coerceAtLeast(0L)
+                    commitQueueAdvanceTo(
+                        target = deck.track,
+                        fromUserQueue = deck.fromUserQueue,
+                        initialPositionMs = livePos,
+                        durationMs = liveDur,
+                        isPlayingNow = true,
+                        isBufferingNow = false
+                    )
                     onTrackChanged(deck.track)
                     updateAmbientPalette(deck.track)
                     recordSessionPlayed(deck.track.id)
                     maybeAutoExtendRelatedQueue()
-                    prefetchUpcomingQueueStreams()
                 }
 
                 // Track A is now completely faded out; hand Track B cleanly into primary MediaSession player
                 ctrl.volume = 0f
                 ctrl.pause()
+                activeMediaTrackId = deck.track.id
+                hasReachedReadyForActiveTrack = false
+                lastObservedPlayingPosMs = nextPlayer.currentPosition.coerceAtLeast(0L)
                 remainingCandidateUrls.clear()
                 remainingCandidateUrls.addAll(deck.fallbackUrls)
                 fallbackAttemptedTrackId = null
@@ -1428,8 +2148,10 @@ class AuraPlayerController(
 
                 // Wait briefly for primary player to reach STATE_READY while nextPlayer keeps playing seamlessly
                 var waitedMs = 0L
+                val liveDur = nextPlayer.duration.takeIf { it > 0L } ?: (deck.track.durationSec * 1000L)
                 while (isActive && ctrl.playbackState != Player.STATE_READY && waitedMs < 1800L) {
-                    _state.update { it.copy(positionMs = nextPlayer.currentPosition.coerceAtLeast(0L)) }
+                    val p = nextPlayer.currentPosition.coerceAtLeast(0L)
+                    updateProgress(p, liveDur, nextPlayer.bufferedPosition.coerceAtLeast(p))
                     delay(25L)
                     waitedMs += 25L
                 }
@@ -1449,6 +2171,7 @@ class AuraPlayerController(
                         delay(20L)
                     }
                     ctrl.volume = 1.0f
+                    hasReachedReadyForActiveTrack = true
                 } else {
                     ctrl.volume = 1.0f
                     ctrl.play()
@@ -1473,6 +2196,7 @@ class AuraPlayerController(
                         activeAiMixBadge = null
                     )
                 }
+                scheduleImmediateNextTrackPreload(_state.value)
             }
         }
     }
@@ -1492,7 +2216,9 @@ class AuraPlayerController(
                 }
             }
         }
-        _state.update { it.copy(preloadedNextTrackTitle = null) }
+        if (stagedNextMedia == null) {
+            _state.update { it.copy(preloadedNextTrackTitle = null) }
+        }
     }
 
     private fun cancelActiveCrossfade() {
@@ -1608,11 +2334,21 @@ class AuraPlayerController(
         }
     }
 
+    internal var autoplayFetchDelayMs: Long = 1_800L
+    private var pendingContextName: String? = null
+
+    fun setPlaybackContextName(name: String) {
+        val trimmed = name.trim()
+        pendingContextName = trimmed
+        _state.update { it.copy(contextName = trimmed) }
+    }
+
     fun playTrack(
         track: Track,
         newQueue: List<Track>? = null,
         context: QueueContext = QueueContext.DISCOVERY,
-        preferVideo: Boolean? = null
+        preferVideo: Boolean? = null,
+        contextName: String? = null
     ) {
         if (preferVideo != null) {
             preferVideoPlayback = preferVideo
@@ -1620,56 +2356,110 @@ class AuraPlayerController(
         val activeVideo = preferVideoPlayback && track.isYouTubeVideo
         AuraVideoSurfaceHost.resetVideoFrame()
         cancelActiveCrossfade()
-        releasePreloadedDeck()
-        nextTrackCachePrewarmJob?.cancel()
-        cachePrewarmedNextTrackId = null
+        invalidateStagedNextTrack(clearMedia3Tail = true)
         relatedQueueJob?.cancel()
+        autoplayEndJob?.cancel()
         smartShuffleJob?.cancel()
-        preSmartShuffleUpcomingSnapshot = null
-        plannedShuffleNextIndex = null
+        unshuffledContextOrder = null
+        removedContextIdsDuringShuffle.clear()
+        shuffledSessionPlayedContextIds.clear()
         recordSessionPlayed(track.id)
 
-        val rawQueue = if (!newQueue.isNullOrEmpty()) {
+        val prev = _state.value
+        val resetSmartShuffle = prev.shuffleMode == ShuffleMode.SMART
+        val targetShuffleMode = if (resetSmartShuffle) ShuffleMode.STANDARD else prev.shuffleMode
+        val targetShuffleEnabled = targetShuffleMode != ShuffleMode.OFF
+
+        var newHistory: List<Track>
+        var newContextQueue: List<Track>
+        var newUserQueue: List<Track> = prev.userQueue
+
+        if (!newQueue.isNullOrEmpty()) {
             val dedup = newQueue.distinctBy { it.id }
-            if (dedup.any { it.id == track.id }) dedup else listOf(track) + dedup
+            val ordered = if (dedup.any { it.id == track.id }) dedup else listOf(track) + dedup
+            val idx = ordered.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+            // If the tapped track happens to be the very head of userQueue, consume it so it doesn't replay immediately
+            if (newUserQueue.firstOrNull()?.id == track.id) {
+                newUserQueue = newUserQueue.drop(1)
+            }
+            if (targetShuffleEnabled) {
+                unshuffledContextOrder = ordered
+                shuffledSessionPlayedContextIds.add(track.id)
+                newHistory = emptyList()
+                newContextQueue = ordered.filterNot { it.id == track.id }.shuffled()
+            } else {
+                newHistory = ordered.subList(0, idx)
+                newContextQueue = if (idx + 1 < ordered.size) ordered.subList(idx + 1, ordered.size) else emptyList()
+            }
         } else {
-            val currentQueue = _state.value.queue
-            if (currentQueue.any { it.id == track.id }) currentQueue else listOf(track) + currentQueue
-        }
-        val idx = rawQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-        val queueToUse = if (context == QueueContext.LIBRARY_PLAYLIST && idx + 1 < rawQueue.size) {
-            val prefix = rawQueue.subList(0, idx + 1)
-            val prioritizedUpcoming = prioritizeSameGenreUpcoming(
-                seed = track,
-                upcoming = rawQueue.subList(idx + 1, rawQueue.size)
-            )
-            prefix + prioritizedUpcoming
-        } else {
-            rawQueue
+            val inUserIdx = prev.userQueue.indexOfFirst { it.id == track.id }
+            val inCtxIdx = prev.contextQueue.indexOfFirst { it.id == track.id }
+            val inHistIdx = playedHistory.indexOfFirst { it.id == track.id }
+            when {
+                prev.currentTrack?.id == track.id -> {
+                    newHistory = playedHistory
+                    newContextQueue = prev.contextQueue
+                }
+                inUserIdx >= 0 -> {
+                    newHistory = trimHistory(playedHistory + listOfNotNull(prev.currentTrack))
+                    newUserQueue = prev.userQueue.drop(inUserIdx + 1)
+                    newContextQueue = prev.contextQueue
+                }
+                inCtxIdx >= 0 -> {
+                    val skipped = prev.contextQueue.subList(0, inCtxIdx)
+                    newHistory = trimHistory(playedHistory + listOfNotNull(prev.currentTrack) + skipped)
+                    newContextQueue = prev.contextQueue.drop(inCtxIdx + 1)
+                }
+                inHistIdx >= 0 -> {
+                    val afterHist = playedHistory.subList(inHistIdx + 1, playedHistory.size)
+                    newHistory = playedHistory.subList(0, inHistIdx)
+                    newContextQueue = afterHist + listOfNotNull(prev.currentTrack) + prev.contextQueue
+                }
+                else -> {
+                    newHistory = trimHistory(playedHistory + listOfNotNull(prev.currentTrack))
+                    newContextQueue = prev.contextQueue
+                }
+            }
+            if (targetShuffleEnabled) {
+                shuffledSessionPlayedContextIds.add(track.id)
+            }
         }
 
-        // Fast zero-I/O check on Main thread; disk cache verification runs on Dispatchers.IO in resolvePlayableMedia
+        val resolvedContextName = when {
+            contextName != null -> contextName.trim()
+            pendingContextName != null -> pendingContextName!!
+            newQueue == null -> prev.contextName
+            else -> ""
+        }
+        pendingContextName = null
+
+        playedHistory = trimHistory(newHistory)
         val initialLocalReady = track.sourceType == TrackSource.LOCAL ||
             track.sourceType == TrackSource.DEMO
+        val initialDurMs = track.durationSec * 1000L
+        val initialBufferedMs = if (initialLocalReady) initialDurMs else 0L
 
-        _state.update {
-            val resetSmartShuffle = it.shuffleMode == ShuffleMode.SMART
-            it.copy(
+        updateProgress(0L, initialDurMs, initialBufferedMs)
+        _state.update { st ->
+            st.withSyncedTiers(
                 currentTrack = track,
-                queue = queueToUse,
-                currentIndex = idx,
+                userQueue = newUserQueue,
+                contextQueue = newContextQueue,
+                history = playedHistory,
+                contextName = resolvedContextName
+            ).copy(
                 queueContext = context,
-                relatedTrackIds = emptySet(),
+                relatedTrackIds = if (!newQueue.isNullOrEmpty()) emptySet() else st.relatedTrackIds,
                 smartShuffleTrackIds = emptySet(),
-                isLoadingRelated = true,
+                isLoadingRelated = false,
                 isLoadingSmartShuffle = false,
                 relatedSeedTitle = track.title,
                 positionMs = 0L,
-                bufferedPositionMs = if (initialLocalReady) track.durationSec * 1000L else 0L,
-                durationMs = track.durationSec * 1000L,
+                bufferedPositionMs = initialBufferedMs,
+                durationMs = initialDurMs,
                 isLocalInstantSeekReady = initialLocalReady,
-                shuffleMode = if (resetSmartShuffle) ShuffleMode.STANDARD else it.shuffleMode,
-                shuffleEnabled = if (resetSmartShuffle) true else it.shuffleEnabled,
+                shuffleMode = targetShuffleMode,
+                shuffleEnabled = targetShuffleEnabled,
                 isBuffering = true,
                 isVideoModeActive = activeVideo,
                 isLoadingVideoStream = activeVideo,
@@ -1677,43 +2467,213 @@ class AuraPlayerController(
             )
         }
         // Highest priority: kick off audio stream resolution & ExoPlayer playback FIRST on Dispatchers.IO
-        // before secondary metadata, lyrics, artwork palette, or related-queue requests!
         loadAndPlayTrack(track)
         onTrackChanged(track)
         updateAmbientPalette(track)
+        maybeAutoExtendRelatedQueue()
+    }
 
-        if (_state.value.autoplayEnabled) {
-            fetchAndMergeRelatedTracks(
-                seed = track,
-                insertAfterCurrent = context == QueueContext.LIBRARY_PLAYLIST,
-                replaceExistingRelated = true,
-                forceRefresh = false
+    fun addToUserQueue(track: Track) {
+        val current = _state.value
+        if (current.currentTrack == null) {
+            playTrack(track, listOf(track), QueueContext.DISCOVERY)
+            return
+        }
+        if (current.userQueue.any { it.id == track.id }) return
+        val updatedUserQueue = current.userQueue + track
+        _state.update { st ->
+            st.withSyncedTiers(userQueue = updatedUserQueue)
+                .copy(relatedTrackIds = st.relatedTrackIds - track.id)
+        }
+        if (updatedUserQueue.size == 1) {
+            onUpcomingQueueHeadChanged()
+        } else {
+            prefetchUpcomingQueueStreams()
+        }
+    }
+
+    fun removeFromUserQueue(index: Int) {
+        val current = _state.value
+        if (index !in current.userQueue.indices) return
+        val mutable = current.userQueue.toMutableList()
+        val removed = mutable.removeAt(index)
+        _state.update { st ->
+            st.withSyncedTiers(userQueue = mutable).copy(
+                priorityTrackIds = if (mutable.none { it.id == removed.id }) {
+                    st.priorityTrackIds - removed.id
+                } else {
+                    st.priorityTrackIds
+                }
             )
         }
+        if (index == 0) {
+            onUpcomingQueueHeadChanged()
+        }
+    }
+
+    fun moveUserQueueItem(fromIndex: Int, toIndex: Int) {
+        val current = _state.value
+        if (fromIndex !in current.userQueue.indices ||
+            toIndex !in current.userQueue.indices ||
+            fromIndex == toIndex
+        ) return
+        val mutable = current.userQueue.toMutableList()
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        _state.update { st -> st.withSyncedTiers(userQueue = mutable) }
+        if (fromIndex == 0 || toIndex == 0) {
+            onUpcomingQueueHeadChanged()
+        }
+    }
+
+    fun clearUserQueue() {
+        val current = _state.value
+        if (current.userQueue.isEmpty()) return
+        val clearedIds = current.userQueue.map { it.id }.toSet()
+        _state.update { st ->
+            st.withSyncedTiers(userQueue = emptyList())
+                .copy(priorityTrackIds = st.priorityTrackIds - clearedIds)
+        }
+        onUpcomingQueueHeadChanged()
+    }
+
+    fun removeFromContextQueue(index: Int) {
+        val current = _state.value
+        if (index !in current.contextQueue.indices) return
+        val mutable = current.contextQueue.toMutableList()
+        val removed = mutable.removeAt(index)
+        if (current.shuffleMode != ShuffleMode.OFF) {
+            removedContextIdsDuringShuffle.add(removed.id)
+        }
+        unshuffledContextOrder = unshuffledContextOrder?.filterNot { it.id == removed.id }
+        _state.update { st ->
+            st.withSyncedTiers(contextQueue = mutable).copy(
+                relatedTrackIds = if (mutable.none { it.id == removed.id }) {
+                    st.relatedTrackIds - removed.id
+                } else {
+                    st.relatedTrackIds
+                },
+                smartShuffleTrackIds = if (mutable.none { it.id == removed.id }) {
+                    st.smartShuffleTrackIds - removed.id
+                } else {
+                    st.smartShuffleTrackIds
+                }
+            )
+        }
+        if (current.userQueue.isEmpty() && index == 0) {
+            onUpcomingQueueHeadChanged()
+        }
+        maybeAutoExtendRelatedQueue()
+    }
+
+    fun moveContextQueueItem(fromIndex: Int, toIndex: Int) {
+        val current = _state.value
+        if (fromIndex !in current.contextQueue.indices ||
+            toIndex !in current.contextQueue.indices ||
+            fromIndex == toIndex
+        ) return
+        val mutable = current.contextQueue.toMutableList()
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        _state.update { st -> st.withSyncedTiers(contextQueue = mutable) }
+        if (current.userQueue.isEmpty() && (fromIndex == 0 || toIndex == 0)) {
+            onUpcomingQueueHeadChanged()
+        }
+    }
+
+    fun playFromUserQueue(index: Int) {
+        val current = _state.value
+        if (index !in current.userQueue.indices) return
+        val target = current.userQueue[index]
+        val remainingUserQueue = current.userQueue.drop(index + 1)
+        val newHistory = trimHistory(playedHistory + listOfNotNull(current.currentTrack))
+        transitionToActiveTrack(
+            target = target,
+            newHistory = newHistory,
+            newUserQueue = remainingUserQueue,
+            newContextQueue = current.contextQueue
+        )
+    }
+
+    fun playFromContextQueue(index: Int) {
+        val current = _state.value
+        if (index !in current.contextQueue.indices) return
+        val target = current.contextQueue[index]
+        val skipped = current.contextQueue.subList(0, index)
+        val remainingContext = current.contextQueue.drop(index + 1)
+        val newHistory = trimHistory(playedHistory + listOfNotNull(current.currentTrack) + skipped)
+        if (current.shuffleMode != ShuffleMode.OFF) {
+            shuffledSessionPlayedContextIds.add(target.id)
+        }
+        transitionToActiveTrack(
+            target = target,
+            newHistory = newHistory,
+            newUserQueue = current.userQueue,
+            newContextQueue = remainingContext
+        )
+    }
+
+    private fun transitionToActiveTrack(
+        target: Track,
+        newHistory: List<Track>,
+        newUserQueue: List<Track>,
+        newContextQueue: List<Track>
+    ) {
+        recordSessionPlayed(target.id)
+        val activeVideo = preferVideoPlayback && target.isYouTubeVideo
+        AuraVideoSurfaceHost.resetVideoFrame()
+        cancelActiveCrossfade()
+        invalidateStagedNextTrack(clearMedia3Tail = true)
+        autoplayEndJob?.cancel()
+
+        playedHistory = trimHistory(newHistory)
+        val durMs = target.durationSec * 1000L
+        val localReady = target.sourceType == TrackSource.LOCAL || target.sourceType == TrackSource.DEMO
+        val bufMs = if (localReady) durMs else 0L
+        updateProgress(0L, durMs, bufMs)
+        _state.update { st ->
+            st.withSyncedTiers(
+                currentTrack = target,
+                userQueue = newUserQueue,
+                contextQueue = newContextQueue,
+                history = playedHistory
+            ).copy(
+                positionMs = 0L,
+                bufferedPositionMs = bufMs,
+                durationMs = durMs,
+                isLocalInstantSeekReady = localReady,
+                isBuffering = true,
+                isVideoModeActive = activeVideo,
+                isLoadingVideoStream = activeVideo,
+                lastError = null
+            )
+        }
+        onTrackChanged(target)
+        updateAmbientPalette(target)
+        loadAndPlayTrack(target)
+        maybeAutoExtendRelatedQueue()
     }
 
     fun setAutoplayEnabled(enabled: Boolean, toastLabel: String? = null) {
         if (!enabled) {
             relatedQueueJob?.cancel()
+            autoplayEndJob?.cancel()
             val current = _state.value
-            val curIdx = current.currentIndex.coerceAtLeast(0)
-            val filteredQueue = current.queue.filterIndexed { idx, track ->
-                idx <= curIdx || track.id !in current.relatedTrackIds
-            }
+            val filteredContext = current.contextQueue.filterNot { it.id in current.relatedTrackIds }
             val keptRelatedIds = current.relatedTrackIds.filterTo(mutableSetOf()) { id ->
-                filteredQueue.any { it.id == id }
+                playedHistory.any { it.id == id } || current.currentTrack?.id == id
             }
-            if (preloadedDeck != null && filteredQueue.none { it.id == preloadedDeck?.track?.id }) {
-                releasePreloadedDeck()
-            }
-            plannedShuffleNextIndex = null
-            _state.update {
-                it.copy(
+            val nextChanged = current.userQueue.isEmpty() &&
+                current.contextQueue.firstOrNull()?.id != filteredContext.firstOrNull()?.id
+            _state.update { st ->
+                st.withSyncedTiers(contextQueue = filteredContext).copy(
                     autoplayEnabled = false,
-                    queue = filteredQueue,
                     relatedTrackIds = keptRelatedIds,
                     isLoadingRelated = false
                 )
+            }
+            if (nextChanged) {
+                onUpcomingQueueHeadChanged()
             }
         } else {
             _state.update { it.copy(autoplayEnabled = true) }
@@ -1733,30 +2693,16 @@ class AuraPlayerController(
     fun refreshRelatedQueue() {
         val current = _state.value
         val seed = current.currentTrack ?: return
-        val currentIdx = current.currentIndex.coerceIn(0, current.queue.lastIndex.coerceAtLeast(0))
-        val prefix = if (current.queue.isNotEmpty()) current.queue.subList(0, currentIdx + 1) else listOf(seed)
-        val upcoming = if (currentIdx + 1 < current.queue.size) {
-            current.queue.subList(currentIdx + 1, current.queue.size)
-        } else {
-            emptyList()
-        }
-        val removedRelatedIds = upcoming
+        val removedRelatedIds = current.contextQueue
             .filter { it.id in current.relatedTrackIds }
             .map { it.id }
             .toSet()
-        val keptUpcoming = upcoming.filterNot { it.id in current.relatedTrackIds }
+        val keptContext = current.contextQueue.filterNot { it.id in current.relatedTrackIds }
 
-        if (current.queueContext == QueueContext.LIBRARY_PLAYLIST) {
-            releasePreloadedDeck()
-            plannedShuffleNextIndex = null
-        }
-
-        _state.update {
-            it.copy(
+        _state.update { st ->
+            st.withSyncedTiers(contextQueue = keptContext).copy(
                 autoplayEnabled = true,
-                queue = prefix + keptUpcoming,
-                currentIndex = currentIdx,
-                relatedTrackIds = it.relatedTrackIds - removedRelatedIds,
+                relatedTrackIds = st.relatedTrackIds - removedRelatedIds,
                 isLoadingRelated = true,
                 relatedSeedTitle = seed.title
             )
@@ -1764,7 +2710,6 @@ class AuraPlayerController(
 
         fetchAndMergeRelatedTracks(
             seed = seed,
-            insertAfterCurrent = current.queueContext == QueueContext.LIBRARY_PLAYLIST,
             replaceExistingRelated = true,
             forceRefresh = true,
             extraExcludeIds = removedRelatedIds,
@@ -1776,13 +2721,12 @@ class AuraPlayerController(
         val current = _state.value
         if (!current.autoplayEnabled) return
         val seed = current.currentTrack ?: return
-        if (current.repeatMode == RepeatMode.ONE) return
+        if (current.repeatMode != RepeatMode.OFF) return
         if (current.isLoadingRelated || relatedQueueJob?.isActive == true) return
-        val remainingAhead = current.queue.lastIndex - current.currentIndex
+        val remainingAhead = current.userQueue.size + current.contextQueue.size
         if (remainingAhead <= 3) {
             fetchAndMergeRelatedTracks(
                 seed = seed,
-                insertAfterCurrent = false,
                 replaceExistingRelated = false,
                 forceRefresh = false
             )
@@ -1791,25 +2735,30 @@ class AuraPlayerController(
 
     private fun fetchAndMergeRelatedTracks(
         seed: Track,
-        insertAfterCurrent: Boolean,
         replaceExistingRelated: Boolean,
         forceRefresh: Boolean,
         extraExcludeIds: Set<String> = emptySet(),
-        showRefreshToast: Boolean = false
+        showRefreshToast: Boolean = false,
+        playFirstAppendedWhenEnded: Boolean = false
     ) {
         relatedQueueJob?.cancel()
         _state.update { it.copy(isLoadingRelated = true, relatedSeedTitle = seed.title) }
         relatedQueueJob = scope.launch {
             try {
-                // Let the newly tapped track extract and fill its initial audio buffer first with zero contention
-                if (!forceRefresh) {
-                    delay(1_800L)
+                // Let newly tapped track establish initial buffer before background radio fetch
+                if (!forceRefresh && !playFirstAppendedWhenEnded && autoplayFetchDelayMs > 0L) {
+                    delay(autoplayFetchDelayMs)
                 }
                 val snapshot = _state.value
-                val currentQueueIds = snapshot.queue.map { it.id }.toSet()
+                val currentAllIds = buildSet {
+                    snapshot.currentTrack?.id?.let(::add)
+                    playedHistory.forEach { add(it.id) }
+                    snapshot.userQueue.forEach { add(it.id) }
+                    snapshot.contextQueue.forEach { add(it.id) }
+                }
                 val excludeIds = buildSet {
                     add(seed.id)
-                    addAll(currentQueueIds)
+                    addAll(currentAllIds)
                     addAll(sessionPlayedIds)
                     addAll(extraExcludeIds)
                 }
@@ -1820,11 +2769,10 @@ class AuraPlayerController(
                     forceRefresh = forceRefresh,
                     desiredCount = 12
                 )
-                // If user refreshed a narrow catalog and excluding previous suggestions left nothing, relax exclusion
                 if (fetched.isEmpty() && extraExcludeIds.isNotEmpty()) {
                     val relaxedExclude = buildSet {
                         add(seed.id)
-                        addAll(currentQueueIds)
+                        addAll(currentAllIds)
                     }
                     fetched = youtubeService.fetchRelatedTracks(
                         seedTrack = seed,
@@ -1842,46 +2790,35 @@ class AuraPlayerController(
                     return@launch
                 }
 
-                val currentIdx = latest.currentIndex.coerceIn(0, latest.queue.lastIndex.coerceAtLeast(0))
-                val prefix = if (latest.queue.isNotEmpty()) latest.queue.subList(0, currentIdx + 1) else listOf(seed)
-                val rawUpcoming = if (currentIdx + 1 < latest.queue.size) {
-                    latest.queue.subList(currentIdx + 1, latest.queue.size)
+                val skipPredicate = shouldAutoSkipTrack
+                val keptContext = if (replaceExistingRelated) {
+                    latest.contextQueue.filterNot { it.id in latest.relatedTrackIds }
                 } else {
-                    emptyList()
+                    latest.contextQueue
                 }
-
-                val keptUpcoming = if (replaceExistingRelated) {
-                    rawUpcoming.filterNot { it.id in latest.relatedTrackIds }
-                } else {
-                    rawUpcoming
+                val existingIds = buildSet {
+                    add(seed.id)
+                    playedHistory.forEach { add(it.id) }
+                    latest.userQueue.forEach { add(it.id) }
+                    keptContext.forEach { add(it.id) }
                 }
+                val freshRelated = fetched
+                    .filter { it.id !in existingIds && (skipPredicate == null || !skipPredicate(it)) }
+                    .distinctBy { it.id }
 
-                val existingIds = (prefix + keptUpcoming).map { it.id }.toSet()
-                val freshRelated = fetched.filter { it.id !in existingIds }
-
-                val mergedUpcoming = if (insertAfterCurrent) {
-                    freshRelated + keptUpcoming
-                } else {
-                    keptUpcoming + freshRelated
-                }
-
-                val finalQueue = prefix + mergedUpcoming
+                val mergedContext = keptContext + freshRelated
                 val retainedRelatedIds = if (replaceExistingRelated) {
                     emptySet()
                 } else {
-                    latest.relatedTrackIds.filterTo(mutableSetOf()) { id -> finalQueue.any { it.id == id } }
+                    latest.relatedTrackIds.filterTo(mutableSetOf()) { id ->
+                        mergedContext.any { it.id == id }
+                    }
                 }
                 val updatedRelatedIds = retainedRelatedIds + freshRelated.map { it.id }
+                val wasNextEmpty = latest.userQueue.isEmpty() && latest.contextQueue.isEmpty()
 
-                if (insertAfterCurrent && freshRelated.isNotEmpty()) {
-                    releasePreloadedDeck()
-                    plannedShuffleNextIndex = null
-                }
-
-                _state.update {
-                    it.copy(
-                        queue = finalQueue,
-                        currentIndex = currentIdx,
+                _state.update { st ->
+                    st.withSyncedTiers(contextQueue = mergedContext).copy(
                         relatedTrackIds = updatedRelatedIds,
                         isLoadingRelated = false,
                         relatedSeedTitle = seed.title
@@ -1889,18 +2826,34 @@ class AuraPlayerController(
                 }
 
                 if (freshRelated.isNotEmpty()) {
-                    prefetchUpcomingQueueStreams()
+                    if (playFirstAppendedWhenEnded) {
+                        playFromContextQueue(0)
+                    } else if (wasNextEmpty) {
+                        onUpcomingQueueHeadChanged()
+                    } else {
+                        prefetchUpcomingQueueStreams()
+                    }
                     if (showRefreshToast) {
                         onToast("Đã làm mới ${freshRelated.size} bài nhạc có liên quan")
                     }
-                } else if (showRefreshToast) {
-                    onToast("Chưa tìm thấy thêm bài mới cùng thể loại")
+                } else {
+                    if (playFirstAppendedWhenEnded) {
+                        _state.update { it.copy(isPlaying = false) }
+                    }
+                    if (showRefreshToast) {
+                        onToast("Chưa tìm thấy thêm bài mới cùng thể loại")
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "fetchAndMergeRelatedTracks failed: ${e.message}")
-                _state.update { it.copy(isLoadingRelated = false) }
+                _state.update {
+                    it.copy(
+                        isLoadingRelated = false,
+                        isPlaying = if (playFirstAppendedWhenEnded) false else it.isPlaying
+                    )
+                }
                 if (showRefreshToast) {
                     onToast("Không thể làm mới gợi ý lúc này")
                 }
@@ -1909,57 +2862,40 @@ class AuraPlayerController(
     }
 
     fun addToQueue(track: Track) {
-        selectKtvSong(track)
+        addToUserQueue(track)
     }
 
     /**
      * KTV Room "Select Song" action:
      * - If nothing is playing yet, starts singing immediately and returns 0.
-     * - Otherwise appends to the user KTV queue (ahead of auto-fill related tracks if present)
-     *   and returns its 1-based slot number in Up Next.
+     * - Otherwise appends to Spotify Tier 2 `userQueue` (FIFO, ahead of all context/radio tracks)
+     *   and returns its 1-based slot number.
      */
     fun selectKtvSong(track: Track): Int {
         val current = _state.value
-        if (current.currentTrack == null || current.queue.isEmpty()) {
+        if (current.currentTrack == null) {
             playTrack(track, listOf(track), QueueContext.DISCOVERY)
             return 0
         }
-        val existingIdx = current.queue.indexOfFirst { it.id == track.id }
-        if (existingIdx > current.currentIndex) {
-            // Already waiting in queue — make sure it's promoted out of auto-related into user KTV queue
-            _state.update { it.copy(relatedTrackIds = it.relatedTrackIds - track.id) }
-            return existingIdx - current.currentIndex
-        }
-        if (existingIdx == current.currentIndex) {
+        if (current.currentTrack.id == track.id) {
             return 0
         }
-
-        val mutable = current.queue.toMutableList()
-        // Insert before auto-fill related tracks so user-selected KTV songs always play before auto-fill
-        val firstAutoIdx = ((current.currentIndex + 1)..mutable.lastIndex)
-            .firstOrNull { mutable[it].id in current.relatedTrackIds }
-        val insertIdx = firstAutoIdx ?: mutable.size
-        mutable.add(insertIdx, track)
-        releasePreloadedDeck()
-        plannedShuffleNextIndex = null
-        _state.update {
-            it.copy(
-                queue = mutable,
-                relatedTrackIds = it.relatedTrackIds - track.id
-            )
+        val existingUserIdx = current.userQueue.indexOfFirst { it.id == track.id }
+        if (existingUserIdx >= 0) {
+            return existingUserIdx + 1
         }
-        prefetchUpcomingQueueStreams()
-        return (insertIdx - current.currentIndex).coerceAtLeast(1)
+        addToUserQueue(track)
+        return _state.value.userQueue.size.coerceAtLeast(1)
     }
 
     /**
      * KTV Room "Priority" action:
-     * Moves or inserts [track] directly into slot #1 (immediately after the currently singing track)
+     * Moves or inserts [track] directly into slot #1 of `userQueue` (immediately after [currentTrack])
      * and marks it with the KTV Priority badge.
      */
     fun prioritizeKtvSong(track: Track): Boolean {
         val current = _state.value
-        if (current.currentTrack == null || current.queue.isEmpty()) {
+        if (current.currentTrack == null) {
             playTrack(track, listOf(track), QueueContext.DISCOVERY)
             return true
         }
@@ -1967,26 +2903,15 @@ class AuraPlayerController(
             replayCurrentSong()
             return false
         }
-        val mutable = current.queue.toMutableList()
-        val existingIdx = mutable.indexOfFirst { it.id == track.id }
-        var curIdx = current.currentIndex
-        if (existingIdx >= 0) {
-            mutable.removeAt(existingIdx)
-            if (existingIdx < curIdx) curIdx--
-        }
-        val targetIdx = (curIdx + 1).coerceIn(0, mutable.size)
-        mutable.add(targetIdx, track)
-        releasePreloadedDeck()
-        plannedShuffleNextIndex = null
-        _state.update {
-            it.copy(
-                queue = mutable,
-                currentIndex = curIdx,
-                relatedTrackIds = it.relatedTrackIds - track.id,
-                priorityTrackIds = it.priorityTrackIds + track.id
+        val mutableUser = current.userQueue.filterNot { it.id == track.id }.toMutableList()
+        mutableUser.add(0, track)
+        _state.update { st ->
+            st.withSyncedTiers(userQueue = mutableUser).copy(
+                relatedTrackIds = st.relatedTrackIds - track.id,
+                priorityTrackIds = st.priorityTrackIds + track.id
             )
         }
-        prefetchUpcomingQueueStreams()
+        onUpcomingQueueHeadChanged()
         return true
     }
 
@@ -2003,39 +2928,35 @@ class AuraPlayerController(
         if (current.currentTrack == null) return
         seekTo(0L)
         if (!current.isPlaying) {
-            mediaController?.play()
+            resumeIfPaused()
         }
     }
 
     /**
      * Swaps the currently playing track in-place with a dedicated Karaoke Beat version
-     * without disturbing the rest of the KTV room queue.
+     * without disturbing `userQueue` or `contextQueue`.
      */
     fun replaceActiveTrackWithBeat(beatTrack: Track, preferVideo: Boolean? = null) {
         if (preferVideo != null) {
             preferVideoPlayback = preferVideo
         }
         val current = _state.value
-        val activeIdx = current.currentIndex
-        if (current.queue.isEmpty() || activeIdx !in current.queue.indices) {
+        if (current.currentTrack == null) {
             playTrack(beatTrack, listOf(beatTrack), QueueContext.DISCOVERY, preferVideo = preferVideo)
             return
         }
         val activeVideo = preferVideoPlayback && beatTrack.isYouTubeVideo
         AuraVideoSurfaceHost.resetVideoFrame()
         cancelActiveCrossfade()
-        releasePreloadedDeck()
-        plannedShuffleNextIndex = null
-        val mutable = current.queue.toMutableList()
-        mutable[activeIdx] = beatTrack
+        invalidateStagedNextTrack(clearMedia3Tail = true)
         recordSessionPlayed(beatTrack.id)
-        _state.update {
-            it.copy(
-                queue = mutable,
-                currentTrack = beatTrack,
-                currentIndex = activeIdx,
+        val durMs = beatTrack.durationSec * 1000L
+        updateProgress(0L, durMs, 0L)
+        _state.update { st ->
+            st.withSyncedTiers(currentTrack = beatTrack).copy(
                 positionMs = 0L,
-                durationMs = beatTrack.durationSec * 1000L,
+                durationMs = durMs,
+                bufferedPositionMs = 0L,
                 isBuffering = true,
                 isVideoModeActive = activeVideo,
                 isLoadingVideoStream = activeVideo
@@ -2048,10 +2969,15 @@ class AuraPlayerController(
 
     fun addToQueueSilent(track: Track) {
         _state.update { current ->
-            if (current.queue.any { it.id == track.id }) {
+            if (current.currentTrack == null) {
+                current
+            } else if (current.currentTrack.id == track.id ||
+                current.userQueue.any { it.id == track.id } ||
+                current.contextQueue.any { it.id == track.id }
+            ) {
                 current
             } else {
-                current.copy(queue = current.queue + track)
+                current.withSyncedTiers(contextQueue = current.contextQueue + track)
             }
         }
     }
@@ -2059,89 +2985,147 @@ class AuraPlayerController(
     fun jumpToQueueIndex(index: Int) {
         val current = _state.value
         if (index !in current.queue.indices) return
-        val target = current.queue[index]
-        recordSessionPlayed(target.id)
-
-        // Manual skips always play cleanly on the primary MediaSession player (hitting pre-cached
-        // SimpleCache head bytes at ~0ms with zero dual-deck handoff seek/stutter!).
-        val activeVideo = preferVideoPlayback && target.isYouTubeVideo
-        AuraVideoSurfaceHost.resetVideoFrame()
-        cancelActiveCrossfade()
-        releasePreloadedDeck()
-        plannedShuffleNextIndex = null
-
-        _state.update {
-            it.copy(
-                currentTrack = target,
-                currentIndex = index,
-                positionMs = 0L,
-                durationMs = target.durationSec * 1000L,
-                isBuffering = true,
-                isVideoModeActive = activeVideo,
-                isLoadingVideoStream = activeVideo
-            )
+        val curIdx = current.currentIndex
+        val userStart = curIdx + 1
+        val userEnd = userStart + current.userQueue.size
+        when {
+            index == curIdx -> {
+                replayCurrentSong()
+            }
+            index in userStart until userEnd -> {
+                playFromUserQueue(index - userStart)
+            }
+            index >= userEnd -> {
+                playFromContextQueue(index - userEnd)
+            }
+            else -> {
+                // Jump back into playedHistory
+                val target = playedHistory.getOrNull(index) ?: return
+                val afterHist = playedHistory.subList(index + 1, playedHistory.size)
+                val newHistory = playedHistory.subList(0, index)
+                val newContext = afterHist + listOfNotNull(current.currentTrack) + current.contextQueue
+                transitionToActiveTrack(
+                    target = target,
+                    newHistory = newHistory,
+                    newUserQueue = current.userQueue,
+                    newContextQueue = newContext
+                )
+            }
         }
-        onTrackChanged(target)
-        updateAmbientPalette(target)
-        loadAndPlayTrack(target)
-        maybeAutoExtendRelatedQueue()
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val current = _state.value
         if (fromIndex !in current.queue.indices || toIndex !in current.queue.indices || fromIndex == toIndex) return
-        val mutable = current.queue.toMutableList()
-        val item = mutable.removeAt(fromIndex)
-        mutable.add(toIndex, item)
         val curIdx = current.currentIndex
-        val newCurrentIdx = when {
-            curIdx == fromIndex -> toIndex
-            fromIndex < curIdx && toIndex >= curIdx -> curIdx - 1
-            fromIndex > curIdx && toIndex <= curIdx -> curIdx + 1
-            else -> curIdx
+        if (fromIndex <= curIdx || toIndex <= curIdx) return
+
+        val userStart = curIdx + 1
+        val userEnd = userStart + current.userQueue.size
+        val fromInUser = fromIndex in userStart until userEnd
+        val toInUser = toIndex in userStart until userEnd
+
+        when {
+            fromInUser && toInUser -> {
+                moveUserQueueItem(fromIndex - userStart, toIndex - userStart)
+            }
+            !fromInUser && !toInUser -> {
+                moveContextQueueItem(fromIndex - userEnd, toIndex - userEnd)
+            }
+            fromInUser && !toInUser -> {
+                val uMutable = current.userQueue.toMutableList()
+                val cMutable = current.contextQueue.toMutableList()
+                val item = uMutable.removeAt(fromIndex - userStart)
+                val targetCtxIdx = (toIndex - userEnd).coerceIn(0, cMutable.size)
+                cMutable.add(targetCtxIdx, item)
+                _state.update { st -> st.withSyncedTiers(userQueue = uMutable, contextQueue = cMutable) }
+                onUpcomingQueueHeadChanged()
+            }
+            else -> {
+                val uMutable = current.userQueue.toMutableList()
+                val cMutable = current.contextQueue.toMutableList()
+                val item = cMutable.removeAt(fromIndex - userEnd)
+                val targetUserIdx = (toIndex - userStart).coerceIn(0, uMutable.size)
+                uMutable.add(targetUserIdx, item)
+                _state.update { st -> st.withSyncedTiers(userQueue = uMutable, contextQueue = cMutable) }
+                onUpcomingQueueHeadChanged()
+            }
         }
-        releasePreloadedDeck()
-        plannedShuffleNextIndex = null
-        _state.update { it.copy(queue = mutable, currentIndex = newCurrentIdx) }
     }
 
     fun removeFromQueue(index: Int) {
         val current = _state.value
         if (index !in current.queue.indices) return
-        val mutable = current.queue.toMutableList()
-        val removed = mutable.removeAt(index)
-        if (mutable.isEmpty()) {
-            stopPlayback()
-            _state.update {
-                it.copy(
-                    queue = emptyList(),
-                    currentIndex = -1,
-                    currentTrack = null,
-                    relatedTrackIds = emptySet(),
-                    isLoadingRelated = false,
-                    relatedSeedTitle = null
-                )
+        val curIdx = current.currentIndex
+        val userStart = curIdx + 1
+        val userEnd = userStart + current.userQueue.size
+
+        when {
+            index in userStart until userEnd -> {
+                removeFromUserQueue(index - userStart)
             }
-            return
-        }
-        val wasActive = index == current.currentIndex
-        val nextIndex = when {
-            wasActive -> index.coerceAtMost(mutable.lastIndex)
-            index < current.currentIndex -> current.currentIndex - 1
-            else -> current.currentIndex
-        }
-        releasePreloadedDeck()
-        plannedShuffleNextIndex = null
-        _state.update {
-            it.copy(
-                queue = mutable,
-                currentIndex = nextIndex,
-                relatedTrackIds = if (mutable.none { t -> t.id == removed.id }) it.relatedTrackIds - removed.id else it.relatedTrackIds,
-                priorityTrackIds = if (mutable.none { t -> t.id == removed.id }) it.priorityTrackIds - removed.id else it.priorityTrackIds
-            )
-        }
-        if (wasActive) {
-            jumpToQueueIndex(nextIndex)
+            index >= userEnd -> {
+                removeFromContextQueue(index - userEnd)
+            }
+            index < curIdx -> {
+                val mutableHist = playedHistory.toMutableList()
+                if (index in mutableHist.indices) {
+                    mutableHist.removeAt(index)
+                    playedHistory = mutableHist
+                    _state.update { st -> st.withSyncedTiers(history = playedHistory) }
+                }
+            }
+            else -> {
+                // Removing currently active track: advance to next upcoming, or step back, or stop cleanly
+                when {
+                    current.userQueue.isNotEmpty() -> {
+                        val next = current.userQueue.first()
+                        transitionToActiveTrack(
+                            target = next,
+                            newHistory = playedHistory,
+                            newUserQueue = current.userQueue.drop(1),
+                            newContextQueue = current.contextQueue
+                        )
+                    }
+                    current.contextQueue.isNotEmpty() -> {
+                        val next = current.contextQueue.first()
+                        transitionToActiveTrack(
+                            target = next,
+                            newHistory = playedHistory,
+                            newUserQueue = emptyList(),
+                            newContextQueue = current.contextQueue.drop(1)
+                        )
+                    }
+                    playedHistory.isNotEmpty() -> {
+                        val prev = playedHistory.last()
+                        transitionToActiveTrack(
+                            target = prev,
+                            newHistory = playedHistory.dropLast(1),
+                            newUserQueue = emptyList(),
+                            newContextQueue = emptyList()
+                        )
+                    }
+                    else -> {
+                        stopPlayback()
+                        playedHistory = emptyList()
+                        unshuffledContextOrder = null
+                        _state.update { st ->
+                            st.withSyncedTiers(
+                                currentTrack = null,
+                                userQueue = emptyList(),
+                                contextQueue = emptyList(),
+                                history = emptyList()
+                            ).copy(
+                                relatedTrackIds = emptySet(),
+                                priorityTrackIds = emptySet(),
+                                smartShuffleTrackIds = emptySet(),
+                                isLoadingRelated = false,
+                                relatedSeedTitle = null
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2149,14 +3133,20 @@ class AuraPlayerController(
         val current = _state.value
         val active = current.currentTrack ?: return
         relatedQueueJob?.cancel()
-        releasePreloadedDeck()
-        plannedShuffleNextIndex = null
-        _state.update {
-            it.copy(
-                queue = listOf(active),
-                currentIndex = 0,
+        autoplayEndJob?.cancel()
+        invalidateStagedNextTrack(clearMedia3Tail = true)
+        unshuffledContextOrder = null
+        removedContextIdsDuringShuffle.clear()
+        _state.update { st ->
+            st.withSyncedTiers(
+                currentTrack = active,
+                userQueue = emptyList(),
+                contextQueue = emptyList(),
+                history = playedHistory
+            ).copy(
                 relatedTrackIds = emptySet(),
                 priorityTrackIds = emptySet(),
+                smartShuffleTrackIds = emptySet(),
                 isLoadingRelated = false
             )
         }
@@ -2167,7 +3157,10 @@ class AuraPlayerController(
         track: Track,
         forceDemoFallback: Boolean,
         useBackupExtractor: Boolean,
-        overrideUri: Uri?
+        overrideUri: Uri?,
+        forceAudioOnly: Boolean = false,
+        qualityOverride: AudioQuality? = null,
+        recoveryAttemptIndex: Int? = null
     ): ResolvedTrackMedia? = withContext(Dispatchers.IO) {
         var fallbacks: List<String> = emptyList()
         var cacheableCandidates: List<String> = emptyList()
@@ -2175,9 +3168,16 @@ class AuraPlayerController(
         var isVideoStream = false
         var notice: String? = null
 
-        val wantsYouTubeVideo = preferVideoPlayback && track.isYouTubeVideo && !forceDemoFallback && overrideUri == null
+        val targetQuality = qualityOverride ?: effectivePlaybackQuality()
+        val wantsYouTubeVideo = !forceAudioOnly &&
+            preferVideoPlayback &&
+            track.isYouTubeVideo &&
+            !forceDemoFallback &&
+            overrideUri == null
 
-        val offlineLocalFile = if (!wantsYouTubeVideo && overrideUri == null && !forceDemoFallback && !useBackupExtractor) {
+        val offlineLocalFile = if (!wantsYouTubeVideo && overrideUri == null && !forceDemoFallback &&
+            !useBackupExtractor && recoveryAttemptIndex == null
+        ) {
             OfflineDownloadManager.getOfflineAudioFile(appContext, track.id)
         } else {
             null
@@ -2185,7 +3185,7 @@ class AuraPlayerController(
 
         val resolvedUri: Uri? = when {
             overrideUri != null -> {
-                isVideoStream = preferVideoPlayback && track.isYouTubeVideo
+                isVideoStream = !forceAudioOnly && preferVideoPlayback && track.isYouTubeVideo
                 overrideUri
             }
             offlineLocalFile != null -> {
@@ -2198,14 +3198,13 @@ class AuraPlayerController(
                 DemoCatalog.ensurePlayableDemoUri(appContext, fallbackTrack)
             }
             wantsYouTubeVideo && useBackupExtractor -> {
-                val videoResult = youtubeService.extractBackupVideoStream(track.id, audioQuality)
+                val videoResult = youtubeService.extractBackupVideoStream(track.id, targetQuality)
                 if (!videoResult.streamUrl.isNullOrBlank()) {
                     fallbacks = videoResult.fallbackUrls
                     isVideoStream = true
                     Uri.parse(videoResult.streamUrl)
                 } else {
-                    // Graceful degradation: fall back to audio stream instead of dead silence
-                    val audioResult = youtubeService.extractBackupAudioStream(track.id, audioQuality)
+                    val audioResult = youtubeService.extractBackupAudioStream(track.id, targetQuality)
                     if (!audioResult.streamUrl.isNullOrBlank()) {
                         fallbacks = audioResult.fallbackUrls
                         notice = "Video YouTube tạm gián đoạn — đang phát nhạc nền"
@@ -2219,27 +3218,26 @@ class AuraPlayerController(
                 }
             }
             wantsYouTubeVideo -> {
-                val primaryVideo = youtubeService.extractVideoStream(track.id, audioQuality)
+                val primaryVideo = youtubeService.extractVideoStream(track.id, targetQuality)
                 if (!primaryVideo.streamUrl.isNullOrBlank()) {
                     fallbacks = primaryVideo.fallbackUrls
                     isVideoStream = true
                     Uri.parse(primaryVideo.streamUrl)
                 } else {
                     youtubeService.invalidateStreamCache(track.id)
-                    val backupVideo = youtubeService.extractBackupVideoStream(track.id, audioQuality)
+                    val backupVideo = youtubeService.extractBackupVideoStream(track.id, targetQuality)
                     if (!backupVideo.streamUrl.isNullOrBlank()) {
                         fallbacks = backupVideo.fallbackUrls
                         isVideoStream = true
                         Uri.parse(backupVideo.streamUrl)
                     } else {
-                        // Video unavailable — seamlessly play YouTube audio stream
-                        val audioFallback = youtubeService.extractAudioStream(track.id, audioQuality)
+                        val audioFallback = youtubeService.extractAudioStream(track.id, targetQuality)
                         if (!audioFallback.streamUrl.isNullOrBlank()) {
                             fallbacks = audioFallback.fallbackUrls
                             notice = "Video YouTube không khả dụng — đang phát âm thanh"
                             Uri.parse(audioFallback.streamUrl)
                         } else {
-                            val backupAudio = youtubeService.extractBackupAudioStream(track.id, audioQuality)
+                            val backupAudio = youtubeService.extractBackupAudioStream(track.id, targetQuality)
                             if (!backupAudio.streamUrl.isNullOrBlank()) {
                                 fallbacks = backupAudio.fallbackUrls
                                 notice = "Video YouTube không khả dụng — đang phát âm thanh"
@@ -2254,8 +3252,27 @@ class AuraPlayerController(
                     }
                 }
             }
+            recoveryAttemptIndex != null && track.sourceType == TrackSource.PIPED -> {
+                val result = youtubeService.extractFreshAudioStream(
+                    videoId = track.id,
+                    quality = targetQuality,
+                    attemptIndex = recoveryAttemptIndex
+                )
+                val candidates = buildList {
+                    result.streamUrl?.let(::add)
+                    addAll(result.fallbackUrls)
+                }.filter { it.startsWith("http") }
+
+                if (!result.streamUrl.isNullOrBlank()) {
+                    fallbacks = result.fallbackUrls
+                    cacheableCandidates = candidates
+                    Uri.parse(result.streamUrl)
+                } else {
+                    null
+                }
+            }
             useBackupExtractor -> {
-                val result = youtubeService.extractBackupAudioStream(track.id, audioQuality)
+                val result = youtubeService.extractBackupAudioStream(track.id, targetQuality)
                 val candidates = buildList {
                     result.streamUrl?.let(::add)
                     addAll(result.fallbackUrls)
@@ -2276,11 +3293,13 @@ class AuraPlayerController(
                 TrackSource.LOCAL -> Uri.parse(track.streamUrl)
                 TrackSource.DEMO -> DemoCatalog.ensurePlayableDemoUri(appContext, track)
                 TrackSource.SOUNDCLOUD -> {
-                    val cachedLocal = AuraMediaCache.getCompletedTrackFile(appContext, track.id, audioQuality)
+                    val cachedLocal = if (recoveryAttemptIndex == null) {
+                        AuraMediaCache.getCompletedTrackFile(appContext, track.id, targetQuality)
+                    } else null
                     if (cachedLocal != null) {
                         Uri.fromFile(cachedLocal)
                     } else {
-                        val result = youtubeService.extractSoundCloudStream(track.streamUrl, audioQuality)
+                        val result = youtubeService.extractSoundCloudStream(track.streamUrl, targetQuality)
                         val candidates = buildList {
                             result.streamUrl?.let(::add)
                             addAll(result.fallbackUrls)
@@ -2290,6 +3309,8 @@ class AuraPlayerController(
                             fallbacks = result.fallbackUrls
                             cacheableCandidates = candidates
                             Uri.parse(result.streamUrl)
+                        } else if (recoveryAttemptIndex != null) {
+                            null
                         } else {
                             usedDemo = true
                             notice = "SoundCloud stream unavailable — playing AuraMusic ambient fallback"
@@ -2299,14 +3320,14 @@ class AuraPlayerController(
                     }
                 }
                 TrackSource.PIPED -> {
-                    val cachedLocal = AuraMediaCache.getCompletedTrackFile(appContext, track.id, audioQuality)
+                    val cachedLocal = AuraMediaCache.getCompletedTrackFile(appContext, track.id, targetQuality)
                     if (cachedLocal != null) {
                         Uri.fromFile(cachedLocal)
                     } else if (track.streamUrl.startsWith("http")) {
                         cacheableCandidates = listOf(track.streamUrl)
                         Uri.parse(track.streamUrl)
                     } else {
-                        val result = youtubeService.extractAudioStream(track.id, audioQuality)
+                        val result = youtubeService.extractAudioStream(track.id, targetQuality)
                         val primaryCandidates = buildList {
                             result.streamUrl?.let(::add)
                             addAll(result.fallbackUrls)
@@ -2318,7 +3339,7 @@ class AuraPlayerController(
                             Uri.parse(result.streamUrl)
                         } else {
                             youtubeService.invalidateStreamCache(track.id)
-                            val backupResult = youtubeService.extractBackupAudioStream(track.id, audioQuality)
+                            val backupResult = youtubeService.extractBackupAudioStream(track.id, targetQuality)
                             val backupCandidates = buildList {
                                 backupResult.streamUrl?.let(::add)
                                 addAll(backupResult.fallbackUrls)
@@ -2376,7 +3397,7 @@ class AuraPlayerController(
         val cacheKey = if (!isVideoStream && !isLocalFile && !usedDemo &&
             (track.sourceType == TrackSource.PIPED || track.sourceType == TrackSource.SOUNDCLOUD)
         ) {
-            AuraMediaCache.audioCacheKey(track.id, audioQuality)
+            AuraMediaCache.audioCacheKey(track.id, targetQuality)
         } else {
             null
         }
@@ -2407,7 +3428,8 @@ class AuraPlayerController(
             usedDemoFallback = usedDemo,
             isVideoStream = isVideoStream,
             notice = notice,
-            cacheableCandidateUrls = if (isVideoStream) emptyList() else cacheableCandidates
+            cacheableCandidateUrls = if (isVideoStream) emptyList() else cacheableCandidates,
+            cacheKey = cacheKey
         )
     }
 
@@ -2417,7 +3439,8 @@ class AuraPlayerController(
         useBackupExtractor: Boolean = false,
         overrideUri: Uri? = null,
         resumePositionMs: Long = 0L,
-        preserveRecoveryCounters: Boolean = false
+        preserveRecoveryCounters: Boolean = false,
+        recoveryAttemptIndex: Int? = null
     ) {
         ensureServiceStarted()
         val existingController = mediaController?.takeIf { it.isConnected }
@@ -2444,9 +3467,12 @@ class AuraPlayerController(
             freshReextractAttemptedTrackId = null
             videoAudioFallbackTrackId = null
             remainingCandidateUrls.clear()
+            stagedNextMedia = null
             cachePrewarmedNextTrackId = null
             nextTrackCachePrewarmJob?.cancel()
         }
+        hasReachedReadyForActiveTrack = false
+        lastObservedPlayingPosMs = resumePositionMs.coerceAtLeast(0L)
         loadTrackJob?.cancel()
         fadeJob?.cancel()
         upcomingPrefetchJob?.cancel()
@@ -2457,10 +3483,11 @@ class AuraPlayerController(
         if (isSwitchingTrack && existingController?.isPlaying == true) {
             existingController.pause()
         }
-        // Give the newly tapped track 100% network priority over background preloads/head-caches
+        val activeQuality = effectivePlaybackQuality()
+        // Give the newly tapped track strict network priority during first-packet startup (released early on STATE_READY)
         AuraMediaCache.boostPrimaryPlaybackPriority(
-            durationMs = 6_000L,
-            activeCacheKey = AuraMediaCache.audioCacheKey(track.id, audioQuality)
+            durationMs = 4_000L,
+            activeCacheKey = AuraMediaCache.audioCacheKey(track.id, activeQuality)
         )
         loadTrackJob = scope.launch(Dispatchers.IO) {
             try {
@@ -2469,7 +3496,9 @@ class AuraPlayerController(
                     track = track,
                     forceDemoFallback = forceDemoFallback,
                     useBackupExtractor = useBackupExtractor,
-                    overrideUri = overrideUri
+                    overrideUri = overrideUri,
+                    qualityOverride = activeQuality,
+                    recoveryAttemptIndex = recoveryAttemptIndex
                 )
 
                 if (!isActive || _state.value.currentTrack?.id != track.id) {
@@ -2489,12 +3518,16 @@ class AuraPlayerController(
                 }
 
                 val isLocalUri = resolved.uri.scheme == "file"
+                val curDur = _state.value.durationMs.coerceAtLeast(track.durationSec * 1000L)
+                if (isLocalUri) {
+                    updateProgress(resumePositionMs, curDur, curDur)
+                }
                 _state.update {
                     it.copy(
                         isVideoModeActive = resolved.isVideoStream,
                         isLoadingVideoStream = false,
                         isLocalInstantSeekReady = it.isLocalInstantSeekReady || isLocalUri,
-                        bufferedPositionMs = if (isLocalUri) it.durationMs.coerceAtLeast(it.bufferedPositionMs) else it.bufferedPositionMs
+                        bufferedPositionMs = if (isLocalUri) curDur.coerceAtLeast(it.bufferedPositionMs) else it.bufferedPositionMs
                     )
                 }
 
@@ -2530,9 +3563,9 @@ class AuraPlayerController(
                     controller.playWhenReady = true
                     controller.prepare()
                 }
-                // Warm upcoming queue stream URLs quietly after active playback buffer settles.
-                // Note: ExoPlayer streams through CacheDataSource + SimpleCache (256 MB) directly, so
-                // we never launch a duplicate parallel download of the active track!
+                // Proactively pre-resolve & pre-buffer next track right after active playback starts
+                // (also triggered immediately on STATE_READY) + warm 2nd track URLs quietly.
+                scheduleImmediateNextTrackPreload(_state.value)
                 prefetchUpcomingQueueStreams()
             } catch (e: CancellationException) {
                 throw e
@@ -2581,9 +3614,10 @@ class AuraPlayerController(
         }
         fadeJob?.cancel()
         if (ctrl.isPlaying) {
+            val pos = ctrl.currentPosition.coerceAtLeast(0L)
             ctrl.pause()
             ctrl.volume = 1.0f
-            _state.update { it.copy(isPlaying = false) }
+            _state.update { it.copy(isPlaying = false, positionMs = pos) }
         }
     }
 
@@ -2597,8 +3631,11 @@ class AuraPlayerController(
             return
         }
         if (!ctrl.isPlaying) {
-            if (ctrl.mediaItemCount == 0) {
-                loadAndPlayTrack(activeTrack, resumePositionMs = _state.value.positionMs)
+            val needsReload = ctrl.mediaItemCount == 0 ||
+                ctrl.playbackState == Player.STATE_IDLE ||
+                ctrl.playerError != null
+            if (needsReload) {
+                loadAndPlayTrack(activeTrack, resumePositionMs = resolveBestKnownPositionMs())
             } else {
                 fadeJob?.cancel()
                 ctrl.volume = 1.0f
@@ -2640,8 +3677,13 @@ class AuraPlayerController(
             }
         } else {
             val activeTrack = _state.value.currentTrack
-            if (ctrl.mediaItemCount == 0 && activeTrack != null) {
-                loadAndPlayTrack(activeTrack)
+            val needsReload = activeTrack != null && (
+                ctrl.mediaItemCount == 0 ||
+                    ctrl.playbackState == Player.STATE_IDLE ||
+                    ctrl.playerError != null
+                )
+            if (needsReload) {
+                loadAndPlayTrack(activeTrack, resumePositionMs = resolveBestKnownPositionMs())
             } else {
                 if (fadeTransitionEnabled) {
                     ctrl.volume = 0.05f
@@ -2661,12 +3703,16 @@ class AuraPlayerController(
             cancelActiveCrossfade()
         }
         val target = positionMs.coerceAtLeast(0L)
+        lastObservedPlayingPosMs = target
+        val dur = _progressState.value.durationMs.coerceAtLeast(_state.value.durationMs)
+        updateProgress(target, dur, _progressState.value.bufferedPositionMs.coerceAtLeast(target))
         _state.update { it.copy(positionMs = target) }
         val ctrl = mediaController ?: return
         val active = _state.value.currentTrack
+        val effectiveQuality = effectivePlaybackQuality()
         AuraMediaCache.boostPrimaryPlaybackPriority(
             durationMs = 2_500L,
-            activeCacheKey = active?.let { AuraMediaCache.audioCacheKey(it.id, audioQuality) }
+            activeCacheKey = active?.let { AuraMediaCache.audioCacheKey(it.id, effectiveQuality) }
         )
 
         // Zero-Lag Local Handoff: if full-track background cache finished while streaming remotely,
@@ -2675,7 +3721,7 @@ class AuraPlayerController(
         if (active != null && !_state.value.isVideoModeActive && currentUriScheme != "file" &&
             (active.sourceType == TrackSource.PIPED || active.sourceType == TrackSource.SOUNDCLOUD)
         ) {
-            val completedFile = AuraMediaCache.getCompletedTrackFile(appContext, active.id, audioQuality)
+            val completedFile = AuraMediaCache.getCompletedTrackFile(appContext, active.id, effectiveQuality)
             if (completedFile != null) {
                 val existingMeta = ctrl.currentMediaItem?.mediaMetadata
                     ?: MediaMetadata.Builder().setTitle(active.title).setArtist(active.artist).build()
@@ -2692,12 +3738,15 @@ class AuraPlayerController(
                 ctrl.playWhenReady = wasPlaying
                 ctrl.prepare()
                 if (wasPlaying) ctrl.play()
+                val resolvedDur = dur.coerceAtLeast(target)
+                updateProgress(target, resolvedDur, resolvedDur)
                 _state.update {
                     it.copy(
                         isLocalInstantSeekReady = true,
-                        bufferedPositionMs = it.durationMs.coerceAtLeast(target)
+                        bufferedPositionMs = resolvedDur
                     )
                 }
+                scheduleImmediateNextTrackPreload(_state.value)
                 return
             }
         }
@@ -2706,60 +3755,188 @@ class AuraPlayerController(
 
     fun skipNext() {
         val current = _state.value
-        if (current.queue.isEmpty()) return
-        val nextIndex = peekNextQueueIndex(current) ?: 0
-        jumpToQueueIndex(nextIndex)
+        val active = current.currentTrack ?: return
+        val skipPredicate = shouldAutoSkipTrack
+
+        // 1. Tier 2 ("Next in Queue") ALWAYS plays first (FIFO)!
+        if (current.userQueue.isNotEmpty()) {
+            val idx = current.userQueue.indexOfFirst { skipPredicate == null || !skipPredicate(it) }
+                .takeIf { it >= 0 } ?: 0
+            playFromUserQueue(idx)
+            return
+        }
+
+        // 2. Tier 3 ("Next from [Context]") plays second!
+        if (current.contextQueue.isNotEmpty()) {
+            val idx = current.contextQueue.indexOfFirst { skipPredicate == null || !skipPredicate(it) }
+                .takeIf { it >= 0 } ?: 0
+            playFromContextQueue(idx)
+            return
+        }
+
+        // 3. Repeat ALL wraps full context cycle cleanly (re-shuffling without repeats if shuffled)
+        if (current.repeatMode == RepeatMode.ALL) {
+            val fullCycle = (playedHistory + active).distinctBy { it.id }
+            if (fullCycle.size <= 1) {
+                replayCurrentSong()
+                return
+            }
+            val ordered = if (current.shuffleMode != ShuffleMode.OFF) {
+                val others = fullCycle.filterNot { it.id == active.id }.shuffled()
+                others + active
+            } else {
+                fullCycle
+            }
+            val nextTrack = ordered.first()
+            transitionToActiveTrack(
+                target = nextTrack,
+                newHistory = emptyList(),
+                newUserQueue = emptyList(),
+                newContextQueue = ordered.drop(1)
+            )
+            return
+        }
+
+        // 4. Autoplay Radio: fetch & append related tracks immediately so playback never stops dead
+        if (current.autoplayEnabled && current.repeatMode == RepeatMode.OFF) {
+            fetchAndMergeRelatedTracks(
+                seed = active,
+                replaceExistingRelated = false,
+                forceRefresh = false,
+                playFirstAppendedWhenEnded = true
+            )
+            return
+        }
+
+        // 5. Fallback wrap when manual Next is pressed at the end with Autoplay OFF
+        if (playedHistory.isNotEmpty()) {
+            val first = playedHistory.first()
+            val rest = playedHistory.drop(1) + active
+            transitionToActiveTrack(
+                target = first,
+                newHistory = emptyList(),
+                newUserQueue = emptyList(),
+                newContextQueue = rest
+            )
+        }
     }
 
     fun skipPrevious() {
         val current = _state.value
-        val ctrl = mediaController
-        if (ctrl != null && ctrl.currentPosition > 3500L) {
+        val active = current.currentTrack ?: return
+        val curPos = resolveBestKnownPositionMs()
+        if (curPos > 3500L) {
             seekTo(0L)
             return
         }
-        if (current.queue.isEmpty()) return
-        val prevIndex = if (current.currentIndex > 0) {
-            current.currentIndex - 1
-        } else {
-            current.queue.lastIndex
+        if (playedHistory.isNotEmpty()) {
+            val prevTrack = playedHistory.last()
+            val remainingHistory = playedHistory.dropLast(1)
+            val restoredContext = listOf(active) + current.contextQueue
+            transitionToActiveTrack(
+                target = prevTrack,
+                newHistory = remainingHistory,
+                newUserQueue = current.userQueue,
+                newContextQueue = restoredContext
+            )
+            return
         }
-        jumpToQueueIndex(prevIndex)
+        if (current.repeatMode == RepeatMode.ALL && current.contextQueue.isNotEmpty()) {
+            val lastTrack = current.contextQueue.last()
+            val newHistory = listOf(active) + current.contextQueue.dropLast(1)
+            transitionToActiveTrack(
+                target = lastTrack,
+                newHistory = newHistory,
+                newUserQueue = current.userQueue,
+                newContextQueue = emptyList()
+            )
+            return
+        }
+        seekTo(0L)
     }
 
     /**
      * Spotify-style 3-state Shuffle cycle:
-     * OFF -> STANDARD (random playback) -> SMART ✨ (weaves personalized discovery tracks into Up Next) -> OFF.
+     * OFF -> STANDARD (pin active at index 0, shuffle context without repeats, keep userQueue FIFO)
+     * -> SMART ✨ (same + weave personalized discovery tracks into contextQueue) -> OFF (exact restore!).
      */
     fun toggleShuffle() {
-        plannedShuffleNextIndex = null
-        releasePreloadedDeck()
-        val current = _state.value
-        when (current.shuffleMode) {
-            ShuffleMode.OFF -> {
-                _state.update {
-                    it.copy(
-                        shuffleMode = ShuffleMode.STANDARD,
-                        shuffleEnabled = true,
-                        isLoadingSmartShuffle = false
-                    )
-                }
-            }
-            ShuffleMode.STANDARD -> {
-                enableSmartShuffle()
-            }
-            ShuffleMode.SMART -> {
-                disableSmartShuffleAndRestore()
-            }
+        when (_state.value.shuffleMode) {
+            ShuffleMode.OFF -> setShuffleMode(ShuffleMode.STANDARD)
+            ShuffleMode.STANDARD -> setShuffleMode(ShuffleMode.SMART)
+            ShuffleMode.SMART -> setShuffleMode(ShuffleMode.OFF)
         }
+    }
+
+    fun setShuffleMode(mode: ShuffleMode) {
+        when (mode) {
+            ShuffleMode.OFF -> disableShuffleAndRestore()
+            ShuffleMode.STANDARD -> enableStandardShuffle()
+            ShuffleMode.SMART -> enableSmartShuffle()
+        }
+    }
+
+    private fun ensureContextShuffledPinnedAtZero() {
+        val current = _state.value
+        val active = current.currentTrack ?: return
+        if (unshuffledContextOrder == null) {
+            // Capture exact pre-shuffle unshuffled context order before mutating history/contextQueue
+            unshuffledContextOrder = (playedHistory + listOf(active) + current.contextQueue
+                .filterNot { it.id in current.smartShuffleTrackIds })
+                .distinctBy { it.id }
+            removedContextIdsDuringShuffle.clear()
+            shuffledSessionPlayedContextIds.clear()
+            shuffledSessionPlayedContextIds.add(active.id)
+        }
+
+        // Pin active track at index 0 (playedHistory = emptyList()) and shuffle all other context tracks
+        // without repeats while leaving userQueue FIFO 100% untouched!
+        val pool = (playedHistory + current.contextQueue)
+            .filterNot { it.id == active.id || it.id in current.smartShuffleTrackIds }
+            .distinctBy { it.id }
+            .shuffled()
+
+        playedHistory = emptyList()
+        _state.update { st ->
+            st.withSyncedTiers(
+                currentTrack = active,
+                userQueue = st.userQueue,
+                contextQueue = pool,
+                history = emptyList()
+            )
+        }
+    }
+
+    private fun enableStandardShuffle() {
+        smartShuffleJob?.cancel()
+        val current = _state.value
+        if (current.currentTrack == null) {
+            _state.update {
+                it.copy(
+                    shuffleMode = ShuffleMode.STANDARD,
+                    shuffleEnabled = true,
+                    isLoadingSmartShuffle = false
+                )
+            }
+            return
+        }
+        ensureContextShuffledPinnedAtZero()
+        _state.update {
+            it.copy(
+                shuffleMode = ShuffleMode.STANDARD,
+                shuffleEnabled = true,
+                smartShuffleTrackIds = emptySet(),
+                isLoadingSmartShuffle = false
+            )
+        }
+        onUpcomingQueueHeadChanged()
     }
 
     private fun enableSmartShuffle() {
         smartShuffleJob?.cancel()
         val snapshot = _state.value
         val seed = snapshot.currentTrack
-        val curIdx = snapshot.currentIndex
-        if (seed == null || curIdx !in snapshot.queue.indices) {
+        if (seed == null) {
             _state.update {
                 it.copy(
                     shuffleMode = ShuffleMode.SMART,
@@ -2770,13 +3947,29 @@ class AuraPlayerController(
             return
         }
 
-        val existingUpcoming = if (curIdx + 1 < snapshot.queue.size) {
-            snapshot.queue.subList(curIdx + 1, snapshot.queue.size)
+        if (snapshot.shuffleMode == ShuffleMode.OFF || unshuffledContextOrder == null) {
+            ensureContextShuffledPinnedAtZero()
         } else {
-            emptyList()
-        }
-        if (preSmartShuffleUpcomingSnapshot == null) {
-            preSmartShuffleUpcomingSnapshot = existingUpcoming.filterNot { it.id in snapshot.smartShuffleTrackIds }
+            // Keep active track pinned at index 0 & userQueue FIFO untouched when promoting STANDARD -> SMART
+            val active = _state.value.currentTrack
+            if (active != null && playedHistory.isNotEmpty()) {
+                val unplayedFromHistory = playedHistory.filterNot {
+                    it.id == active.id || it.id in shuffledSessionPlayedContextIds
+                }
+                val combinedUpcoming = (_state.value.contextQueue
+                    .filterNot { it.id in _state.value.smartShuffleTrackIds } + unplayedFromHistory)
+                    .distinctBy { it.id }
+                    .shuffled()
+                playedHistory = emptyList()
+                _state.update { st ->
+                    st.withSyncedTiers(
+                        currentTrack = active,
+                        userQueue = st.userQueue,
+                        contextQueue = combinedUpcoming,
+                        history = emptyList()
+                    )
+                }
+            }
         }
 
         _state.update {
@@ -2792,7 +3985,9 @@ class AuraPlayerController(
                 val latest = _state.value
                 val excludeIds = buildSet {
                     add(seed.id)
-                    addAll(latest.queue.map { it.id })
+                    latest.userQueue.forEach { add(it.id) }
+                    latest.contextQueue.forEach { add(it.id) }
+                    addAll(shuffledSessionPlayedContextIds)
                     addAll(sessionPlayedIds)
                 }
                 val fetched = youtubeService.fetchRelatedTracks(
@@ -2805,48 +4000,52 @@ class AuraPlayerController(
 
                 val skipPredicate = shouldAutoSkipTrack
                 val currentAfterFetch = _state.value
-                if (currentAfterFetch.shuffleMode != ShuffleMode.SMART) return@launch
-                val activeIdx = currentAfterFetch.currentIndex.coerceIn(0, currentAfterFetch.queue.lastIndex.coerceAtLeast(0))
-                val prefix = currentAfterFetch.queue.take(activeIdx + 1)
-                val baseUpcoming = currentAfterFetch.queue.drop(activeIdx + 1)
-                    .filterNot { it.id in currentAfterFetch.smartShuffleTrackIds }
-                    .shuffled()
+                if (currentAfterFetch.shuffleMode != ShuffleMode.SMART || currentAfterFetch.currentTrack?.id != seed.id) {
+                    return@launch
+                }
 
-                val existingIds = (prefix + baseUpcoming).map { it.id }.toSet()
+                // Only weave into contextQueue; userQueue FIFO & index-0 pinned currentTrack stay untouched!
+                val baseContext = currentAfterFetch.contextQueue
+                    .filterNot { it.id in currentAfterFetch.smartShuffleTrackIds }
+                    .distinctBy { it.id }
+                val existingIds = buildSet {
+                    add(seed.id)
+                    currentAfterFetch.userQueue.forEach { add(it.id) }
+                    baseContext.forEach { add(it.id) }
+                }
                 val smartPicks = fetched
                     .filter { it.id !in existingIds && (skipPredicate == null || !skipPredicate(it)) }
                     .distinctBy { it.id }
                     .take(5)
 
-                // Interleave 1 ✨ Smart Pick every 2 user songs (or right up front if queue is short)
-                val woven = mutableListOf<Track>()
+                // Interleave 1 ✨ Smart Pick every 2 context songs
+                val wovenContext = mutableListOf<Track>()
                 val pickIter = smartPicks.iterator()
-                if (baseUpcoming.isEmpty()) {
-                    while (pickIter.hasNext()) woven.add(pickIter.next())
+                if (baseContext.isEmpty()) {
+                    while (pickIter.hasNext()) wovenContext.add(pickIter.next())
                 } else {
-                    baseUpcoming.forEachIndexed { idx, track ->
-                        woven.add(track)
+                    baseContext.forEachIndexed { idx, track ->
+                        wovenContext.add(track)
                         if ((idx == 0 || (idx + 1) % 2 == 0) && pickIter.hasNext()) {
-                            woven.add(pickIter.next())
+                            wovenContext.add(pickIter.next())
                         }
                     }
-                    while (pickIter.hasNext()) woven.add(pickIter.next())
+                    while (pickIter.hasNext()) wovenContext.add(pickIter.next())
                 }
 
-                val finalQueue = prefix + woven
                 val newSmartIds = smartPicks.map { it.id }.toSet()
-                releasePreloadedDeck()
-                _state.update {
-                    it.copy(
-                        queue = finalQueue,
-                        currentIndex = activeIdx,
+                _state.update { st ->
+                    st.withSyncedTiers(
+                        currentTrack = seed,
+                        userQueue = st.userQueue,
+                        contextQueue = wovenContext,
+                        history = playedHistory
+                    ).copy(
                         smartShuffleTrackIds = newSmartIds,
                         isLoadingSmartShuffle = false
                     )
                 }
-                if (smartPicks.isNotEmpty()) {
-                    prefetchUpcomingQueueStreams()
-                }
+                onUpcomingQueueHeadChanged()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2856,40 +4055,62 @@ class AuraPlayerController(
         }
     }
 
-    private fun disableSmartShuffleAndRestore() {
+    private fun disableShuffleAndRestore() {
         smartShuffleJob?.cancel()
         val current = _state.value
-        val activeIdx = current.currentIndex
-        val restoredQueue = if (activeIdx in current.queue.indices) {
-            val prefix = current.queue.take(activeIdx + 1)
-            val prefixIds = prefix.map { it.id }.toSet()
-            val savedUpcoming = preSmartShuffleUpcomingSnapshot
-                ?.filter { it.id !in prefixIds }
-                ?: current.queue.drop(activeIdx + 1).filterNot { it.id in current.smartShuffleTrackIds }
-            prefix + savedUpcoming
-        } else {
-            current.queue.filterNot { it.id in current.smartShuffleTrackIds }
+        val active = current.currentTrack
+        val savedOrder = unshuffledContextOrder
+            ?.filterNot { it.id in removedContextIdsDuringShuffle }
+
+        var restoredHistory = playedHistory
+        var restoredContext = current.contextQueue.filterNot { it.id in current.smartShuffleTrackIds }
+
+        if (active != null && !savedOrder.isNullOrEmpty()) {
+            val savedIds = savedOrder.map { it.id }.toSet()
+            // Preserve any Autoplay radio tracks appended to contextQueue after shuffle started
+            val extraRadioTracks = current.contextQueue.filter {
+                it.id in current.relatedTrackIds &&
+                    it.id !in current.smartShuffleTrackIds &&
+                    it.id !in savedIds
+            }
+            val activePosInOriginal = savedOrder.indexOfFirst { it.id == active.id }
+            if (activePosInOriginal >= 0) {
+                restoredHistory = trimHistory(savedOrder.subList(0, activePosInOriginal))
+                restoredContext = savedOrder.subList(activePosInOriginal + 1, savedOrder.size) + extraRadioTracks
+            } else {
+                // Active track came from userQueue or a Smart Pick: keep history clean and restore unshuffled context
+                restoredHistory = emptyList()
+                restoredContext = savedOrder.filterNot { it.id == active.id } + extraRadioTracks
+            }
         }
-        preSmartShuffleUpcomingSnapshot = null
-        releasePreloadedDeck()
-        _state.update {
-            it.copy(
-                queue = restoredQueue,
+
+        unshuffledContextOrder = null
+        removedContextIdsDuringShuffle.clear()
+        shuffledSessionPlayedContextIds.clear()
+        playedHistory = restoredHistory
+
+        _state.update { st ->
+            st.withSyncedTiers(
+                currentTrack = active,
+                userQueue = st.userQueue,
+                contextQueue = restoredContext,
+                history = restoredHistory
+            ).copy(
                 shuffleMode = ShuffleMode.OFF,
                 shuffleEnabled = false,
                 smartShuffleTrackIds = emptySet(),
                 isLoadingSmartShuffle = false
             )
         }
+        onUpcomingQueueHeadChanged()
     }
 
-    /** Promotes a ✨ Smart Shuffle recommendation into a permanent queue item. */
+    /** Promotes a ✨ Smart Shuffle recommendation into a permanent context item. */
     fun keepSmartShuffleTrack(trackId: String) {
         _state.update { current ->
-            val keptTrack = current.queue.firstOrNull { it.id == trackId }
-            if (keptTrack != null) {
-                preSmartShuffleUpcomingSnapshot = (preSmartShuffleUpcomingSnapshot.orEmpty() + keptTrack)
-                    .distinctBy { it.id }
+            val keptTrack = current.contextQueue.firstOrNull { it.id == trackId }
+            if (keptTrack != null && unshuffledContextOrder != null) {
+                unshuffledContextOrder = (unshuffledContextOrder.orEmpty() + keptTrack).distinctBy { it.id }
             }
             current.copy(
                 smartShuffleTrackIds = current.smartShuffleTrackIds - trackId,
@@ -2898,19 +4119,19 @@ class AuraPlayerController(
         }
     }
 
-    /** Swaps out a ✨ Smart Shuffle recommendation slot with a fresh track suggestion. */
+    /** Swaps out a ✨ Smart Shuffle recommendation slot in `contextQueue` with a fresh track suggestion. */
     fun swapSmartShuffleTrack(trackId: String) {
         val current = _state.value
         val seed = current.currentTrack ?: return
-        val slotIndex = current.queue.indexOfFirst { it.id == trackId }
-        if (slotIndex <= current.currentIndex) return
+        if (current.contextQueue.none { it.id == trackId }) return
 
         scope.launch {
             try {
                 val excludeIds = buildSet {
                     add(seed.id)
                     add(trackId)
-                    addAll(_state.value.queue.map { it.id })
+                    _state.value.userQueue.forEach { add(it.id) }
+                    _state.value.contextQueue.forEach { add(it.id) }
                     addAll(sessionPlayedIds)
                 }
                 val skipPredicate = shouldAutoSkipTrack
@@ -2922,24 +4143,22 @@ class AuraPlayerController(
                 ).firstOrNull { it.id !in excludeIds && (skipPredicate == null || !skipPredicate(it)) }
 
                 _state.update { st ->
-                    val mutable = st.queue.toMutableList()
+                    val mutable = st.contextQueue.toMutableList()
                     val idx = mutable.indexOfFirst { it.id == trackId }
-                    if (idx <= st.currentIndex) return@update st
+                    if (idx < 0) return@update st
                     if (replacement != null) {
                         mutable[idx] = replacement
-                        st.copy(
-                            queue = mutable,
+                        st.withSyncedTiers(contextQueue = mutable).copy(
                             smartShuffleTrackIds = (st.smartShuffleTrackIds - trackId) + replacement.id
                         )
                     } else {
                         mutable.removeAt(idx)
-                        st.copy(
-                            queue = mutable,
+                        st.withSyncedTiers(contextQueue = mutable).copy(
                             smartShuffleTrackIds = st.smartShuffleTrackIds - trackId
                         )
                     }
                 }
-                releasePreloadedDeck()
+                onUpcomingQueueHeadChanged()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2949,13 +4168,22 @@ class AuraPlayerController(
     }
 
     fun cycleRepeatMode() {
+        var nextMode = RepeatMode.OFF
         _state.update { current ->
-            val next = when (current.repeatMode) {
+            nextMode = when (current.repeatMode) {
                 RepeatMode.OFF -> RepeatMode.ALL
                 RepeatMode.ALL -> RepeatMode.ONE
                 RepeatMode.ONE -> RepeatMode.OFF
             }
-            current.copy(repeatMode = next)
+            current.copy(repeatMode = nextMode)
+        }
+        if (nextMode == RepeatMode.ONE) {
+            invalidateStagedNextTrack(clearMedia3Tail = true)
+        } else {
+            onUpcomingQueueHeadChanged()
+            if (nextMode == RepeatMode.OFF) {
+                maybeAutoExtendRelatedQueue()
+            }
         }
     }
 
@@ -2971,10 +4199,11 @@ class AuraPlayerController(
         if (mode == SleepTimerMode.OFF) {
             _state.update { it.copy(sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingMs = null) }
             onToast("Sleep timer turned off")
+            scheduleImmediateNextTrackPreload(_state.value)
             return
         }
         if (mode == SleepTimerMode.END_OF_TRACK) {
-            releasePreloadedDeck()
+            invalidateStagedNextTrack(clearMedia3Tail = true)
             _state.update { it.copy(sleepTimerMode = SleepTimerMode.END_OF_TRACK, sleepTimerRemainingMs = null) }
             onToast("Playback will pause after this track")
             return
@@ -3017,6 +4246,10 @@ class AuraPlayerController(
         }
     }
 
+    internal fun triggerTrackEndedForTest() {
+        handleTrackEnded()
+    }
+
     private fun handleTrackEnded() {
         flushListeningSession()
         val current = _state.value
@@ -3033,8 +4266,17 @@ class AuraPlayerController(
             }
             RepeatMode.ALL -> skipNext()
             RepeatMode.OFF -> {
-                if (peekNextQueueIndex(current) != null) {
+                val active = current.currentTrack
+                if (peekNextUpcoming(current) != null) {
                     skipNext()
+                } else if (current.autoplayEnabled && active != null) {
+                    // Seamless Autoplay Radio: never stop dead at end of queue — fetch & play related track!
+                    fetchAndMergeRelatedTracks(
+                        seed = active,
+                        replaceExistingRelated = false,
+                        forceRefresh = false,
+                        playFirstAppendedWhenEnded = true
+                    )
                 } else {
                     _state.update { it.copy(isPlaying = false) }
                 }
@@ -3115,26 +4357,20 @@ class AuraPlayerController(
     private fun prefetchUpcomingQueueStreams() {
         upcomingPrefetchJob?.cancel()
         val current = _state.value
-        if (current.queue.size <= 1) return
-        val upcoming = mutableListOf<Track>()
-        peekNextQueueIndex(current)?.let { idx ->
-            current.queue.getOrNull(idx)?.let { upcoming.add(it) }
-        }
-        val next2 = current.queue.getOrNull(current.currentIndex + 2)
-        if (next2 != null && upcoming.none { it.id == next2.id }) {
-            upcoming.add(next2)
-        }
-        if (upcoming.isNotEmpty()) {
+        val upcomingOrdered = (current.userQueue + current.contextQueue).distinctBy { it.id }
+        if (upcomingOrdered.isEmpty()) return
+        // Next track #1 is already pre-resolved & chunk-buffered immediately via scheduleImmediateNextTrackPreload;
+        // quietly warm stream URLs for track #2 and #3 so rapid skips are instant too!
+        val secondaryTargets = upcomingOrdered.drop(1).take(2)
+        if (secondaryTargets.isNotEmpty()) {
             val activeTrackId = current.currentTrack?.id
+            val qualitySnapshot = effectivePlaybackQuality()
             upcomingPrefetchJob = scope.launch(Dispatchers.IO) {
-                // Wait for active ExoPlayer to establish its forward buffer, then warm ONLY stream URLs (~2 KB JSON)
-                // so manual Skip Next hits 0ms URL cache without stealing audio bandwidth (actual 512 KB audio chunks
-                // preload into SimpleCache at 70% progress / last 20s via maybePrewarmNextTrackInCache!).
-                delay(3_500L)
+                delay(2_500L)
                 if (!isActive || _state.value.currentTrack?.id != activeTrackId) return@launch
                 youtubeService.prefetchAudioStreams(
-                    tracks = upcoming,
-                    quality = audioQuality,
+                    tracks = secondaryTargets,
+                    quality = qualitySnapshot,
                     appContext = appContext,
                     audioBytePreCacheCount = 0,
                     headPreCacheCount = 0
@@ -3156,10 +4392,10 @@ class AuraPlayerController(
 
     fun stopPlayback() {
         cancelActiveCrossfade()
-        releasePreloadedDeck()
-        nextTrackCachePrewarmJob?.cancel()
-        cachePrewarmedNextTrackId = null
+        invalidateStagedNextTrack(clearMedia3Tail = false)
         errorRecoveryJob?.cancel()
+        networkRecoveryJob?.cancel()
+        autoplayEndJob?.cancel()
         relatedQueueJob?.cancel()
         upcomingPrefetchJob?.cancel()
         backgroundCacheJob?.cancel()
@@ -3170,6 +4406,7 @@ class AuraPlayerController(
         pendingFadeIn = false
         isFadingOutForSwitch = false
         activeMediaTrackId = null
+        hasReachedReadyForActiveTrack = false
         mediaController?.volume = 1.0f
         mediaController?.stop()
         AudioSpectrumBus.reset()
@@ -3185,11 +4422,12 @@ class AuraPlayerController(
     }
 
     fun release() {
+        unregisterNetworkCallback()
         cancelActiveCrossfade()
-        releasePreloadedDeck()
-        nextTrackCachePrewarmJob?.cancel()
-        cachePrewarmedNextTrackId = null
+        invalidateStagedNextTrack(clearMedia3Tail = false)
         errorRecoveryJob?.cancel()
+        networkRecoveryJob?.cancel()
+        autoplayEndJob?.cancel()
         relatedQueueJob?.cancel()
         smartShuffleJob?.cancel()
         djDuckJob?.cancel()

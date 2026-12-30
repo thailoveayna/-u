@@ -173,10 +173,10 @@ import androidx.compose.ui.graphics.lerp
 import com.example.ui.components.AmbientGlowBackground
 import com.example.ui.components.AppleMusicLyricsStage
 import com.example.ui.components.AudioSpecTelemetryBadge
-import com.example.ui.components.ChristmasSnowfallOverlay
 import com.example.ui.components.FullBleedDissolvedArtwork
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.InlineMinimalLyricLine
+import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.KaraokeBeatBadge
 import com.example.ui.components.KaraokeStageControlDeck
 import com.example.ui.components.KaraokeVideoStageView
@@ -273,7 +273,15 @@ fun NowPlayingScreen(
     autoplayEnabled: Boolean = true,
     onToggleAutoplay: () -> Unit = {},
     listeningHistory: List<com.example.model.ListeningHistoryEntry> = emptyList(),
-    onPlayHistoryTrack: (Track, List<Track>) -> Unit = { _, _ -> }
+    onPlayHistoryTrack: (Track, List<Track>) -> Unit = { _, _ -> },
+    progressState: kotlinx.coroutines.flow.StateFlow<com.example.player.PlaybackProgress>? = null,
+    onClearUserQueue: (() -> Unit)? = null,
+    onRemoveFromUserQueue: ((Int) -> Unit)? = null,
+    onMoveUserQueueItem: ((Int, Int) -> Unit)? = null,
+    onRemoveFromContextQueue: ((Int) -> Unit)? = null,
+    onMoveContextQueueItem: ((Int, Int) -> Unit)? = null,
+    onPlayFromUserQueue: ((Int) -> Unit)? = null,
+    onPlayFromContextQueue: ((Int) -> Unit)? = null
 ) {
     val defaultTab = if (isKaraokeMode) PlayerTab.LYRICS else PlayerTab.PLAYER
     var activeTab by remember(isKaraokeMode) { mutableStateOf(defaultTab) }
@@ -362,11 +370,12 @@ fun NowPlayingScreen(
         val fullBleedHeight = (maxHeight * 0.55f).coerceIn(280.dp, 500.dp)
         val lowerGradientHeight = maxHeight * 0.62f
 
-        // Dedicated Sibling Backdrop Source for Now Playing Liquid Glass chrome
+        // Dedicated Sibling Backdrop Source for Now Playing Liquid Glass chrome (only when enabled)
+        val useGlassBackdrop = LocalLiquidGlassEnabled.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .liquidBackdropSource(playerBackdrop)
+                .then(if (useGlassBackdrop) Modifier.liquidBackdropSource(playerBackdrop) else Modifier)
         ) {
             AmbientGlowBackground(
                 palette = playerState.ambientPalette,
@@ -460,12 +469,6 @@ fun NowPlayingScreen(
                             1.0f to Color(0xB804060C)
                         )
                     )
-            )
-
-            ChristmasSnowfallOverlay(
-                visible = snowfallEnabled,
-                flakeCount = 42,
-                modifier = Modifier.fillMaxSize()
             )
         }
 
@@ -641,18 +644,11 @@ fun NowPlayingScreen(
                     ) { tab ->
                         when (tab) {
                             PlayerTab.PLAYER -> {
-                                DisposableEffect(Unit) {
-                                    AudioSpectrumBus.isVisualizerObserved = true
-                                    onDispose {
-                                        AudioSpectrumBus.isVisualizerObserved = false
-                                    }
-                                }
-                                val liveSpectrum by AudioSpectrumBus.spectrum.collectAsStateWithLifecycle()
                                 AppleMinimalPlayerContent(
                                     track = track,
                                     playerState = playerState,
                                     lyricsState = lyricsState,
-                                    audioSpectrum = liveSpectrum,
+                                    audioSpectrum = AudioSpectrumFrame(),
                                     isLiked = isLiked,
                                     downloadStatus = downloadStatus,
                                     accent = accent,
@@ -683,13 +679,17 @@ fun NowPlayingScreen(
                                     onSwitchAiDjVibe = onSwitchAiDjVibe,
                                     onSheetDragStart = onSheetDragStart,
                                     onSheetDragDelta = onSheetDragDelta,
-                                    onSheetDragEnd = onSheetDragEnd
+                                    onSheetDragEnd = onSheetDragEnd,
+                                    progressState = progressState
                                 )
                             }
 
                             PlayerTab.UP_NEXT -> QueueTabContent(
                                 queue = playerState.queue,
                                 currentIndex = playerState.currentIndex,
+                                userQueue = playerState.userQueue,
+                                contextQueue = playerState.contextQueue,
+                                contextName = playerState.contextName,
                                 priorityTrackIds = playerState.priorityTrackIds,
                                 relatedTrackIds = playerState.relatedTrackIds,
                                 smartShuffleTrackIds = playerState.smartShuffleTrackIds,
@@ -708,7 +708,14 @@ fun NowPlayingScreen(
                                 onMoveItem = onMoveQueueItem,
                                 onRemoveItem = onRemoveQueueItem,
                                 onClearUpcoming = onClearUpcomingQueue,
-                                onRefreshRelated = onRefreshRelatedQueue
+                                onRefreshRelated = onRefreshRelatedQueue,
+                                onClearUserQueue = onClearUserQueue,
+                                onRemoveFromUserQueue = onRemoveFromUserQueue,
+                                onMoveUserQueueItem = onMoveUserQueueItem,
+                                onRemoveFromContextQueue = onRemoveFromContextQueue,
+                                onMoveContextQueueItem = onMoveContextQueueItem,
+                                onPlayFromUserQueue = onPlayFromUserQueue,
+                                onPlayFromContextQueue = onPlayFromContextQueue
                             )
 
                             PlayerTab.LYRICS -> {
@@ -912,7 +919,8 @@ private fun AppleMinimalPlayerContent(
     onSwitchAiDjVibe: () -> Unit,
     onSheetDragStart: () -> Unit,
     onSheetDragDelta: (Float) -> Unit,
-    onSheetDragEnd: (Float) -> Unit
+    onSheetDragEnd: (Float) -> Unit,
+    progressState: kotlinx.coroutines.flow.StateFlow<com.example.player.PlaybackProgress>? = null
 ) {
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragMs by remember { mutableFloatStateOf(0f) }
@@ -924,17 +932,6 @@ private fun AppleMinimalPlayerContent(
     val durationMs = playerState.durationMs.coerceAtLeast(1L)
     val displayedPosMs = if (isDraggingSlider) sliderDragMs.toLong() else playerState.positionMs.coerceIn(0L, durationMs)
     val remainingMs = (durationMs - displayedPosMs).coerceAtLeast(0L)
-
-    val liveBass by animateFloatAsState(
-        targetValue = if (playerState.isPlaying) audioSpectrum.bass else 0f,
-        animationSpec = tween(durationMillis = 80),
-        label = "live_bass"
-    )
-    val liveLevel by animateFloatAsState(
-        targetValue = if (playerState.isPlaying) audioSpectrum.level else 0f,
-        animationSpec = tween(durationMillis = 80),
-        label = "live_level"
-    )
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -1376,79 +1373,22 @@ private fun AppleMinimalPlayerContent(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            // 3. Zero-Lag Resonant Waveform Seek Bar with Buffered Progress Rail & Live Timestamp Preview
-            ResonantWaveSeekBar(
-                positionMs = displayedPosMs,
-                bufferedPositionMs = playerState.bufferedPositionMs,
-                durationMs = durationMs,
+            // 3-4. Isolated Progress Seekbar + Timestamps Leaf (ticks NEVER recompose full NowPlayingScreen)
+            IsolatedSeekBarAndTimestamps(
+                progressState = progressState,
+                fallbackPositionMs = playerState.positionMs,
+                fallbackBufferedPositionMs = playerState.bufferedPositionMs,
+                fallbackDurationMs = durationMs,
                 isPlaying = playerState.isPlaying,
-                isDragging = isDraggingSlider,
                 isInstantSeekReady = playerState.isLocalInstantSeekReady,
-                audioSpectrum = audioSpectrum,
+                bitrateKbps = playerState.audioBitrateKbps,
+                sampleRateHz = playerState.audioSampleRateHz,
+                isOffline = downloadStatus is DownloadStatus.Downloaded || track.sourceType == TrackSource.LOCAL,
                 accentColor = Color.White,
                 secondaryColor = accent,
-                onScrub = { targetMs ->
-                    isDraggingSlider = true
-                    sliderDragMs = targetMs.toFloat()
-                    // Instant live-scrub while dragging across already-buffered or local flash segments
-                    val nowMs = android.os.SystemClock.elapsedRealtime()
-                    val isInsideBuffered = playerState.isLocalInstantSeekReady || targetMs <= playerState.bufferedPositionMs
-                    if (isInsideBuffered && nowMs - lastLiveSeekCommitMs >= 120L) {
-                        lastLiveSeekCommitMs = nowMs
-                        onSeekTo(targetMs)
-                    }
-                },
-                onScrubFinished = { targetMs ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSeekTo(targetMs)
-                    isDraggingSlider = false
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("now_playing_seek_bar")
+                onSeekTo = onSeekTo,
+                onOpenAudioOutput = onOpenAudioOutput
             )
-
-            // 4. Timestamps + Centered Live Audio Format Telemetry Badge (🎧 194 kbps · 48 kHz)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(
-                        text = formatDurationMs(displayedPosMs),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                        color = if (isDraggingSlider) SpotifyEmerald else Color.White.copy(alpha = 0.72f),
-                        fontWeight = if (isDraggingSlider) FontWeight.Bold else FontWeight.Normal
-                    )
-                    if (playerState.isLocalInstantSeekReady) {
-                        Icon(
-                            imageVector = Icons.Default.Bolt,
-                            contentDescription = stringResource(R.string.instant_seek_ready),
-                            tint = SpotifyEmerald,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                }
-
-                AudioSpecTelemetryBadge(
-                    bitrateKbps = playerState.audioBitrateKbps,
-                    sampleRateHz = playerState.audioSampleRateHz,
-                    isOffline = downloadStatus is DownloadStatus.Downloaded || track.sourceType == TrackSource.LOCAL,
-                    onClick = onOpenAudioOutput
-                )
-
-                Text(
-                    text = "-${formatDurationMs(remainingMs)}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = Color.White.copy(alpha = 0.72f)
-                )
-            }
 
             // 4b. Upcoming Track Transition Notification Banner right below the waveform seek bar
             val upcomingNextTrack = remember(
@@ -1604,57 +1544,43 @@ private fun AppleMinimalPlayerContent(
                     )
                 }
 
-                // Luminous Liquid Glass Play/Pause Lens with bass-reactive atmospheric glow
+                val useGlassTransport = LocalLiquidGlassEnabled.current
+                val playContainerModifier = if (useGlassTransport) {
+                    Modifier.liquidBackdropGlass(
+                        shape = CircleShape,
+                        cornerRadius = 36.dp,
+                        blurRadius = 5.dp,
+                        refractionHeight = 12.dp,
+                        refractionAmount = 18.dp,
+                        surfaceTint = accent.copy(alpha = 0.24f),
+                        fallbackColor = Color.White,
+                        borderHighlightAlpha = 0.56f,
+                        accentBorderTint = accent,
+                        overscanMargin = 10.dp
+                    )
+                } else {
+                    Modifier.background(Color.White, CircleShape)
+                }
+                val playIconTint = if (useGlassTransport) Color.White else Color(0xFF121212)
+
                 Box(
                     modifier = Modifier
-                        .size(78.dp)
-                        .liquidBackdropGlass(
-                            shape = CircleShape,
-                            cornerRadius = 39.dp,
-                            blurRadius = 6.dp,
-                            refractionHeight = 15.dp,
-                            refractionAmount = 24.dp,
-                            surfaceTint = accent.copy(alpha = 0.24f),
-                            fallbackColor = Color(0xCC181B28),
-                            borderHighlightAlpha = 0.68f,
-                            accentBorderTint = accent,
-                            overscanMargin = 14.dp
-                        )
+                        .size(72.dp)
+                        .then(playContainerModifier)
                         .clip(CircleShape)
                         .tactilePressScale(
-                            pressedScale = 0.86f,
+                            pressedScale = 0.90f,
                             enableHaptic = true,
                             onClick = onTogglePlayPause
                         )
                         .testTag("now_playing_play_pause_button"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val energy = (liveBass * 0.65f + liveLevel * 0.35f).coerceIn(0f, 1f)
-                        if (playerState.isPlaying || energy > 0.02f) {
-                            val glowRadius = 24.dp.toPx() + energy * 12.dp.toPx()
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.16f + energy * 0.16f),
-                                        accent.copy(alpha = 0.12f + energy * 0.14f),
-                                        Color.Transparent
-                                    ),
-                                    center = center,
-                                    radius = glowRadius
-                                ),
-                                radius = glowRadius,
-                                center = center
-                            )
-                        }
-                    }
-
                     if (playerState.isBuffering) {
                         CircularProgressIndicator(
-                            color = Color.White,
+                            color = playIconTint,
                             strokeWidth = 2.6.dp,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     } else {
                         AnimatedContent(
@@ -1668,14 +1594,8 @@ private fun AppleMinimalPlayerContent(
                             Icon(
                                 imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = if (playing) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .graphicsLayer {
-                                        val pulse = 1f + liveBass * 0.055f
-                                        scaleX = pulse
-                                        scaleY = pulse
-                                    }
+                                tint = playIconTint,
+                                modifier = Modifier.size(38.dp)
                             )
                         }
                     }
@@ -1959,6 +1879,107 @@ private fun DockMinimalCircleButton(
 }
 
 @Composable
+private fun IsolatedSeekBarAndTimestamps(
+    progressState: kotlinx.coroutines.flow.StateFlow<com.example.player.PlaybackProgress>?,
+    fallbackPositionMs: Long,
+    fallbackBufferedPositionMs: Long,
+    fallbackDurationMs: Long,
+    isPlaying: Boolean,
+    isInstantSeekReady: Boolean,
+    bitrateKbps: Int?,
+    sampleRateHz: Int?,
+    isOffline: Boolean,
+    accentColor: Color,
+    secondaryColor: Color,
+    onSeekTo: (Long) -> Unit,
+    onOpenAudioOutput: () -> Unit
+) {
+    val liveProgress = progressState?.collectAsStateWithLifecycle()?.value
+    val rawPosMs = liveProgress?.positionMs ?: fallbackPositionMs
+    val bufferedMs = liveProgress?.bufferedPositionMs ?: fallbackBufferedPositionMs
+    val durationMs = (liveProgress?.durationMs?.takeIf { it > 0L } ?: fallbackDurationMs).coerceAtLeast(1L)
+
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var sliderDragMs by remember { mutableFloatStateOf(0f) }
+    var lastLiveSeekCommitMs by remember { mutableStateOf(0L) }
+    val haptic = LocalHapticFeedback.current
+
+    val displayedPosMs = if (isDraggingSlider) sliderDragMs.toLong() else rawPosMs.coerceIn(0L, durationMs)
+    val remainingMs = (durationMs - displayedPosMs).coerceAtLeast(0L)
+
+    ResonantWaveSeekBar(
+        positionMs = displayedPosMs,
+        bufferedPositionMs = bufferedMs,
+        durationMs = durationMs,
+        isPlaying = isPlaying,
+        isDragging = isDraggingSlider,
+        isInstantSeekReady = isInstantSeekReady,
+        audioSpectrum = AudioSpectrumFrame(),
+        accentColor = accentColor,
+        secondaryColor = secondaryColor,
+        onScrub = { targetMs ->
+            isDraggingSlider = true
+            sliderDragMs = targetMs.toFloat()
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val isInsideBuffered = isInstantSeekReady || targetMs <= bufferedMs
+            if (isInsideBuffered && nowMs - lastLiveSeekCommitMs >= 120L) {
+                lastLiveSeekCommitMs = nowMs
+                onSeekTo(targetMs)
+            }
+        },
+        onScrubFinished = { targetMs ->
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onSeekTo(targetMs)
+            isDraggingSlider = false
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("now_playing_seek_bar")
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = formatDurationMs(displayedPosMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                color = if (isDraggingSlider) SpotifyEmerald else Color.White.copy(alpha = 0.72f),
+                fontWeight = if (isDraggingSlider) FontWeight.Bold else FontWeight.Normal
+            )
+            if (isInstantSeekReady) {
+                Icon(
+                    imageVector = Icons.Default.Bolt,
+                    contentDescription = stringResource(R.string.instant_seek_ready),
+                    tint = SpotifyEmerald,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+
+        AudioSpecTelemetryBadge(
+            bitrateKbps = bitrateKbps,
+            sampleRateHz = sampleRateHz,
+            isOffline = isOffline,
+            onClick = onOpenAudioOutput
+        )
+
+        Text(
+            text = "-${formatDurationMs(remainingMs)}",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+            color = Color.White.copy(alpha = 0.72f)
+        )
+    }
+}
+
+@Composable
 private fun ResonantWaveSeekBar(
     positionMs: Long,
     bufferedPositionMs: Long,
@@ -1979,28 +2000,6 @@ private fun ResonantWaveSeekBar(
     var barWidthPx by remember { mutableFloatStateOf(1f) }
     var lastDraggedMs by remember { mutableFloatStateOf(positionMs.toFloat()) }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "resonant_wave_phase")
-    val wavePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1250, easing = LinearEasing),
-            repeatMode = AnimRepeatMode.Restart
-        ),
-        label = "wave_phase"
-    )
-
-    val waveActivity by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = tween(durationMillis = 280),
-        label = "wave_activity"
-    )
-    val smoothEnergy by animateFloatAsState(
-        targetValue = if (isPlaying) (audioSpectrum.level * 0.55f + audioSpectrum.bass * 0.45f).coerceIn(0.14f, 1f) else 0f,
-        animationSpec = tween(durationMillis = 80),
-        label = "wave_energy"
-    )
-
     fun xToMs(x: Float): Long {
         val ratio = (x / barWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
         return (ratio * durationMs).toLong()
@@ -2008,7 +2007,7 @@ private fun ResonantWaveSeekBar(
 
     Box(
         modifier = modifier
-            .height(48.dp)
+            .height(36.dp)
             .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(durationMs) {
                 detectTapGestures { offset ->
@@ -2052,7 +2051,7 @@ private fun ResonantWaveSeekBar(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = 0.72f))
+                    .background(Color.Black.copy(alpha = 0.78f))
                     .border(0.75.dp, SpotifyEmerald.copy(alpha = 0.72f), RoundedCornerShape(50))
                     .padding(horizontal = 10.dp, vertical = 2.dp)
             ) {
@@ -2066,110 +2065,54 @@ private fun ResonantWaveSeekBar(
         }
 
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val cy = size.height / 2f + 4.dp.toPx()
+            val cy = size.height / 2f + 2.dp.toPx()
             val pad = 6.dp.toPx()
             val usableWidth = (size.width - pad * 2f).coerceAtLeast(1f)
             val startX = pad
             val endX = size.width - pad
             val thumbX = startX + usableWidth * fraction
             val bufferedX = startX + usableWidth * bufferedFraction
+            val trackStroke = if (isDragging) 4.5.dp.toPx() else 3.2.dp.toPx()
 
             // 1. Base translucent unbuffered rail
             drawLine(
-                color = Color.White.copy(alpha = 0.18f),
-                start = Offset(thumbX, cy),
+                color = Color.White.copy(alpha = 0.22f),
+                start = Offset(startX, cy),
                 end = Offset(endX, cy),
-                strokeWidth = 3.dp.toPx(),
+                strokeWidth = trackStroke,
                 cap = StrokeCap.Round
             )
 
-            // 2. Buffered / 0ms-ready instant-seek rail ahead of thumb
+            // 2. Buffered / instant-seek rail ahead of thumb
             if (bufferedX > thumbX + 1f) {
                 drawLine(
                     color = if (isInstantSeekReady) {
-                        SpotifyEmerald.copy(alpha = 0.44f)
+                        SpotifyEmerald.copy(alpha = 0.42f)
                     } else {
-                        Color.White.copy(alpha = 0.42f)
+                        Color.White.copy(alpha = 0.40f)
                     },
                     start = Offset(thumbX, cy),
                     end = Offset(bufferedX, cy),
-                    strokeWidth = 3.4.dp.toPx(),
+                    strokeWidth = trackStroke,
                     cap = StrokeCap.Round
                 )
             }
 
-            // 3. Active resonant undulating waveform along played progress
-            val activeWidth = (thumbX - startX).coerceAtLeast(0f)
-            if (activeWidth > 1f) {
-                val path = Path()
-                val steps = (activeWidth / 4f).toInt().coerceIn(24, 140)
-                val maxAmp = (1.8.dp.toPx() + smoothEnergy * 6.5.dp.toPx()) * waveActivity
-                val bands = audioSpectrum.bands
-
-                for (i in 0..steps) {
-                    val t = i.toFloat() / steps.toFloat()
-                    val x = startX + activeWidth * t
-                    val envelope = sin(t * PI).toFloat().coerceIn(0f, 1f)
-                    val bandIdx = ((t * (bands.size - 1)).toInt()).coerceIn(0, bands.lastIndex)
-                    val bandBoost = 0.55f + (bands[bandIdx] * 0.70f)
-                    val primaryWave = sin(x * 0.055f - wavePhase * 2.0f)
-                    val harmonicWave = 0.38f * sin(x * 0.115f + wavePhase * 2.6f)
-                    val y = cy + (primaryWave + harmonicWave) * maxAmp * envelope * bandBoost
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-
-                // Soft under-glow
-                drawPath(
-                    path = path,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            secondaryColor.copy(alpha = 0.30f),
-                            accentColor.copy(alpha = 0.34f)
-                        ),
-                        startX = startX,
-                        endX = thumbX.coerceAtLeast(startX + 1f)
-                    ),
-                    style = Stroke(
-                        width = (5.5f + smoothEnergy * 2.4f).dp.toPx(),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
-                )
-
-                // Crisp pure-white resonant wave line
-                drawPath(
-                    path = path,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.85f), Color.White),
-                        startX = startX,
-                        endX = thumbX.coerceAtLeast(startX + 1f)
-                    ),
-                    style = Stroke(
-                        width = 3.0.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
+            // 3. Crisp flat played track (Spotify-style, zero per-frame wave allocation)
+            if (thumbX > startX + 0.5f) {
+                drawLine(
+                    color = if (isDragging) SpotifyEmerald else Color.White,
+                    start = Offset(startX, cy),
+                    end = Offset(thumbX, cy),
+                    strokeWidth = trackStroke,
+                    cap = StrokeCap.Round
                 )
             }
 
-            // Minimalist glowing thumb dot (expands crisply while scrubbing)
-            val haloRadius = ((if (isDragging) 11f else 7.5f) + smoothEnergy * 4.5f).dp.toPx()
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        (if (isDragging) SpotifyEmerald else Color.White).copy(alpha = 0.52f),
-                        secondaryColor.copy(alpha = 0.22f),
-                        Color.Transparent
-                    ),
-                    center = Offset(thumbX, cy),
-                    radius = haloRadius
-                ),
-                radius = haloRadius,
-                center = Offset(thumbX, cy)
-            )
+            // 4. Clean circular thumb dot
             drawCircle(
                 color = if (isDragging) SpotifyEmerald else Color.White,
-                radius = (if (isDragging) 7.0f else 5.5f).dp.toPx(),
+                radius = (if (isDragging) 7.0f else 5.2f).dp.toPx(),
                 center = Offset(thumbX, cy)
             )
         }
@@ -2180,6 +2123,9 @@ private fun ResonantWaveSeekBar(
 private fun QueueTabContent(
     queue: List<Track>,
     currentIndex: Int,
+    userQueue: List<Track> = emptyList(),
+    contextQueue: List<Track> = emptyList(),
+    contextName: String = "",
     priorityTrackIds: Set<String> = emptySet(),
     relatedTrackIds: Set<String>,
     smartShuffleTrackIds: Set<String> = emptySet(),
@@ -2198,7 +2144,14 @@ private fun QueueTabContent(
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
     onClearUpcoming: () -> Unit,
-    onRefreshRelated: () -> Unit
+    onRefreshRelated: () -> Unit,
+    onClearUserQueue: (() -> Unit)? = null,
+    onRemoveFromUserQueue: ((Int) -> Unit)? = null,
+    onMoveUserQueueItem: ((Int, Int) -> Unit)? = null,
+    onRemoveFromContextQueue: ((Int) -> Unit)? = null,
+    onMoveContextQueueItem: ((Int, Int) -> Unit)? = null,
+    onPlayFromUserQueue: ((Int) -> Unit)? = null,
+    onPlayFromContextQueue: ((Int) -> Unit)? = null
 ) {
     var showHistoryTab by remember { mutableStateOf(false) }
 
@@ -2222,16 +2175,18 @@ private fun QueueTabContent(
         listeningHistory.filter { it.track.id !in playedIds }.take(25)
     }
 
-    val spinTransition = rememberInfiniteTransition(label = "related_refresh_spin")
-    val refreshRotation by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = AnimRepeatMode.Restart
-        ),
-        label = "refresh_rotation"
-    )
+    val refreshRotation: Float = if (isLoadingRelated) {
+        val spinTransition = rememberInfiniteTransition(label = "related_refresh_spin")
+        spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = AnimRepeatMode.Restart
+            ),
+            label = "refresh_rotation"
+        ).value
+    } else 0f
 
     Column(
         modifier = Modifier
@@ -2472,15 +2427,33 @@ private fun QueueTabContent(
                 Text(stringResource(R.string.empty_queue), color = InkSecondary)
             }
         } else {
+            val userQueueStartIndex = currentIndex + 1
+            val contextQueueStartIndex = userQueueStartIndex + userQueue.size
+            val resolvedContextLabel = contextName.ifBlank {
+                relatedSeedTitle?.takeIf { it.isNotBlank() } ?: stringResource(R.string.queue_playing_next_tab)
+            }
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(visibleIndexed, key = { "${it.index}_${it.value.id}" }) { indexed ->
+                items(
+                    visibleIndexed,
+                    key = { indexed ->
+                        when {
+                            indexed.index == currentIndex -> "now_${indexed.value.id}"
+                            indexed.index in userQueueStartIndex until contextQueueStartIndex ->
+                                "user_${indexed.index - userQueueStartIndex}_${indexed.value.id}"
+                            else -> "ctx_${indexed.index - contextQueueStartIndex}_${indexed.value.id}"
+                        }
+                    }
+                ) { indexed ->
                     val index = indexed.index
                     val track = indexed.value
                     val isCurrent = index == currentIndex
+                    val isInUserTier = userQueue.isNotEmpty() && index in userQueueStartIndex until contextQueueStartIndex
+                    val isFirstContextTier = (contextQueue.isNotEmpty() && index == contextQueueStartIndex) ||
+                        (userQueue.isEmpty() && index == currentIndex + 1 && queue.size > currentIndex + 1)
                     val ktvSlot = index - currentIndex
                     val isPrioritized = ktvSlot > 0 && track.id in priorityTrackIds
                     val isSmartPick = index > currentIndex && track.id in smartShuffleTrackIds
@@ -2491,6 +2464,56 @@ private fun QueueTabContent(
                             .fillMaxWidth()
                             .animateItem()
                     ) {
+                        if (isCurrent) {
+                            Text(
+                                text = stringResource(R.string.queue_tier_now_playing),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(top = 2.dp, bottom = 6.dp)
+                                    .testTag("queue_header_now_playing")
+                            )
+                        } else if (userQueue.isNotEmpty() && index == userQueueStartIndex) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp, bottom = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.queue_tier_next_in_queue),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("queue_header_next_in_queue")
+                                )
+                                Text(
+                                    text = stringResource(R.string.queue_tier_clear_queue),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = InkSecondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { (onClearUserQueue ?: onClearUpcoming).invoke() }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .testTag("queue_clear_user_queue_button")
+                                )
+                            }
+                        } else if (isFirstContextTier && !isInUserTier) {
+                            Text(
+                                text = stringResource(R.string.queue_tier_next_from, resolvedContextLabel),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .padding(top = 8.dp, bottom = 6.dp)
+                                    .testTag("queue_header_next_from_context")
+                            )
+                        }
                         if (index == firstUpcomingRelatedIndex) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

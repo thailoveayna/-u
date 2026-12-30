@@ -85,6 +85,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.isKaraokeBeat
 import com.example.player.PlayerState
@@ -113,10 +114,10 @@ enum class MainNavTab(
 }
 
 /**
- * Obsidian Aurora Studio Vinyl Mini-Player:
- * - Circular artwork with subtle spinning vinyl spindle disc when playing
- * - Gilded velvet liquid glass frame with swipe-up expand & horizontal skip gestures
- * - Hairline Champagne Gold -> Aurora Coral progress bar flush along bottom rim
+ * Spotify-Inspired Pinned Mini-Player:
+ * - Clean rounded-square artwork (no continuous 60fps spinning vinyl animation)
+ * - Swipe-left/right gesture to skip tracks, swipe-up to expand full player
+ * - Isolated bottom progress hairline leaf so playback ticks never recompose the dock
  */
 @Composable
 fun FloatingMiniPlayer(
@@ -131,35 +132,37 @@ fun FloatingMiniPlayer(
     onToggleLike: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    progressProvider: (() -> Float)? = null,
+    progressState: kotlinx.coroutines.flow.StateFlow<com.example.player.PlaybackProgress>? = null
 ) {
     val track = playerState.currentTrack ?: return
-    val rawProgress = if (playerState.durationMs > 0L) {
-        (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val animatedProgressState = animateFloatAsState(
-        targetValue = rawProgress,
-        animationSpec = tween(durationMillis = 220),
-        label = "mini_progress"
-    )
-
-    val vinylSpinState: State<Float>? = if (playerState.isPlaying) {
-        val transition = rememberInfiniteTransition(label = "mini_vinyl_spin")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 12000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "vinyl_angle"
-        )
-    } else null
+    val useGlass = LocalLiquidGlassEnabled.current
 
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val dragOffsetX = remember { Animatable(0f) }
-    val miniShape = RoundedCornerShape(26.dp)
+    val miniShape = RoundedCornerShape(12.dp)
+
+    val containerModifier = if (useGlass) {
+        Modifier.liquidBackdropGlass(
+            shape = miniShape,
+            cornerRadius = 12.dp,
+            blurRadius = 4.dp,
+            refractionHeight = 10.dp,
+            refractionAmount = 16.dp,
+            chromaticAberration = false,
+            surfaceTint = Color(0x40282828),
+            fallbackColor = Color(0xFF282828),
+            borderHighlightAlpha = 0.28f,
+            accentBorderTint = Color.White.copy(alpha = 0.35f),
+            overscanMargin = 8.dp
+        )
+    } else {
+        Modifier
+            .background(Color(0xFF282828), miniShape)
+            .border(0.75.dp, Color(0x14FFFFFF), miniShape)
+    }
 
     Box(
         modifier = modifier
@@ -170,19 +173,7 @@ fun FloatingMiniPlayer(
                 val horizontalFraction = (abs(dragOffsetX.value) / 220f).coerceIn(0f, 0.35f)
                 alpha = 1f - horizontalFraction
             }
-            .liquidBackdropGlass(
-                shape = miniShape,
-                cornerRadius = 26.dp,
-                blurRadius = 5.dp,
-                refractionHeight = 16.dp,
-                refractionAmount = 28.dp,
-                chromaticAberration = true,
-                surfaceTint = Color(0x36120D1D),
-                fallbackColor = Color(0xEB151021),
-                borderHighlightAlpha = 0.52f,
-                accentBorderTint = AuraChampagne.copy(alpha = 0.72f),
-                overscanMargin = 18.dp
-            )
+            .then(containerModifier)
             .clip(miniShape)
             .pointerInput(track.id) {
                 val velocityTracker = VelocityTracker()
@@ -267,35 +258,17 @@ fun FloatingMiniPlayer(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        // Spinning Vinyl Disc Artwork
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .graphicsLayer { rotationZ = vinylSpinState?.value ?: 0f }
-                                .clip(CircleShape)
-                                .border(1.2.dp, AuraChampagne.copy(alpha = 0.55f), CircleShape)
-                        ) {
-                            TrackArtwork(track = animatedTrack, size = 48.dp, cornerRadius = 24.dp)
-                            // Center vinyl spindle hole
-                            Box(
-                                modifier = Modifier
-                                    .size(11.dp)
-                                    .clip(CircleShape)
-                                    .background(ObsidianBase)
-                                    .border(1.dp, AuraChampagne.copy(alpha = 0.72f), CircleShape)
-                            )
-                        }
+                        // Clean Spotify-style rounded-square artwork (zero continuous rotation)
+                        TrackArtwork(
+                            track = animatedTrack,
+                            size = 44.dp,
+                            cornerRadius = 8.dp
+                        )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            val crispShadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.50f),
-                                offset = Offset(0f, 1.5f),
-                                blurRadius = 4f
-                            )
                             Text(
                                 text = animatedTrack.title,
-                                style = MaterialTheme.typography.titleMedium.copy(shadow = crispShadow),
+                                style = MaterialTheme.typography.titleMedium,
                                 color = InkPrimary,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -317,7 +290,7 @@ fun FloatingMiniPlayer(
                                 }
                                 Text(
                                     text = animatedTrack.artist,
-                                    style = MaterialTheme.typography.bodySmall.copy(shadow = crispShadow),
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = InkSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -399,36 +372,66 @@ fun FloatingMiniPlayer(
                 }
             }
 
-            // Gilded Champagne -> Coral hairline progress indicator
-            val progressBrush = remember {
-                Brush.horizontalGradient(
-                    listOf(AuraChampagne, AuraCoral, AuraGlacier)
+            // Isolated thin bottom progress hairline leaf (never recomposes the parent mini-player)
+            if (progressState != null) {
+                IsolatedMiniPlayerProgressHairline(progressState = progressState)
+            } else {
+                MiniPlayerProgressHairline(
+                    progressProvider = progressProvider ?: {
+                        if (playerState.durationMs > 0L) {
+                            (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                    }
                 )
             }
-            val progressTrackColor = Color.White.copy(alpha = 0.08f)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .drawBehind {
-                        drawRect(color = progressTrackColor)
-                        val progress = animatedProgressState.value.coerceIn(0f, 1f)
-                        if (progress > 0f) {
-                            drawRect(
-                                brush = progressBrush,
-                                size = Size(width = size.width * progress, height = size.height)
-                            )
-                        }
-                    }
-            )
         }
     }
 }
 
+@Composable
+private fun IsolatedMiniPlayerProgressHairline(
+    progressState: kotlinx.coroutines.flow.StateFlow<com.example.player.PlaybackProgress>,
+    modifier: Modifier = Modifier
+) {
+    val progress by progressState.collectAsStateWithLifecycle()
+    MiniPlayerProgressHairline(
+        progressProvider = {
+            if (progress.durationMs > 0L) {
+                (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun MiniPlayerProgressHairline(
+    progressProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    val trackColor = Color.White.copy(alpha = 0.14f)
+    val fillColor = Color.White.copy(alpha = 0.92f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.dp)
+            .drawBehind {
+                drawRect(color = trackColor)
+                val progress = progressProvider().coerceIn(0f, 1f)
+                if (progress > 0f) {
+                    drawRect(
+                        color = fillColor,
+                        size = Size(width = size.width * progress, height = size.height)
+                    )
+                }
+            }
+    )
+}
+
 /**
- * Unified Obsidian Aurora Arc Navigation Bar:
- * One cohesive, sculpted 4-tab floating studio dock (Home · Swipe · Search · Library)
- * with a warm Champagne-Gold sliding active capsule — completely distinct from detached FAB docks.
+ * Unified Spotify-Dark Arc Navigation Bar:
+ * Clean 4-tab dock (Home · Discover · Search · Library) with flat dark backing when
+ * Liquid Glass is OFF and optional lightweight glass when enabled.
  */
 @Composable
 fun FloatingBottomNavBar(
@@ -438,7 +441,28 @@ fun FloatingBottomNavBar(
     modifier: Modifier = Modifier
 ) {
     val tabs = remember { MainNavTab.entries }
-    val dockShape = RoundedCornerShape(32.dp)
+    val dockShape = RoundedCornerShape(28.dp)
+    val useGlass = LocalLiquidGlassEnabled.current
+
+    val dockSurfaceModifier = if (useGlass) {
+        Modifier.liquidBackdropGlass(
+            shape = dockShape,
+            cornerRadius = 28.dp,
+            blurRadius = 4.dp,
+            refractionHeight = 12.dp,
+            refractionAmount = 20.dp,
+            chromaticAberration = false,
+            surfaceTint = Color(0x36121212),
+            fallbackColor = Color(0xEE181818),
+            borderHighlightAlpha = 0.36f,
+            accentBorderTint = Color.White.copy(alpha = 0.32f),
+            overscanMargin = 10.dp
+        )
+    } else {
+        Modifier
+            .background(Color(0xF0121212), dockShape)
+            .border(0.75.dp, Color(0x14FFFFFF), dockShape)
+    }
 
     Box(
         modifier = modifier
@@ -452,19 +476,7 @@ fun FloatingBottomNavBar(
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
                 .height(64.dp)
-                .liquidBackdropGlass(
-                    shape = dockShape,
-                    cornerRadius = 32.dp,
-                    blurRadius = 5.dp,
-                    refractionHeight = 18.dp,
-                    refractionAmount = 32.dp,
-                    chromaticAberration = true,
-                    surfaceTint = Color(0x32120D1D),
-                    fallbackColor = Color(0xEE130F1E),
-                    borderHighlightAlpha = 0.56f,
-                    accentBorderTint = AuraChampagne.copy(alpha = 0.58f),
-                    overscanMargin = 20.dp
-                )
+                .then(dockSurfaceModifier)
                 .clip(dockShape)
                 .padding(horizontal = 6.dp, vertical = 5.dp)
                 .testTag("aura_unified_nav_dock")

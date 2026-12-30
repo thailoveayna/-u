@@ -86,7 +86,6 @@ import com.example.ui.components.AuraSpringDialog
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassTrackRow
 import com.example.ui.components.TrackArtwork
-import com.example.ui.components.appleSlidePopIn
 import com.example.ui.components.buildAppleSmartPlaylists
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AuraCyan
@@ -171,21 +170,27 @@ fun LibraryScreen(
 
     val offlineEmerald = Color(0xFF10B981)
     val offlineTrackList = remember(offlineTracks) { offlineTracks.map { it.track } }
+    val uniqueLocalTracks = remember(localTracks) { localTracks.distinctBy { it.id } }
+    val liquidGlassEnabled = com.example.ui.components.LocalLiquidGlassEnabled.current
 
     AnimatedContent(
         targetState = detailRouteKey,
         transitionSpec = {
-            val pushingDetail = initialState == "root" && targetState != "root"
-            if (pushingDetail) {
-                (slideInHorizontally(
-                    animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
-                ) { it / 3 } + fadeIn(tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220))) togetherWith
-                    (slideOutHorizontally(tween(200)) { -it / 5 } + fadeOut(tween(170)) + scaleOut(targetScale = 0.96f, animationSpec = tween(170)))
+            if (!liquidGlassEnabled) {
+                fadeIn(tween(140)) togetherWith fadeOut(tween(100))
             } else {
-                (slideInHorizontally(
-                    animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
-                ) { -it / 5 } + fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(220))) togetherWith
-                    (slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(170)) + scaleOut(targetScale = 0.97f, animationSpec = tween(170)))
+                val pushingDetail = initialState == "root" && targetState != "root"
+                if (pushingDetail) {
+                    (slideInHorizontally(
+                        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+                    ) { it / 3 } + fadeIn(tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220))) togetherWith
+                        (slideOutHorizontally(tween(200)) { -it / 5 } + fadeOut(tween(170)) + scaleOut(targetScale = 0.96f, animationSpec = tween(170)))
+                } else {
+                    (slideInHorizontally(
+                        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+                    ) { -it / 5 } + fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(220))) togetherWith
+                        (slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(170)) + scaleOut(targetScale = 0.97f, animationSpec = tween(170)))
+                }
             }
         },
         modifier = modifier.fillMaxSize(),
@@ -394,7 +399,7 @@ fun LibraryScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-            item {
+            item(key = "library_header", contentType = "header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -467,7 +472,7 @@ fun LibraryScreen(
             }
 
             // Google Account & Firebase Cloud Sync Card
-            item(key = "library_account_card") {
+            item(key = "library_account_card", contentType = "account_card") {
                 AccountSyncStatusCard(
                     account = account,
                     isAuthBusy = isAuthBusy,
@@ -477,7 +482,7 @@ fun LibraryScreen(
             }
 
             // Liked Songs Hero Card
-            item {
+            item(key = "liked_songs_card", contentType = "hero_card") {
                 GlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -493,9 +498,7 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .size(58.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    Brush.linearGradient(listOf(AuraRose, AuraViolet))
-                                ),
+                                .background(LIKED_ICON_BRUSH),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -541,7 +544,7 @@ fun LibraryScreen(
             }
 
             // Offline / Downloaded Hero Card
-            item {
+            item(key = "offline_tracks_card", contentType = "hero_card") {
                 GlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -557,9 +560,7 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .size(58.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    Brush.linearGradient(listOf(offlineEmerald, AuraCyan))
-                                ),
+                                .background(OFFLINE_ICON_BRUSH),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -612,7 +613,7 @@ fun LibraryScreen(
             }
 
             // Play Local Audio Files Card (Zero-permission SAF)
-            item {
+            item(key = "import_local_audio_card", contentType = "action_card") {
                 GlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -655,43 +656,49 @@ fun LibraryScreen(
                 }
             }
 
-            if (localTracks.isNotEmpty()) {
-                item {
+            if (uniqueLocalTracks.isNotEmpty()) {
+                item(key = "local_files_header", contentType = "section_header") {
                     Text(
                         text = "Opened Local Files",
                         style = MaterialTheme.typography.titleMedium,
                         color = InkSecondary
                     )
                 }
-                itemsIndexed(localTracks, key = { _, it -> "local_${it.id}" }) { idx, track ->
+                itemsIndexed(
+                    items = uniqueLocalTracks,
+                    key = { _, it -> "local_${it.id}" },
+                    contentType = { _, _ -> "track_row" }
+                ) { _, track ->
                     GlassTrackRow(
                         track = track,
                         isPlayingNow = track.id == currentTrackId,
                         isLiked = track.id in likedTrackIds,
                         accentColor = accentColor,
-                        onClick = { onPlayTrack(track, localTracks) },
+                        onClick = { onPlayTrack(track, uniqueLocalTracks) },
                         onLikeClick = { onToggleLike(track) },
                         onAddToQueue = { onAddToQueue(track) },
                         onPrioritizeKtv = { onPrioritizeKtvSong(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         isKaraokeMode = isKaraokeMode,
-                        modifier = Modifier
-                            .animateItem()
-                            .appleSlidePopIn(index = idx, key = "local_${track.id}")
+                        modifier = Modifier.animateItem()
                     )
                 }
             }
 
             // Smart Playlists Section (auto-derived from listening history & likes)
             if (smartPlaylists.isNotEmpty()) {
-                item(key = "smart_playlists_header") {
+                item(key = "smart_playlists_header", contentType = "section_header") {
                     Text(
                         text = stringResource(R.string.smart_playlists_title),
                         style = MaterialTheme.typography.titleLarge,
                         color = InkPrimary
                     )
                 }
-                items(smartPlaylists, key = { "smart_${it.id}" }) { sp ->
+                items(
+                    items = smartPlaylists,
+                    key = { "smart_${it.id}" },
+                    contentType = { "smart_playlist_card" }
+                ) { sp ->
                     GlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -752,7 +759,7 @@ fun LibraryScreen(
             }
 
             // Custom Playlists Section
-            item {
+            item(key = "your_playlists_header", contentType = "section_header") {
                 Text(
                     text = stringResource(R.string.your_playlists),
                     style = MaterialTheme.typography.titleLarge,
@@ -761,7 +768,7 @@ fun LibraryScreen(
             }
 
             if (playlists.isEmpty()) {
-                item {
+                item(key = "empty_playlists_card", contentType = "empty_state") {
                     GlassSurface(
                         shape = RoundedCornerShape(22.dp),
                         contentPadding = PaddingValues(24.dp),
@@ -787,12 +794,15 @@ fun LibraryScreen(
                     }
                 }
             } else {
-                itemsIndexed(playlists, key = { _, it -> it.id }) { idx, playlist ->
+                itemsIndexed(
+                    items = playlists,
+                    key = { _, it -> "playlist_${it.id}" },
+                    contentType = { _, _ -> "playlist_card" }
+                ) { _, playlist ->
                     GlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItem()
-                            .appleSlidePopIn(index = idx, key = "pl_card_${playlist.id}")
                             .tactilePressScale(pressedScale = 0.97f, enableHaptic = true) { selectedPlaylistId = playlist.id }
                             .testTag("playlist_card_${playlist.id}"),
                         shape = RoundedCornerShape(20.dp),
@@ -963,6 +973,9 @@ fun LibraryScreen(
     }
 }
 
+private val LIKED_ICON_BRUSH = Brush.linearGradient(listOf(AuraRose, AuraViolet))
+private val OFFLINE_ICON_BRUSH = Brush.linearGradient(listOf(Color(0xFF10B981), AuraCyan))
+
 @Composable
 private fun PlaylistDetailView(
     title: String,
@@ -993,7 +1006,7 @@ private fun PlaylistDetailView(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "playlist_detail_header", contentType = "detail_header") {
             GlassSurface(
                 shape = RoundedCornerShape(24.dp),
                 containerColor = accentColor.copy(alpha = 0.20f),
@@ -1038,11 +1051,11 @@ private fun PlaylistDetailView(
         }
 
         if (headerExtraContent != null) {
-            item { headerExtraContent() }
+            item(key = "playlist_detail_extra", contentType = "detail_extra") { headerExtraContent() }
         }
 
         if (tracks.isEmpty()) {
-            item {
+            item(key = "playlist_detail_empty", contentType = "empty_state") {
                 GlassSurface(
                     shape = RoundedCornerShape(20.dp),
                     contentPadding = PaddingValues(24.dp),
@@ -1060,7 +1073,7 @@ private fun PlaylistDetailView(
                 }
             }
         } else {
-            item {
+            item(key = "playlist_detail_play_all", contentType = "play_all_cta") {
                 Button(
                     onClick = { onPlayTrack(tracks.first(), tracks) },
                     shape = RoundedCornerShape(18.dp),
@@ -1074,7 +1087,11 @@ private fun PlaylistDetailView(
                     Text("Play All", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
             }
-            itemsIndexed(tracks, key = { idx, it -> "pl_track_${idx}_${it.id}" }) { idx, track ->
+            itemsIndexed(
+                items = tracks,
+                key = { idx, it -> "pl_track_${idx}_${it.id}" },
+                contentType = { _, _ -> "track_row" }
+            ) { _, track ->
                 GlassTrackRow(
                     track = track,
                     isPlayingNow = track.id == currentTrackId,
@@ -1091,9 +1108,7 @@ private fun PlaylistDetailView(
                     extraMenuActionLabel = if (onRemoveTrack != null) "Remove from Playlist" else null,
                     onExtraMenuAction = onRemoveTrack?.let { remove -> { remove(track) } },
                     isKaraokeMode = isKaraokeMode,
-                    modifier = Modifier
-                        .animateItem()
-                        .appleSlidePopIn(index = idx, key = "pl_row_${title}_${track.id}")
+                    modifier = Modifier.animateItem()
                 )
             }
         }

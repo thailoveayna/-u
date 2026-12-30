@@ -1,13 +1,10 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -41,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -65,10 +63,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -84,6 +81,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.AppPreferences
 import com.example.model.LocalAppLanguage
 import com.example.model.MoodCategory
 import com.example.model.Track
@@ -93,6 +91,7 @@ import com.example.model.isKaraokeBeat
 import com.example.model.localizedLabel
 import com.example.player.DiscoveryPreviewState
 import com.example.ui.components.KaraokeBeatBadge
+import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackSourceBadge
 import com.example.ui.components.tactilePressScale
@@ -110,6 +109,28 @@ private enum class DiscoverySwipeDirection { LEFT, RIGHT, UP }
 private val StampLikeColor = Color(0xFF34E89E)
 private val StampSkipColor = Color(0xFFFF5E7E)
 private val StampPlayColor = Color(0xFF7B61FF)
+private val IdlePreviewState = DiscoveryPreviewState()
+private val DiscoveryCardShape = RoundedCornerShape(28.dp)
+private val DiscoveryPillShape = RoundedCornerShape(50)
+private val DiscoveryTopVignetteBrush = Brush.verticalGradient(
+    listOf(Color.Black.copy(alpha = 0.62f), Color.Transparent)
+)
+private val DiscoveryBottomScrimBrush = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0.0f to Color.Transparent,
+        0.42f to Color(0xB8070A12),
+        0.78f to Color(0xEB050810),
+        1.0f to Color(0xFA04060C)
+    )
+)
+private val DiscoveryProgressBrush = Brush.horizontalGradient(listOf(AuraCyan, StampLikeColor))
+private val DiscoveryPlayFillBrush = Brush.linearGradient(listOf(StampPlayColor, AuraCyan))
+private val DiscoveryActionGlassFillBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color(0xFF1D2436).copy(alpha = 0.88f),
+        Color(0xFF101522).copy(alpha = 0.94f)
+    )
+)
 
 @Composable
 fun DiscoveryScreen(
@@ -225,20 +246,11 @@ fun DiscoveryScreen(
             }
 
             if (discoveryState.likedSessionCount > 0) {
-                val badgeScale by animateFloatAsState(
-                    targetValue = 1f,
-                    animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                    label = "discover_liked_badge"
-                )
                 Row(
                     modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = badgeScale
-                            scaleY = badgeScale
-                        }
-                        .clip(RoundedCornerShape(50))
+                        .clip(DiscoveryPillShape)
                         .background(StampLikeColor.copy(alpha = 0.16f))
-                        .border(1.dp, StampLikeColor.copy(alpha = 0.55f), RoundedCornerShape(50))
+                        .border(1.dp, StampLikeColor.copy(alpha = 0.55f), DiscoveryPillShape)
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                         .testTag("discover_liked_counter"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -282,24 +294,23 @@ fun DiscoveryScreen(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            items(MoodCategory.entries, key = { it.name }) { mood ->
+            items(
+                items = MoodCategory.entries,
+                key = { it.name },
+                contentType = { "mood_chip" }
+            ) { mood ->
                 val selected = discoveryState.selectedMood == mood
-                val pillShape = RoundedCornerShape(50)
-                val textColor by animateColorAsState(
-                    targetValue = if (selected) Color(0xFF06131C) else Color.White.copy(alpha = 0.88f),
-                    animationSpec = tween(180),
-                    label = "discover_mood_text"
-                )
+                val textColor = if (selected) Color(0xFF06131C) else Color.White.copy(alpha = 0.88f)
                 Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .height(30.dp)
-                        .clip(pillShape)
+                        .clip(DiscoveryPillShape)
                         .background(if (selected) Color(0xFF8CD3F2) else Color.White.copy(alpha = 0.08f))
                         .border(
                             width = if (selected) 0.9.dp else 0.75.dp,
                             color = if (selected) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.16f),
-                            shape = pillShape
+                            shape = DiscoveryPillShape
                         )
                         .tactilePressScale(
                             pressedScale = 0.93f,
@@ -346,11 +357,11 @@ fun DiscoveryScreen(
                 }
 
                 else -> {
-                    // Normalized 0f..1f progress of top card drag to drive smooth depth promotion of cards beneath
-                    val dragMagnitude = (hypot(offsetX.value, offsetY.value) / dragThresholdX).coerceIn(0f, 1f)
-                    val visibleStack = cards.take(3)
+                    val visibleStack = remember(cards) { cards.take(3) }
 
-                    // Render back-to-front so index 0 sits crisply on top
+                    // Render back-to-front so index 0 sits crisply on top.
+                    // Background cards receive IdlePreviewState & read drag progress inside graphicsLayer
+                    // so ticking preview progress and active drags do not recompose background cards.
                     for (stackIndex in visibleStack.lastIndex downTo 0) {
                         val cardTrack = visibleStack[stackIndex]
                         val isTop = stackIndex == 0
@@ -358,15 +369,14 @@ fun DiscoveryScreen(
                         key(cardTrack.id) {
                             if (!isTop) {
                                 val baseScale = 1f - (stackIndex * 0.06f)
-                                val promotedScale = (baseScale + (dragMagnitude * 0.06f)).coerceAtMost(1f)
-                                val baseOffsetDp = stackIndex * 14f
-                                val promotedOffsetY = with(density) { (baseOffsetDp - dragMagnitude * 14f).dp.toPx() }
-                                val layerAlpha = (1f - (stackIndex * 0.22f) + dragMagnitude * 0.22f).coerceIn(0.45f, 1f)
+                                val baseOffsetPx = with(density) { (stackIndex * 14f).dp.toPx() }
+                                val promoteDeltaPx = with(density) { 14.dp.toPx() }
+                                val baseAlpha = 1f - (stackIndex * 0.22f)
 
                                 DiscoveryTrackCard(
                                     track = cardTrack,
                                     isTopCard = false,
-                                    previewState = previewState,
+                                    previewState = IdlePreviewState,
                                     dragOffsetX = 0f,
                                     dragOffsetY = 0f,
                                     dragThresholdX = dragThresholdX,
@@ -376,10 +386,13 @@ fun DiscoveryScreen(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
+                                            val dragMag = (hypot(offsetX.value, offsetY.value) / dragThresholdX)
+                                                .coerceIn(0f, 1f)
+                                            val promotedScale = (baseScale + (dragMag * 0.06f)).coerceAtMost(1f)
                                             scaleX = promotedScale
                                             scaleY = promotedScale
-                                            translationY = promotedOffsetY
-                                            alpha = layerAlpha
+                                            translationY = baseOffsetPx - dragMag * promoteDeltaPx
+                                            alpha = (baseAlpha + dragMag * 0.22f).coerceIn(0.45f, 1f)
                                         }
                                 )
                             } else {
@@ -466,7 +479,7 @@ fun DiscoveryScreen(
             }
         }
 
-        // Tactile Liquid Glass Action Dock: Undo | Skip ✕ | Play Now ▶ | Like + Queue ♥
+        // Tactile Action Dock: Undo | Skip ✕ | Play Now ▶ | Like + Queue ♥
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -507,7 +520,7 @@ fun DiscoveryScreen(
                 contentDescription = stringResource(R.string.discover_play_cd),
                 tint = Color.White,
                 borderTint = AuraCyan.copy(alpha = 0.85f),
-                fillBrush = Brush.linearGradient(listOf(StampPlayColor, AuraCyan)),
+                fillBrush = DiscoveryPlayFillBrush,
                 size = 54.dp,
                 iconSize = 28.dp,
                 enabled = topCard != null && !isFlinging,
@@ -543,7 +556,6 @@ private fun DiscoveryTrackCard(
     onTogglePausePreview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = RoundedCornerShape(28.dp)
     val isThisCardPreviewing = isTopCard && previewState.activeTrackId == track.id
     val likeAlpha = (dragOffsetX / dragThresholdX).coerceIn(0f, 1f)
     val skipAlpha = (-dragOffsetX / dragThresholdX).coerceIn(0f, 1f)
@@ -555,21 +567,21 @@ private fun DiscoveryTrackCard(
         likeAlpha > 0.12f -> StampLikeColor.copy(alpha = 0.45f + likeAlpha * 0.50f)
         skipAlpha > 0.12f -> StampSkipColor.copy(alpha = 0.45f + skipAlpha * 0.50f)
         playAlpha > 0.12f -> AuraCyan.copy(alpha = 0.45f + playAlpha * 0.50f)
-        else -> Color.White.copy(alpha = 0.26f)
+        else -> Color.White.copy(alpha = 0.20f)
     }
 
     Box(
         modifier = modifier
-            .clip(cardShape)
-            .background(Color(0xFF0E1320))
-            .border(1.3.dp, borderAccent, cardShape)
+            .clip(DiscoveryCardShape)
+            .background(Color(0xFF181818))
+            .border(1.3.dp, borderAccent, DiscoveryCardShape)
     ) {
-        // Full-bleed high-resolution album cover artwork
+        // Full-bleed album cover artwork (only top card requests hero resolution)
         TrackArtwork(
             track = track,
-            size = 420.dp,
+            size = 320.dp,
             cornerRadius = 0.dp,
-            isHero = true,
+            isHero = isTopCard,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -579,11 +591,7 @@ private fun DiscoveryTrackCard(
                 .fillMaxWidth()
                 .height(110.dp)
                 .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.62f), Color.Transparent)
-                    )
-                )
+                .background(DiscoveryTopVignetteBrush)
         )
 
         // Bottom atmospheric dark scrim for crisp title, artist & chorus progress bar
@@ -592,16 +600,7 @@ private fun DiscoveryTrackCard(
                 .fillMaxWidth()
                 .fillMaxHeight(0.50f)
                 .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Transparent,
-                            0.42f to Color(0xB8070A12),
-                            0.78f to Color(0xEB050810),
-                            1.0f to Color(0xFA04060C)
-                        )
-                    )
-                )
+                .background(DiscoveryBottomScrimBrush)
         )
 
         // Top Overlay Row: Interactive Chorus Preview Pill + Mute Toggle
@@ -673,7 +672,7 @@ private fun DiscoveryTrackCard(
             )
         }
 
-        // Bottom Track Metadata + Chorus Progress Bar
+        // Bottom Track Metadata + Chorus Progress Bar (zero software Shadow blur overdraw)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -690,9 +689,9 @@ private fun DiscoveryTrackCard(
                 if (!track.vibeBadge.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
+                            .clip(DiscoveryPillShape)
                             .background(Color.White.copy(alpha = 0.14f))
-                            .border(0.75.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(50))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.24f), DiscoveryPillShape)
                             .padding(horizontal = 9.dp, vertical = 3.dp)
                     ) {
                         Text(
@@ -714,15 +713,9 @@ private fun DiscoveryTrackCard(
                 }
             }
 
-            val textShadow = Shadow(
-                color = Color.Black.copy(alpha = 0.65f),
-                offset = Offset(0f, 2f),
-                blurRadius = 8f
-            )
-
             Text(
                 text = track.title,
-                style = MaterialTheme.typography.headlineSmall.copy(shadow = textShadow),
+                style = MaterialTheme.typography.headlineSmall,
                 color = Color.White,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 2,
@@ -731,7 +724,7 @@ private fun DiscoveryTrackCard(
 
             Text(
                 text = track.artist,
-                style = MaterialTheme.typography.titleMedium.copy(shadow = textShadow),
+                style = MaterialTheme.typography.titleMedium,
                 color = Color.White.copy(alpha = 0.86f),
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -741,26 +734,20 @@ private fun DiscoveryTrackCard(
             Spacer(modifier = Modifier.height(6.dp))
 
             // 30-second Chorus Preview Progress Track
-            val animatedProgress by animateFloatAsState(
-                targetValue = if (isThisCardPreviewing) previewState.progress else 0f,
-                animationSpec = tween(durationMillis = 120, easing = LinearEasing),
-                label = "discover_chorus_progress"
-            )
+            val targetProgress = if (isThisCardPreviewing) previewState.progress.coerceIn(0f, 1f) else 0f
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(DiscoveryPillShape)
                     .background(Color.White.copy(alpha = 0.18f))
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
+                        .fillMaxWidth(targetProgress)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            Brush.horizontalGradient(listOf(AuraCyan, StampLikeColor))
-                        )
+                        .clip(DiscoveryPillShape)
+                        .background(DiscoveryProgressBrush)
                 )
             }
         }
@@ -773,7 +760,6 @@ private fun ChorusPreviewStatusPill(
     isActiveForCard: Boolean,
     onClick: () -> Unit
 ) {
-    val pillShape = RoundedCornerShape(50)
     val label = when {
         previewState.isMuted -> stringResource(R.string.discover_muted_badge)
         isActiveForCard && previewState.isBuffering -> stringResource(R.string.discover_loading_preview)
@@ -786,7 +772,7 @@ private fun ChorusPreviewStatusPill(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .height(34.dp)
-            .clip(pillShape)
+            .clip(DiscoveryPillShape)
             .background(Color.Black.copy(alpha = 0.48f))
             .border(
                 width = 0.9.dp,
@@ -795,7 +781,7 @@ private fun ChorusPreviewStatusPill(
                 } else {
                     Color.White.copy(alpha = 0.24f)
                 },
-                shape = pillShape
+                shape = DiscoveryPillShape
             )
             .tactilePressScale(pressedScale = 0.94f, enableHaptic = true, onClick = onClick)
             .padding(horizontal = 12.dp)
@@ -835,6 +821,16 @@ private fun ChorusPreviewStatusPill(
 
 @Composable
 private fun AnimatedChorusEqualizerBars() {
+    if (!LocalLiquidGlassEnabled.current || AppPreferences.isLowEndDeviceCached) {
+        Icon(
+            imageVector = Icons.Default.GraphicEq,
+            contentDescription = null,
+            tint = AuraCyan,
+            modifier = Modifier.size(15.dp)
+        )
+        return
+    }
+
     val transition = rememberInfiniteTransition(label = "chorus_eq")
     val bar1 by transition.animateFloat(
         initialValue = 0.30f,
@@ -854,20 +850,36 @@ private fun AnimatedChorusEqualizerBars() {
         animationSpec = infiniteRepeatable(tween(510, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "bar3"
     )
+    val bottomPivot = remember { TransformOrigin(0.5f, 1f) }
     Row(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom,
         modifier = Modifier.height(14.dp)
     ) {
-        listOf(bar1, bar2, bar3).forEach { fraction ->
-            Box(
-                modifier = Modifier
-                    .width(2.5.dp)
-                    .fillMaxHeight(fraction)
-                    .clip(RoundedCornerShape(50))
-                    .background(AuraCyan)
-            )
-        }
+        Box(
+            modifier = Modifier
+                .width(2.5.dp)
+                .fillMaxHeight()
+                .graphicsLayer { scaleY = bar1; transformOrigin = bottomPivot }
+                .clip(DiscoveryPillShape)
+                .background(AuraCyan)
+        )
+        Box(
+            modifier = Modifier
+                .width(2.5.dp)
+                .fillMaxHeight()
+                .graphicsLayer { scaleY = bar2; transformOrigin = bottomPivot }
+                .clip(DiscoveryPillShape)
+                .background(AuraCyan)
+        )
+        Box(
+            modifier = Modifier
+                .width(2.5.dp)
+                .fillMaxHeight()
+                .graphicsLayer { scaleY = bar3; transformOrigin = bottomPivot }
+                .clip(DiscoveryPillShape)
+                .background(AuraCyan)
+        )
     }
 }
 
@@ -911,40 +923,26 @@ private fun DiscoveryCircleActionButton(
     fillBrush: Brush? = null,
     onClick: () -> Unit
 ) {
+    val liquidGlassEnabled = LocalLiquidGlassEnabled.current
+    val surfaceModifier = when {
+        fillBrush != null -> Modifier
+            .clip(CircleShape)
+            .background(fillBrush)
+            .border(1.2.dp, borderTint, CircleShape)
+        !liquidGlassEnabled -> Modifier
+            .clip(CircleShape)
+            .background(Color(0xFF181818))
+            .border(1.dp, borderTint.copy(alpha = 0.55f), CircleShape)
+        else -> Modifier
+            .clip(CircleShape)
+            .background(DiscoveryActionGlassFillBrush)
+            .border(1.15.dp, borderTint.copy(alpha = 0.65f), CircleShape)
+    }
+
     Box(
         modifier = Modifier
             .size(size)
-            .then(
-                if (fillBrush != null) {
-                    Modifier
-                        .clip(CircleShape)
-                        .background(fillBrush)
-                        .border(1.2.dp, borderTint, CircleShape)
-                } else {
-                    Modifier
-                        .clip(CircleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFF1D2436).copy(alpha = 0.88f),
-                                    Color(0xFF101522).copy(alpha = 0.94f)
-                                )
-                            )
-                        )
-                        .border(
-                            width = 1.15.dp,
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.42f),
-                                    borderTint.copy(alpha = 0.55f),
-                                    Color.White.copy(alpha = 0.14f),
-                                    borderTint.copy(alpha = 0.72f)
-                                )
-                            ),
-                            shape = CircleShape
-                        )
-                }
-            )
+            .then(surfaceModifier)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .tactilePressScale(
                 pressedScale = 0.90f,
@@ -968,9 +966,9 @@ private fun DiscoveryLoadingCard(accentColor: Color) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(28.dp))
-            .background(Color(0xCC101524))
-            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(28.dp)),
+            .clip(DiscoveryCardShape)
+            .background(Color(0xFF181818))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), DiscoveryCardShape),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -999,9 +997,9 @@ private fun DiscoveryEmptyDeckCard(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(28.dp))
-            .background(Color(0xD9101524))
-            .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(28.dp))
+            .clip(DiscoveryCardShape)
+            .background(Color(0xFF181818))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), DiscoveryCardShape)
             .padding(28.dp),
         contentAlignment = Alignment.Center
     ) {
